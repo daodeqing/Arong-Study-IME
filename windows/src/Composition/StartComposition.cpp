@@ -97,7 +97,7 @@ Exit:
 // focus context.
 //----------------------------------------------------------------------------
 
-void CMetasequoiaIME::_StartComposition(_In_ ITfContext *pContext)
+BOOL CMetasequoiaIME::_StartComposition(_In_ ITfContext *pContext)
 {
     CStartCompositionEditSession *pStartCompositionEditSession =
         new (std::nothrow) CStartCompositionEditSession(this, pContext);
@@ -109,6 +109,8 @@ void CMetasequoiaIME::_StartComposition(_In_ ITfContext *pContext)
 
         pStartCompositionEditSession->Release();
     }
+
+    return _pComposition != nullptr ? TRUE : FALSE;
 }
 
 //+---------------------------------------------------------------------------

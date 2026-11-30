@@ -339,7 +339,6 @@ CCandidateListUIPresenter::CCandidateListUIPresenter(_In_ CMetasequoiaIME *pText
     _pTextService = pTextService;
     _pTextService->AddRef();
 
-    _refCount = 1;
     _candidateUiSessionActive = FALSE;
     _candidateWindowVisible = FALSE;
     _asyncCleanupPending = FALSE;
@@ -408,8 +407,7 @@ STDAPI CCandidateListUIPresenter::QueryInterface(REFIID riid, _Outptr_ void **pp
 
 STDAPI_(ULONG) CCandidateListUIPresenter::AddRef()
 {
-    CTfTextLayoutSink::AddRef();
-    return ++_refCount;
+    return CTfTextLayoutSink::AddRef();
 }
 
 //+---------------------------------------------------------------------------
@@ -420,18 +418,7 @@ STDAPI_(ULONG) CCandidateListUIPresenter::AddRef()
 
 STDAPI_(ULONG) CCandidateListUIPresenter::Release()
 {
-    CTfTextLayoutSink::Release();
-
-    LONG cr = --_refCount;
-
-    assert(_refCount >= 0);
-
-    if (_refCount == 0)
-    {
-        delete this;
-    }
-
-    return cr;
+    return CTfTextLayoutSink::Release();
 }
 
 //+---------------------------------------------------------------------------

@@ -52,7 +52,7 @@ class CKeyStateCategory
     CKeyStateCategory(_In_ CMetasequoiaIME *pTextService);
 
   protected:
-    ~CKeyStateCategory(void);
+    virtual ~CKeyStateCategory(void);
 
   public:
     HRESULT KeyStateHandler(KEYSTROKE_FUNCTION function, KeyHandlerEditSessionDTO dto);

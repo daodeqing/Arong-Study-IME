@@ -161,8 +161,11 @@ void CMetasequoiaIME::_UpdateLanguageBarOnSetFocus(_In_ ITfDocumentMgr *pDocMgrF
         }
     }
 
-    CCompositionProcessorEngine *pCompositionProcessorEngine = nullptr;
-    pCompositionProcessorEngine = _pCompositionProcessorEngine;
+    CCompositionProcessorEngine *pCompositionProcessorEngine = _pCompositionProcessorEngine;
+    if (!pCompositionProcessorEngine)
+    {
+        return;
+    }
 
     pCompositionProcessorEngine->SetLanguageBarStatus(TF_LBI_STATUS_DISABLED, needDisableButtons);
 
@@ -240,6 +243,7 @@ CLangBarItemButton::CLangBarItemButton(REFGUID guidLangBar, LPCWSTR description,
 
     // Initialize the sink pointer to NULL.
     _pLangBarItemSink = nullptr;
+    _pThreadMgr = nullptr;
 
     // Initialize ICON index and file name.
     _onIconIndex = onIconIndex;
@@ -281,8 +285,8 @@ CLangBarItemButton::CLangBarItemButton(REFGUID guidLangBar, LPCWSTR description,
 
 CLangBarItemButton::~CLangBarItemButton()
 {
-    DllRelease();
     CleanUp();
+    DllRelease();
 }
 
 //+---------------------------------------------------------------------------
@@ -304,14 +308,29 @@ void CLangBarItemButton::CleanUp()
     // CoCreateInstance fails, and freeing a still-advised sink leaves msctf calling into released memory.
     _UnregisterCompartment();
 
-    ITfThreadMgr *pThreadMgr = nullptr;
-    HRESULT hr =
-        CoCreateInstance(CLSID_TF_ThreadMgr, NULL, CLSCTX_INPROC_SERVER, IID_ITfThreadMgr, (void **)&pThreadMgr);
-    if (SUCCEEDED(hr))
+    if (_pThreadMgr)
     {
-        _RemoveItem(pThreadMgr);
-        pThreadMgr->Release();
-        pThreadMgr = nullptr;
+        _RemoveItem(_pThreadMgr);
+        _pThreadMgr->Release();
+        _pThreadMgr = nullptr;
+    }
+    else if (_isAddedToLanguageBar)
+    {
+        ITfThreadMgr *pThreadMgr = nullptr;
+        HRESULT hr =
+            CoCreateInstance(CLSID_TF_ThreadMgr, NULL, CLSCTX_INPROC_SERVER, IID_ITfThreadMgr, (void **)&pThreadMgr);
+        if (SUCCEEDED(hr) && pThreadMgr)
+        {
+            _RemoveItem(pThreadMgr);
+            pThreadMgr->Release();
+            pThreadMgr = nullptr;
+        }
+    }
+
+    if (_pLangBarItemSink)
+    {
+        _pLangBarItemSink->Release();
+        _pLangBarItemSink = nullptr;
     }
 
     if (_pCompartment)
@@ -322,7 +341,7 @@ void CLangBarItemButton::CleanUp()
 
     if (_pCompartmentEventSink)
     {
-        delete _pCompartmentEventSink;
+        _pCompartmentEventSink->Release();
         _pCompartmentEventSink = nullptr;
     }
 }
@@ -788,6 +807,15 @@ HRESULT CLangBarItemButton::_AddItem(_In_ ITfThreadMgr *pThreadMgr)
         if (SUCCEEDED(hr))
         {
             _isAddedToLanguageBar = TRUE;
+            if (_pThreadMgr != pThreadMgr)
+            {
+                if (_pThreadMgr)
+                {
+                    _pThreadMgr->Release();
+                }
+                _pThreadMgr = pThreadMgr;
+                _pThreadMgr->AddRef();
+            }
         }
         pLangBarItemMgr->Release();
     }

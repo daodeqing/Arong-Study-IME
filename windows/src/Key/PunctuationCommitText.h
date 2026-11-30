@@ -27,3 +27,27 @@ inline std::wstring BuildPunctuationCommitText(const std::wstring &creatingWordP
     }
     return creatingWordPrefix + punctuationText;
 }
+
+// Appends the punctuation character to a highlighted-candidate commit.
+// Shared between KeyHandler::_HandleCompositionPunctuation and
+// CMetasequoiaIME_WindowProc (WM_AsyncServerCandidateKey) so both paths respect
+// English punctuation mode and keep the VK_DECIMAL / VK_DIVIDE / '-' / '+' and
+// empty-resolution fallbacks identical.
+template <typename ResolveSmartFn>
+inline std::wstring BuildHighlightedCandidatePunctuationCommit(const std::wstring &candidate, unsigned code,
+                                                               wchar_t wch, bool punctuationOpen,
+                                                               ResolveSmartFn &&resolveSmartPunctuation)
+{
+    constexpr unsigned kVkDecimal = 0x6E;
+    constexpr unsigned kVkDivide = 0x6F;
+    if (code == kVkDecimal || code == kVkDivide || wch == L'-' || wch == L'+')
+    {
+        return candidate + (code == kVkDecimal ? L'.' : wch);
+    }
+    if (!punctuationOpen)
+    {
+        return candidate + wch;
+    }
+    const std::wstring resolved = resolveSmartPunctuation();
+    return candidate + (resolved.empty() ? std::wstring(1, wch) : resolved);
+}

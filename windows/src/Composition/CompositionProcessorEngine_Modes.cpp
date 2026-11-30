@@ -426,6 +426,17 @@ void CCompositionProcessorEngine::SyncPunctuationWithCapsLock(_In_ ITfThreadMgr 
                            : FALSE);
 }
 
+void CCompositionProcessorEngine::DeferImeModeAfterCompositionCommit(BOOL isOpen)
+{
+    _pendingImeModeAfterCompositionCommit = isOpen;
+    _hasPendingImeModeAfterCompositionCommit = TRUE;
+}
+
+void CCompositionProcessorEngine::ClearPendingImeModeAfterCompositionCommit()
+{
+    _hasPendingImeModeAfterCompositionCommit = FALSE;
+}
+
 void CCompositionProcessorEngine::ApplyPendingImeModeAfterCompositionCommit(_In_ ITfThreadMgr *pThreadMgr,
                                                                             TfClientId tfClientId)
 {

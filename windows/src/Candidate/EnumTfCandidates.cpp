@@ -81,12 +81,18 @@ STDMETHODIMP CEnumTfCandidates::Next(ULONG ulCount, _Out_ ITfCandidateString **p
     {
         return E_INVALIDARG;
     }
-    *ppObj = nullptr;
+    if (pcFetched == nullptr && ulCount > 1)
+    {
+        return E_INVALIDARG;
+    }
 
     while ((fetched < ulCount) && (_currentCandidateStrIndex < _rgelm.Count()))
     {
-        *ppObj = *_rgelm.GetAt(_currentCandidateStrIndex);
-        (*ppObj)->AddRef();
+        ppObj[fetched] = *_rgelm.GetAt(_currentCandidateStrIndex);
+        if (ppObj[fetched] != nullptr)
+        {
+            ppObj[fetched]->AddRef();
+        }
         _currentCandidateStrIndex++;
         fetched++;
     }

@@ -53,6 +53,7 @@ class CLangBarItemButton : public ITfLangBarItemButton, public ITfSource
 
   private:
     ITfLangBarItemSink *_pLangBarItemSink;
+    ITfThreadMgr *_pThreadMgr;
 
     TF_LANGBARITEMINFO _tfLangBarItemInfo;
     LPCWSTR _pTooltipText;

@@ -330,11 +330,11 @@ inline std::atomic_bool CapsLockEnabled{false};
 // changing the process-global state before the Server accepts the request.
 inline BOOL ResolveFollowedPunctuationOpen(BOOL imeOpen, bool englishOutput)
 {
-    return ResolvePunctuationOpen(
-        FollowedPunctuationOpen(imeOpen != FALSE, CapsLockEnabled.load(std::memory_order_relaxed),
-                                SentenceTranslationEnabled.load(std::memory_order_relaxed), englishOutput)
-            ? TRUE
-            : FALSE);
+    return ResolvePunctuationOpen(FollowedPunctuationOpen(imeOpen != FALSE,
+                                                          CapsLockEnabled.load(std::memory_order_relaxed),
+                                                          ::IsSentenceTranslationEnabled(), englishOutput)
+                                      ? TRUE
+                                      : FALSE);
 }
 inline BOOL ResolveFollowedPunctuationOpen(BOOL imeOpen)
 {

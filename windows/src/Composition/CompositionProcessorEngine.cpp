@@ -173,27 +173,28 @@ CCompositionProcessorEngine::~CCompositionProcessorEngine()
     if (_pCompartmentKeyboardOpenEventSink)
     {
         _pCompartmentKeyboardOpenEventSink->_Unadvise();
-        delete _pCompartmentKeyboardOpenEventSink;
+        _pCompartmentKeyboardOpenEventSink->Release();
         _pCompartmentKeyboardOpenEventSink = nullptr;
     }
     if (_pCompartmentConversionEventSink)
     {
         _pCompartmentConversionEventSink->_Unadvise();
-        delete _pCompartmentConversionEventSink;
+        _pCompartmentConversionEventSink->Release();
         _pCompartmentConversionEventSink = nullptr;
     }
     if (_pCompartmentDoubleSingleByteEventSink)
     {
         _pCompartmentDoubleSingleByteEventSink->_Unadvise();
-        delete _pCompartmentDoubleSingleByteEventSink;
+        _pCompartmentDoubleSingleByteEventSink->Release();
         _pCompartmentDoubleSingleByteEventSink = nullptr;
     }
     if (_pCompartmentPunctuationEventSink)
     {
         _pCompartmentPunctuationEventSink->_Unadvise();
-        delete _pCompartmentPunctuationEventSink;
+        _pCompartmentPunctuationEventSink->Release();
         _pCompartmentPunctuationEventSink = nullptr;
     }
+    PurgeVirtualKey();
     if (_pOwnerThreadMgr)
     {
         _pOwnerThreadMgr->Release();
@@ -522,24 +523,18 @@ void CCompositionProcessorEngine::GetCandidateList(_Inout_ CMetasequoiaImeArray<
     // Candidate generation now lives in the IPC server. TSF keeps a minimal
     // local mirror so selection/page bookkeeping still works.
     //
-    const std::wstring keystrokeStr(_keystrokeBuffer.Get(), _keystrokeBuffer.GetLength());
-    CCandidateListItem *pLI = nullptr;
-    pLI = pCandidateList->Append();
+    const WCHAR *keystrokeData = _keystrokeBuffer.Get();
+    const DWORD_PTR keystrokeLen = _keystrokeBuffer.GetLength();
+    if (keystrokeData == nullptr || keystrokeLen == 0)
+    {
+        return;
+    }
+
+    CCandidateListItem *pLI = pCandidateList->Append();
     if (pLI)
     {
-        pLI->_ItemString.Set(keystrokeStr.c_str(), keystrokeStr.size());
-        pLI->_FindKeyCode.Set(keystrokeStr.c_str(), keystrokeStr.size());
-    }
-    for (UINT index = 0; index < pCandidateList->Count();)
-    {
-        CCandidateListItem *pItem = pCandidateList->GetAt(index);
-        CStringRange startItemString;
-        CStringRange endItemString;
-
-        startItemString.Set(pItem->_ItemString.Get(), 1);
-        endItemString.Set(pItem->_ItemString.Get() + pItem->_ItemString.GetLength() - 1, 1);
-
-        index++;
+        pLI->_ItemString.Set(keystrokeData, keystrokeLen);
+        pLI->_FindKeyCode.Set(keystrokeData, keystrokeLen);
     }
     return;
 }
@@ -828,20 +823,30 @@ void CCompositionProcessorEngine::SetInitialCandidateListRange()
 
 void CCompositionProcessorEngine::SetDefaultCandidateTextFont()
 {
+    EnterCriticalSection(&Global::CS);
     // Candidate Text Font
     if (Global::defaultlFontHandle == nullptr)
     {
         WCHAR fontName[50] = {'\0'};
         LoadString(Global::dllInstanceHandle, IDS_DEFAULT_FONT, fontName, 50);
-        Global::defaultlFontHandle = CreateFont(-MulDiv(10, GetDeviceCaps(GetDC(NULL), LOGPIXELSY), 72), 0, 0, 0,
-                                                FW_MEDIUM, 0, 0, 0, 0, 0, 0, 0, 0, fontName);
+        HDC hDC = GetDC(NULL);
+        const int logPixelsY = hDC ? GetDeviceCaps(hDC, LOGPIXELSY) : 96;
+        if (hDC)
+        {
+            ReleaseDC(NULL, hDC);
+        }
+        Global::defaultlFontHandle =
+            CreateFont(-MulDiv(10, logPixelsY, 72), 0, 0, 0, FW_MEDIUM, 0, 0, 0, 0, 0, 0, 0, 0, fontName);
         if (!Global::defaultlFontHandle)
         {
-            LOGFONT lf;
-            SystemParametersInfo(SPI_GETICONTITLELOGFONT, sizeof(LOGFONT), &lf, 0);
-            // Fall back to the default GUI font on failure.
-            Global::defaultlFontHandle = CreateFont(-MulDiv(10, GetDeviceCaps(GetDC(NULL), LOGPIXELSY), 72), 0, 0, 0,
-                                                    FW_MEDIUM, 0, 0, 0, 0, 0, 0, 0, 0, lf.lfFaceName);
+            LOGFONT lf = {};
+            if (SystemParametersInfo(SPI_GETICONTITLELOGFONT, sizeof(LOGFONT), &lf, 0))
+            {
+                // Fall back to the default GUI font on failure.
+                Global::defaultlFontHandle =
+                    CreateFont(-MulDiv(10, logPixelsY, 72), 0, 0, 0, FW_MEDIUM, 0, 0, 0, 0, 0, 0, 0, 0, lf.lfFaceName);
+            }
         }
     }
+    LeaveCriticalSection(&Global::CS);
 }

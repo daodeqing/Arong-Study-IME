@@ -122,7 +122,10 @@ HRESULT CMetasequoiaIME::_ApplySentenceTranslationCommit(TfEditCookie cookie, IT
         !_IsFocusSessionCurrent(_CaptureFocusSessionToken(), context) || !_IsComposing() ||
         !_pCompositionProcessorEngine || _pCompositionProcessorEngine->GetVirtualKeyLength() != 0 ||
         !_sentenceCommit.CanApply(request, _SentenceSession(), GetTickCount64(), GlobalIme::word_for_creating_word))
+    {
+        _CancelSentenceTranslationCommit();
         return S_FALSE;
+    }
     TF_SELECTION selection = {};
     ULONG fetched = 0;
     ITfRange *compositionRange = nullptr;
@@ -144,7 +147,10 @@ HRESULT CMetasequoiaIME::_ApplySentenceTranslationCommit(TfEditCookie cookie, IT
     }
     const std::wstring translation = _sentenceCommit.Translation();
     if (translation.empty() || translation.size() > FanyImeSentenceTranslation::MaxSentenceTranslationUnits)
+    {
+        _CancelSentenceTranslationCommit();
         return S_FALSE;
+    }
     CStringRange text;
     text.Set(translation.c_str(), translation.size());
     // Require the existing composition. Never create a range at a new caret

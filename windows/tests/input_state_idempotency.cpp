@@ -88,12 +88,13 @@ class CMetasequoiaIME
     bool _sentencePunctuationKnown = false;
     bool _sentencePunctuationEnabled = false;
     bool _sentencePunctuationEnglish = false;
-    bool _optimisticOutputLanguagePending = false;
+    UINT _optimisticOutputLanguagePendingCount = 0;
     bool _optimisticOutputLanguageEnglish = false;
     bool _deferredProjectedImeOpen = false;
     bool _deferredKeyProjectionValid = false;
     bool _deferredProjectedOutputLanguageEnglish = false;
     bool _deferredProjectedPunctuationOpen = false;
+    std::deque<int> _deferredKeyDowns;
 
     ThreadManager *_GetThreadMgr()
     {
@@ -238,12 +239,39 @@ int main()
     service.engine.punctuationOpen = TRUE;
     service._deferredKeyProjectionValid = true;
     service._deferredProjectedImeOpen = true;
-    service._optimisticOutputLanguagePending = true;
+    service._optimisticOutputLanguagePendingCount = 1;
     service._optimisticOutputLanguageEnglish = true;
     ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 1, 2);
-    CHECK(!service.engine.punctuationOpen && service._optimisticOutputLanguagePending);
+    CHECK(!service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 1);
     ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 0, 1);
-    CHECK(service.engine.punctuationOpen && !service._optimisticOutputLanguagePending);
+    CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 0);
+
+    // P1-7(a): Draining an earlier Shift while newer keys remain queued in
+    // _deferredKeyDowns must NOT clobber the tail's projected output language
+    // or punctuation state.
+    service._deferredKeyProjectionValid = true;
+    service._deferredProjectedImeOpen = true;
+    service._deferredProjectedOutputLanguageEnglish = false;
+    service._deferredProjectedPunctuationOpen = true;
+    service._deferredKeyDowns.push_back(1);
+    service._optimisticOutputLanguagePendingCount = 1;
+    service._optimisticOutputLanguageEnglish = true;
+    ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 1, 2);
+    CHECK(!service._deferredProjectedOutputLanguageEnglish && service._deferredProjectedPunctuationOpen);
+    service._deferredKeyDowns.clear();
+
+    // P1-7(b): Rapid double-Shift (Shift#1 -> EN, Shift#2 -> CN) with delayed
+    // echo #1 must keep CN active until echo #2 arrives.
+    service._optimisticOutputLanguagePendingCount = 2;
+    service._optimisticOutputLanguageEnglish = false;
+    ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 0, 2);
+    CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 2);
+    // Stale echo for Shift#1 (EN) arrives while Shift#2 (CN) is still in flight.
+    ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 1, 1);
+    CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 1);
+    // Echo for Shift#2 (CN) arrives and settles pending count to 0.
+    ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 0, 1);
+    CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 0);
 
     worker.OutputLanguage(&service, Value(false));
     CHECK(PumpMessages(service, worker));
