@@ -879,35 +879,108 @@ std::optional<AnimatedImage> AnimatedImage::DecodeFile(IWICImagingFactory *facto
 
 bool AnimatedImage::MayBeAnimated(IWICImagingFactory *factory, const std::wstring &filePath)
 {
-    std::vector<uint8_t> bytes;
-    if (!factory || !ReadFileBytes(filePath, Limits().maxFileBytes, bytes))
+    if (!factory || filePath.empty())
     {
         return false;
     }
-    if (HasPngSignature(bytes.data(), bytes.size()))
+    HANDLE file = CreateFileW(filePath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
     {
-        // acTL has to come before the first IDAT; no need to look further.
-        size_t pos = sizeof(kPngSignature);
-        while (pos + 12 <= bytes.size())
+        return false;
+    }
+    LARGE_INTEGER fileSize{};
+    if (!GetFileSizeEx(file, &fileSize) || fileSize.QuadPart <= 0 ||
+        static_cast<uint64_t>(fileSize.QuadPart) > Limits().maxFileBytes)
+    {
+        CloseHandle(file);
+        return false;
+    }
+
+    auto readExact = [file](uint8_t *buffer, DWORD count) -> bool {
+        DWORD done = 0;
+        while (done < count)
         {
-            const uint32_t length = ReadBE32(bytes.data() + pos);
-            const uint32_t type = ReadBE32(bytes.data() + pos + 4);
-            if (type == kActl)
-            {
-                return true;
-            }
-            if (type == kIdat || type == kIend || length > bytes.size() - pos - 12)
+            DWORD got = 0;
+            if (!ReadFile(file, buffer + done, count - done, &got, nullptr) || got == 0)
             {
                 return false;
             }
-            pos += 12 + static_cast<size_t>(length);
+            done += got;
         }
+        return true;
+    };
+
+    uint8_t header[12]{};
+    DWORD headerRead = 0;
+    if (!ReadFile(file, header, sizeof(header), &headerRead, nullptr) || headerRead < 6)
+    {
+        CloseHandle(file);
         return false;
     }
-    ComPtr<IWICBitmapDecoder> decoder = CreateDecoder(factory, bytes.data(), bytes.size());
+
+    if (headerRead >= sizeof(kPngSignature) && HasPngSignature(header, headerRead))
+    {
+        // Stream PNG chunk headers only up to acTL / IDAT / IEND; never read the whole image.
+        LARGE_INTEGER pos{};
+        pos.QuadPart = sizeof(kPngSignature);
+        if (!SetFilePointerEx(file, pos, nullptr, FILE_BEGIN))
+        {
+            CloseHandle(file);
+            return false;
+        }
+        uint64_t offset = sizeof(kPngSignature);
+        const uint64_t total = static_cast<uint64_t>(fileSize.QuadPart);
+        while (offset + 12 <= total)
+        {
+            uint8_t chunkHeader[8]{};
+            if (!readExact(chunkHeader, sizeof(chunkHeader)))
+            {
+                break;
+            }
+            const uint32_t length = ReadBE32(chunkHeader);
+            const uint32_t type = ReadBE32(chunkHeader + 4);
+            if (type == kActl)
+            {
+                CloseHandle(file);
+                return true;
+            }
+            if (type == kIdat || type == kIend || length > 0x7FFFFFFFU || length > total - offset - 12)
+            {
+                CloseHandle(file);
+                return false;
+            }
+            offset += 12 + static_cast<uint64_t>(length);
+            LARGE_INTEGER skip{};
+            skip.QuadPart = static_cast<LONGLONG>(length) + 4;
+            if (!SetFilePointerEx(file, skip, nullptr, FILE_CURRENT))
+            {
+                break;
+            }
+        }
+        CloseHandle(file);
+        return false;
+    }
+
+    const bool isGif = (std::memcmp(header, "GIF87a", 6) == 0 || std::memcmp(header, "GIF89a", 6) == 0);
+    const bool isWebp =
+        (headerRead >= 12 && std::memcmp(header, "RIFF", 4) == 0 && std::memcmp(header + 8, "WEBP", 4) == 0);
+    CloseHandle(file);
+    if (!isGif && !isWebp)
+    {
+        return false;
+    }
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromFilename(filePath.c_str(), nullptr, GENERIC_READ,
+                                                  WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf())) ||
+        !decoder)
+    {
+        return false;
+    }
     GUID container = {};
     UINT count = 0;
-    return decoder && SUCCEEDED(decoder->GetContainerFormat(&container)) &&
+    return SUCCEEDED(decoder->GetContainerFormat(&container)) &&
            (IsEqualGUID(container, GUID_ContainerFormatGif) || IsEqualGUID(container, GUID_ContainerFormatWebp)) &&
            SUCCEEDED(decoder->GetFrameCount(&count)) && count > 1;
 }

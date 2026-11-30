@@ -142,3 +142,17 @@ TEST_CASE(backdrop_composition_draws_through_a_drawing_surface)
     REQUIRE(SUCCEEDED(resources.EndDraw()));
     REQUIRE(SUCCEEDED(resources.Present()));
 }
+
+TEST_CASE(text_format_cache_handles_many_distinct_sizes_with_lru)
+{
+    HiddenWindow window;
+    msimeui::DeviceResources resources;
+    REQUIRE(resources.EnsureForWindow(window.hwnd));
+    for (int i = 0; i < 200; ++i)
+    {
+        IDWriteTextFormat *format = resources.GetTextFormat(
+            L"Segoe UI", 10.0f + static_cast<float>(i) * 0.25f, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_WORD_WRAPPING_NO_WRAP);
+        REQUIRE(format != nullptr);
+    }
+}

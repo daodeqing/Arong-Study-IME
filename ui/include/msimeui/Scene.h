@@ -33,6 +33,7 @@ class Scene
     void InvalidateArrange();
     void InvalidateArrange(Visual *source);
     void InvalidateVisual();
+    void OnVisualDetached(Visual *visual);
     // Hosts call DeviceResources::BeginFrame before this, so the animation clock and the
     // next-frame deadline belong to this frame.
     void Render(DeviceResources &deviceResources);

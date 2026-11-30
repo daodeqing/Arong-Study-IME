@@ -1,5 +1,6 @@
 #include "msimeui/Fonts.h"
 
+#include <algorithm>
 #include <dwrite_2.h>
 #include <map>
 #include <mutex>
@@ -120,6 +121,11 @@ bool FontHasCodepoint(IDWriteFont *font, wchar_t codepoint)
 }
 } // namespace
 
+IDWriteFactory *SharedDWriteFactory()
+{
+    return SharedFactory();
+}
+
 const wchar_t *UiFontFallbackFamily()
 {
     return L"Microsoft YaHei";
@@ -180,63 +186,69 @@ void ApplyUiFontFallback(IDWriteFactory *factory, IDWriteTextFormat *format)
         return;
     }
 
-    static ComPtr<IDWriteFontFallback> cachedFallback;
-    static IDWriteFactory *cachedFactory = nullptr;
-    if (!cachedFallback || cachedFactory != factory)
+    ComPtr<IDWriteFontFallback> fallback;
     {
-        ComPtr<IDWriteFontFallbackBuilder> builder;
-        if (FAILED(factory2->CreateFontFallbackBuilder(builder.GetAddressOf())))
+        static std::mutex mutex;
+        static ComPtr<IDWriteFontFallback> cachedFallback;
+        static IDWriteFactory *cachedFactory = nullptr;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!cachedFallback || cachedFactory != factory)
         {
-            return;
-        }
+            ComPtr<IDWriteFontFallbackBuilder> builder;
+            if (FAILED(factory2->CreateFontFallbackBuilder(builder.GetAddressOf())))
+            {
+                return;
+            }
 
-        // Only CJK: mapping all of Unicode to Noto/YaHei replaces system fallback
-        // and makes Segoe UI Emoji (COLR) tofu.
-        static const DWRITE_UNICODE_RANGE kCjk[] = {
-            {0x2E80, 0x2EFF},   {0x2F00, 0x2FDF},   {0x3000, 0x303F},   {0x3040, 0x30FF},   {0x3100, 0x312F},
-            {0x31A0, 0x31BF},   {0x31C0, 0x31EF},   {0x3200, 0x32FF},   {0x3300, 0x33FF},   {0x3400, 0x4DBF},
-            {0x4E00, 0x9FFF},   {0xF900, 0xFAFF},   {0xFF00, 0xFFEF},   {0x20000, 0x2A6DF}, {0x2A700, 0x2B73F},
-            {0x2B740, 0x2B81F}, {0x2B820, 0x2CEAF}, {0x2CEB0, 0x2EBEF}, {0x30000, 0x3134F},
-        };
-        WCHAR const *cjkFamilies[] = {L"Noto Sans SC", UiFontFallbackFamily()};
-        if (FAILED(builder->AddMapping(kCjk, static_cast<UINT32>(sizeof(kCjk) / sizeof(kCjk[0])), cjkFamilies, 2,
-                                       nullptr, nullptr, nullptr, 1.0f)))
-        {
-            return;
-        }
-
-        if (FontFamilyExists(factory, L"Segoe UI Emoji"))
-        {
-            static const DWRITE_UNICODE_RANGE kEmoji[] = {
-                {0x200D, 0x200D},   {0x2600, 0x27BF},   {0xFE00, 0xFE0F},   {0x1F000, 0x1F02F},
-                {0x1F0A0, 0x1F0FF}, {0x1F300, 0x1FAFF}, {0x1F1E6, 0x1F1FF},
+            // Only CJK: mapping all of Unicode to Noto/YaHei replaces system fallback
+            // and makes Segoe UI Emoji (COLR) tofu.
+            static const DWRITE_UNICODE_RANGE kCjk[] = {
+                {0x2E80, 0x2EFF},   {0x2F00, 0x2FDF},   {0x3000, 0x303F},   {0x3040, 0x30FF},   {0x3100, 0x312F},
+                {0x31A0, 0x31BF},   {0x31C0, 0x31EF},   {0x3200, 0x32FF},   {0x3300, 0x33FF},   {0x3400, 0x4DBF},
+                {0x4E00, 0x9FFF},   {0xF900, 0xFAFF},   {0xFF00, 0xFFEF},   {0x20000, 0x2A6DF}, {0x2A700, 0x2B73F},
+                {0x2B740, 0x2B81F}, {0x2B820, 0x2CEAF}, {0x2CEB0, 0x2EBEF}, {0x30000, 0x3134F},
             };
-            WCHAR const *emojiFamilies[] = {L"Segoe UI Emoji"};
-            builder->AddMapping(kEmoji, static_cast<UINT32>(sizeof(kEmoji) / sizeof(kEmoji[0])), emojiFamilies, 1,
-                                nullptr, nullptr, nullptr, 1.0f);
-        }
+            WCHAR const *cjkFamilies[] = {L"Noto Sans SC", UiFontFallbackFamily()};
+            if (FAILED(builder->AddMapping(kCjk, static_cast<UINT32>(sizeof(kCjk) / sizeof(kCjk[0])), cjkFamilies, 2,
+                                           nullptr, nullptr, nullptr, 1.0f)))
+            {
+                return;
+            }
 
-        // Everything else keeps the system fallback; without it a symbol the primary
-        // font lacks (arrows, math, Hangul, ...) had no fallback at all and drew tofu.
-        ComPtr<IDWriteFontFallback> systemFallback;
-        if (SUCCEEDED(factory2->GetSystemFontFallback(systemFallback.GetAddressOf())))
-        {
-            builder->AddMappings(systemFallback.Get());
-        }
+            if (FontFamilyExists(factory, L"Segoe UI Emoji"))
+            {
+                static const DWRITE_UNICODE_RANGE kEmoji[] = {
+                    {0x200D, 0x200D},   {0x2600, 0x27BF},   {0xFE00, 0xFE0F},   {0x1F000, 0x1F02F},
+                    {0x1F0A0, 0x1F0FF}, {0x1F300, 0x1FAFF}, {0x1F1E6, 0x1F1FF},
+                };
+                WCHAR const *emojiFamilies[] = {L"Segoe UI Emoji"};
+                builder->AddMapping(kEmoji, static_cast<UINT32>(sizeof(kEmoji) / sizeof(kEmoji[0])), emojiFamilies, 1,
+                                    nullptr, nullptr, nullptr, 1.0f);
+            }
 
-        ComPtr<IDWriteFontFallback> customFallback;
-        if (FAILED(builder->CreateFontFallback(customFallback.GetAddressOf())))
-        {
-            return;
+            // Everything else keeps the system fallback; without it a symbol the primary
+            // font lacks (arrows, math, Hangul, ...) had no fallback at all and drew tofu.
+            ComPtr<IDWriteFontFallback> systemFallback;
+            if (SUCCEEDED(factory2->GetSystemFontFallback(systemFallback.GetAddressOf())))
+            {
+                builder->AddMappings(systemFallback.Get());
+            }
+
+            ComPtr<IDWriteFontFallback> customFallback;
+            if (FAILED(builder->CreateFontFallback(customFallback.GetAddressOf())))
+            {
+                return;
+            }
+            cachedFallback = customFallback;
+            cachedFactory = factory;
         }
-        cachedFallback = customFallback;
-        cachedFactory = factory;
+        fallback = cachedFallback;
     }
 
     ComPtr<IDWriteTextFormat1> format1;
-    if (SUCCEEDED(format->QueryInterface(IID_PPV_ARGS(&format1))))
+    if (fallback && SUCCEEDED(format->QueryInterface(IID_PPV_ARGS(&format1))))
     {
-        format1->SetFontFallback(cachedFallback.Get());
+        format1->SetFontFallback(fallback.Get());
     }
 }
 
@@ -249,21 +261,60 @@ void ApplyFontFallback(IDWriteFactory *factory, IDWriteTextFormat *format, const
     if (FAILED(factory->QueryInterface(IID_PPV_ARGS(&factory2))) ||
         FAILED(format->QueryInterface(IID_PPV_ARGS(&format1))))
         return;
-    ComPtr<IDWriteFontFallbackBuilder> builder;
-    if (FAILED(factory2->CreateFontFallbackBuilder(&builder)))
-        return;
-    std::vector<const wchar_t *> names;
+
+    std::vector<std::wstring> normalized;
+    normalized.reserve(families.size());
     for (const auto &family : families)
+    {
         if (!family.empty())
-            names.push_back(family.c_str());
-    const DWRITE_UNICODE_RANGE range = {0, 0x10FFFF};
-    if (!names.empty() && FAILED(builder->AddMapping(&range, 1, names.data(), static_cast<UINT32>(names.size()))))
-        return;
-    ComPtr<IDWriteFontFallback> systemFallback;
-    if (SUCCEEDED(factory2->GetSystemFontFallback(&systemFallback)))
-        builder->AddMappings(systemFallback.Get());
+            normalized.push_back(family);
+    }
+
+    struct FallbackCacheEntry
+    {
+        IDWriteFactory *factory = nullptr;
+        std::vector<std::wstring> families;
+        ComPtr<IDWriteFontFallback> fallback;
+    };
+    constexpr size_t kMaxFallbackCacheEntries = 32;
     ComPtr<IDWriteFontFallback> fallback;
-    if (SUCCEEDED(builder->CreateFontFallback(&fallback)))
-        format1->SetFontFallback(fallback.Get());
+    {
+        static std::mutex mutex;
+        static std::vector<FallbackCacheEntry> cache;
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = cache.begin(); it != cache.end(); ++it)
+        {
+            if (it->factory == factory && it->families == normalized && it->fallback)
+            {
+                if (it + 1 != cache.end())
+                    std::rotate(it, it + 1, cache.end());
+                fallback = cache.back().fallback;
+                break;
+            }
+        }
+        if (!fallback)
+        {
+            ComPtr<IDWriteFontFallbackBuilder> builder;
+            if (FAILED(factory2->CreateFontFallbackBuilder(&builder)))
+                return;
+            std::vector<const wchar_t *> names;
+            names.reserve(normalized.size());
+            for (const auto &family : normalized)
+                names.push_back(family.c_str());
+            const DWRITE_UNICODE_RANGE range = {0, 0x10FFFF};
+            if (!names.empty() &&
+                FAILED(builder->AddMapping(&range, 1, names.data(), static_cast<UINT32>(names.size()))))
+                return;
+            ComPtr<IDWriteFontFallback> systemFallback;
+            if (SUCCEEDED(factory2->GetSystemFontFallback(&systemFallback)))
+                builder->AddMappings(systemFallback.Get());
+            if (FAILED(builder->CreateFontFallback(&fallback)) || !fallback)
+                return;
+            if (cache.size() >= kMaxFallbackCacheEntries)
+                cache.erase(cache.begin());
+            cache.push_back({factory, std::move(normalized), fallback});
+        }
+    }
+    format1->SetFontFallback(fallback.Get());
 }
 } // namespace msimeui

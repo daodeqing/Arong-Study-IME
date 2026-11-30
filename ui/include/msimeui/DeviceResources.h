@@ -207,7 +207,8 @@ class DeviceResources
     void RememberStillImage(const std::wstring &filePath);
     void TrimAnimatedBitmaps(size_t incoming);
 
-    static constexpr size_t kMaxCachedBitmaps = 4;
+    static constexpr size_t kMaxCachedBitmaps = 16;
+    static constexpr size_t kMaxCachedTextFormats = 128;
     static constexpr size_t kBitmapCacheBudget = 16ULL * 1024 * 1024;
     static constexpr size_t kDefaultAnimatedBitmapBudget = 64ULL * 1024 * 1024;
     static constexpr size_t kMaxRememberedStillImages = 64;
