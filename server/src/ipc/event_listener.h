@@ -38,6 +38,8 @@ enum class CandidateUiAction
 };
 
 void WorkerThread();
+void StopWorkerThread();
+void StopReversePipeMonitor();
 void EventListenerLoopThread();
 void AuxPipeEventListenerLoopThread();
 void TsfDiagnosticPipeEventListenerLoopThread();
@@ -80,6 +82,9 @@ void EnqueueEnsureInputSessionMatchesConfigTask();
 void EnqueueApplyCandidatePageSizeTask();
 void EnqueueRefreshCandidatePageTask();
 void EnqueueSentenceTranslationResultTask();
+void EnqueueSentenceVocabReadyTask();
+void WarmupSentenceVocabularyAsync();
+void JoinSentenceVocabularyWarmup();
 void EnqueueResetInputSessionCacheTask();
 void EnqueueExitEnglishInputModeTask();
 // from_ime_enabled: the clicked toolbar icon showed the IME open (中/日) rather than English.

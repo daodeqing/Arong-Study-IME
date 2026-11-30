@@ -1,6 +1,7 @@
 #include "cloud_ime.h"
 #include <Windows.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -18,6 +19,7 @@ namespace
 {
 constexpr auto kIdleDelay = std::chrono::milliseconds(500);
 constexpr int kTimeoutMs = 2000;
+constexpr size_t kMaxResponseBytes = 1024 * 1024;
 
 std::mutex g_mutex;
 std::condition_variable g_cv;
@@ -94,6 +96,7 @@ bool HttpGet(const std::wstring &host, const std::wstring &path, std::string &re
     }
 
     std::string response;
+    bool overflow = false;
     DWORD bytes_available = 0;
     do
     {
@@ -101,16 +104,30 @@ bool HttpGet(const std::wstring &host, const std::wstring &path, std::string &re
             break;
         if (bytes_available == 0)
             break;
+        const size_t remaining = kMaxResponseBytes - (std::min)(response.size(), kMaxResponseBytes);
+        if (static_cast<size_t>(bytes_available) > remaining)
+        {
+            overflow = true;
+            break;
+        }
         std::string buffer(bytes_available, '\0');
         DWORD bytes_read = 0;
         if (!WinHttpReadData(hRequest, buffer.data(), bytes_available, &bytes_read))
             break;
+        if (static_cast<size_t>(bytes_read) > remaining)
+        {
+            overflow = true;
+            break;
+        }
         response.append(buffer.data(), bytes_read);
     } while (bytes_available > 0);
 
     WinHttpCloseHandle(hRequest);
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
+
+    if (overflow)
+        return false;
 
     response_out = std::move(response);
     return !response_out.empty();
@@ -243,9 +260,12 @@ void Start(ApplyCallback apply_callback)
 
 void Stop()
 {
-    if (!g_running)
-        return;
-    g_running = false;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_running)
+            return;
+        g_running = false;
+    }
     g_cv.notify_all();
     if (g_worker.joinable())
         g_worker.join();

@@ -7,6 +7,10 @@
 #include "ime_windows.h"
 #include "window/candidate_presenter.h"
 #include "window/floating_toolbar_presenter.h"
+#include "window/tray_menu_presenter.h"
+#include "window/window_hook.h"
+#include "settings/settings_launcher.h"
+#include "watchdog/watchdog_protocol.h"
 #include "defines/defines.h"
 #include "defines/globals.h"
 #include <algorithm>
@@ -15,6 +19,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <vector>
 #include <fmt/xchar.h>
 #include "utils/window_utils.h"
 #include "ipc/event_listener.h"
@@ -438,6 +443,10 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
         }
         if (wParam == TIMER_ID_CONFIG_SYNC)
         {
+            if (!HasImeConfigChangedOnDisk())
+            {
+                break;
+            }
             const SchemeType previous_input_scheme = GetConfiguredActiveInputScheme();
             const bool previous_trilingual_cycle = GetConfiguredTrilingualCycleEnabled();
             const std::string previous_shuangpin_schema = GetConfiguredShuangpinSchema();
@@ -487,6 +496,7 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const std::string previous_font = GetConfiguredCandidateFont();
             const std::string previous_english_font = GetConfiguredCandidateEnglishFont();
             const std::string previous_default_font = GetConfiguredCandidateDefaultFont();
+            const std::vector<std::string> previous_fallback_fonts = GetConfiguredCandidateFallbackFonts();
             const int previous_font_size = GetConfiguredCandidateFontSize();
             const int previous_preedit_font_size = GetConfiguredCandidateWindowPreeditFontSize();
             const std::string previous_cand_text_color = GetConfiguredCandidateTextColor();
@@ -539,6 +549,9 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                      previous_candidate_skin != GetConfiguredCandidateSkin() ||
                      previous_theme_mode != GetConfiguredThemeMode() ||
                      previous_theme_cand != GetConfiguredThemeCand() || previous_font != GetConfiguredCandidateFont() ||
+                     previous_english_font != GetConfiguredCandidateEnglishFont() ||
+                     previous_default_font != GetConfiguredCandidateDefaultFont() ||
+                     previous_fallback_fonts != GetConfiguredCandidateFallbackFonts() ||
                      previous_font_size != GetConfiguredCandidateFontSize() ||
                      previous_preedit_font_size != GetConfiguredCandidateWindowPreeditFontSize() ||
                      previous_cand_text_color != GetConfiguredCandidateTextColor()))
@@ -709,8 +722,8 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 {
                     VoiceInput::RefreshKeyboardHook();
                 }
+                FanyNamedPipe::EnqueueEnsureInputSessionMatchesConfigTask();
             }
-            FanyNamedPipe::EnqueueEnsureInputSessionMatchesConfigTask();
         }
         break;
     }
@@ -814,6 +827,27 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
 #endif
         /* 清除候选词缓存 */
         FanyNamedPipe::EnqueueResetInputSessionCacheTask();
+        break;
+    }
+
+    case WM_APP_OPEN_KEYBOARD_PANEL: {
+        OpenKeyboardPanelApplication();
+        break;
+    }
+
+    case WM_APP_REQUEST_SHUTDOWN: {
+        CloseSettingsApplication();
+        CloseEmojiPanelApplication();
+        CloseKeyboardPanelApplication();
+        CloseHandwritingPanelApplication();
+        TrayMenuPresenter::Instance().Hide();
+        PostQuitMessage(WatchdogProtocol::kStopExitCode);
+        break;
+    }
+
+    case WM_APP_REQUEST_RESTART: {
+        TrayMenuPresenter::Instance().Hide();
+        PostQuitMessage(WatchdogProtocol::kRestartExitCode);
         break;
     }
 

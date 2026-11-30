@@ -233,7 +233,6 @@ LRESULT RegisterIMEWindowsClass(WNDCLASSEX &wcex, HINSTANCE hInstance)
     wcex.hbrBackground = NULL;
     wcex.lpszMenuName = NULL;
     wcex.lpszClassName = szWindowClass;
-    wcex.hIconSm = LoadIcon(wcex.hInstance, IDI_APPLICATION);
 
     if (!RegisterClassEx(&wcex))
     {
@@ -260,20 +259,43 @@ int CreateCandidateWindow(HINSTANCE hInstance)
     const int candWidth = (std::max)(8, static_cast<int>(32 * scale));
     const int candHeight = (std::max)(8, static_cast<int>(32 * scale));
 
-    HWND hwnd_cand = CreateWindowEx( //
-        dwExStyle,                   //
-        szWindowClass,               //
-        lpWindowNameCand,            //
-        WS_POPUP,                    //
-        100,                         //
-        100,                         //
-        candWidth,                   //
-        candHeight,                  //
-        nullptr,                     //
-        nullptr,                     //
-        hInstance,                   //
-        nullptr                      //
-    );                               //
+    HWND hwnd_cand = nullptr;
+    HWND hwnd_menu = nullptr;
+    HWND hwnd_caret_state = nullptr;
+    HWND hwnd_ftb = nullptr;
+    auto cleanupHosts = [&]() {
+        CandidatePresenter::Instance().Bind(nullptr);
+        TrayMenuPresenter::Instance().Bind(nullptr);
+        FloatingToolbarPresenter::Instance().Bind(nullptr);
+        FanyNamedPipe::RegisterStatusSnapshotWindow(nullptr);
+        if (hwnd_ftb)
+            DestroyWindow(hwnd_ftb);
+        if (hwnd_caret_state)
+            DestroyWindow(hwnd_caret_state);
+        if (hwnd_menu)
+            DestroyWindow(hwnd_menu);
+        if (hwnd_cand)
+            DestroyWindow(hwnd_cand);
+        ::global_hwnd = nullptr;
+        ::global_hwnd_menu = nullptr;
+        ::global_hwnd_caret_state = nullptr;
+        ::global_hwnd_ftb = nullptr;
+    };
+
+    hwnd_cand = CreateWindowEx( //
+        dwExStyle,              //
+        szWindowClass,          //
+        lpWindowNameCand,       //
+        WS_POPUP,               //
+        100,                    //
+        100,                    //
+        candWidth,              //
+        candHeight,             //
+        nullptr,                //
+        nullptr,                //
+        hInstance,              //
+        nullptr                 //
+    );                          //
 
     if (!hwnd_cand)
     {
@@ -310,7 +332,7 @@ int CreateCandidateWindow(HINSTANCE hInstance)
                 WS_EX_TOOLWINDOW |                            //
                 WS_EX_NOACTIVATE;                             //
                                                               // WS_EX_TOPMOST;              //
-    HWND hwnd_menu = CreateWindowEx(                          //
+    hwnd_menu = CreateWindowEx(                               //
         dwExStyle,                                            //
         szWindowClass,                                        //
         lpWindowNameMenu,                                     //
@@ -329,6 +351,7 @@ int CreateCandidateWindow(HINSTANCE hInstance)
 #ifdef FANY_DEBUG
         (void)0;
 #endif
+        cleanupHosts();
         return 1;
     }
     ::global_hwnd_menu = hwnd_menu;
@@ -355,7 +378,7 @@ int CreateCandidateWindow(HINSTANCE hInstance)
     const int ftbY = ftbMonitor.bottom - ftbHeight - ftbTaskbarHeight - ftbCornerInset;
     // The caret badge is optional: without its window every post is a no-op,
     // so a creation failure must not take the input windows down with it.
-    HWND hwnd_caret_state =
+    hwnd_caret_state =
         CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, szWindowClass,
                         lpWindowNameCaretState, WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, hInstance, nullptr);
     if (hwnd_caret_state)
@@ -365,25 +388,26 @@ int CreateCandidateWindow(HINSTANCE hInstance)
         ShowWindow(hwnd_caret_state, SW_HIDE);
     }
 
-    HWND hwnd_ftb = CreateWindowEx( //
-        dwExStyle,                  //
-        szWindowClass,              //
-        lpWindowNameFtb,            //
-        WS_POPUP,                   //
-        ftbX,                       //
-        ftbY,                       //
-        ftbWidth,                   //
-        ftbHeight,                  //
-        nullptr,                    //
-        nullptr,                    //
-        hInstance,                  //
-        nullptr                     //
-    );                              //
+    hwnd_ftb = CreateWindowEx( //
+        dwExStyle,             //
+        szWindowClass,         //
+        lpWindowNameFtb,       //
+        WS_POPUP,              //
+        ftbX,                  //
+        ftbY,                  //
+        ftbWidth,              //
+        ftbHeight,             //
+        nullptr,               //
+        nullptr,               //
+        hInstance,             //
+        nullptr                //
+    );                         //
     if (!hwnd_ftb)
     {
 #ifdef FANY_DEBUG
         (void)0;
 #endif
+        cleanupHosts();
         return 1;
     }
     ::global_hwnd_ftb = hwnd_ftb;
@@ -414,6 +438,7 @@ int CreateCandidateWindow(HINSTANCE hInstance)
 #ifdef FANY_DEBUG
         (void)0;
 #endif
+        cleanupHosts();
         return 1;
     }
 #ifdef FANY_DEBUG
@@ -447,7 +472,13 @@ int CreateCandidateWindow(HINSTANCE hInstance)
         UnhookWinEvent(foregroundHook);
     }
     /* 卸载钩子 */
-    UnhookWindowsHookEx(g_hHook);
+    TrayMenuPresenter::Instance().Hide();
+    UninstallMouseHook();
+    if (g_hHook)
+    {
+        UnhookWindowsHookEx(g_hHook);
+        g_hHook = nullptr;
+    }
 
     return (int)msg.wParam;
 }

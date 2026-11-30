@@ -31,6 +31,9 @@ TEST_CASE(OpenAiCompatibleProviderRequiresLoopbackAndOmitsEmptyAuthorization)
     REQUIRE(!OpenAiCompatibleUrl::IsLoopbackUrl("http://127.0.0.1.example.com/v1/models"));
     REQUIRE(!OpenAiCompatibleUrl::IsLoopbackUrl("http://user@127.0.0.1/v1/models"));
     REQUIRE(!BearerAuthHeader::ForToken(""));
+    REQUIRE(!BearerAuthHeader::ForToken("local\r\nX-Injected: 1"));
+    REQUIRE(!BearerAuthHeader::ForToken("local\nsecret"));
+    REQUIRE(!BearerAuthHeader::ForToken(std::string("local\0secret", 12)));
     const auto authorization = BearerAuthHeader::ForToken("local-secret");
     REQUIRE(authorization.has_value());
     REQUIRE_EQ(*authorization, std::string("Authorization: Bearer local-secret"));

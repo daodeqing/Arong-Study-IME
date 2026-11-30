@@ -446,11 +446,6 @@ HANDLE CreateStatsNamedPipeInstance()
     return CreateNamedPipeInstance(pipe_name.c_str(), 128, static_cast<DWORD>(FANY_IME_STATS_MAX_FRAME_BYTES));
 }
 
-HANDLE CreateVoiceControlNamedPipeInstance()
-{
-    return CreateNamedPipeInstance(FANY_IME_VOICE_CONTROL_NAMED_PIPE, 512, 512);
-}
-
 HANDLE CreateToTsfNamedPipeInstance()
 {
     return CreateNamedPipeInstance(
@@ -485,7 +480,6 @@ int InitNamedPipe()
     // Short-lived, batch-only TSF diagnostic transport. It is independent of
     // Aux so logging can never delay lifecycle or settings notifications.
     hTsfDiagnosticPipe = CreateTsfDiagnosticNamedPipeInstance();
-    hVoiceControlPipe = CreateVoiceControlNamedPipeInstance();
 
     // Namedpipe for passing data from this process to TSF process
     hToTsfPipe = CreateToTsfNamedPipeInstance();
@@ -643,11 +637,6 @@ int CloseNamedPipe()
     {
         CloseHandle(hPipe);
         hPipe = INVALID_HANDLE_VALUE;
-    }
-    if (hVoiceControlPipe != INVALID_HANDLE_VALUE)
-    {
-        CloseHandle(hVoiceControlPipe);
-        hVoiceControlPipe = INVALID_HANDLE_VALUE;
     }
     return 0;
 }
@@ -1147,6 +1136,42 @@ bool IsPipeClientRegistrationCurrent(uint64_t client_id, UINT pipe_role, uint64_
         return it->second.to_tsf_worker_thread_registration_id == registration_id;
     }
     return false;
+}
+
+std::vector<bool> CheckPipeClientRegistrationsCurrent(const std::vector<PipeRegistrationKey> &keys)
+{
+    std::vector<bool> result(keys.size(), false);
+    if (keys.empty())
+    {
+        return result;
+    }
+    std::lock_guard lock(g_pipe_clients_mutex);
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        const auto &key = keys[i];
+        if (key.client_id == 0 || key.registration_id == 0)
+        {
+            continue;
+        }
+        const auto it = g_pipe_clients.find(key.client_id);
+        if (it == g_pipe_clients.end())
+        {
+            continue;
+        }
+        if (key.pipe_role == FanyImePipeRole::Main)
+        {
+            result[i] = it->second.main_registration_id == key.registration_id;
+        }
+        else if (key.pipe_role == FanyImePipeRole::ToTsf)
+        {
+            result[i] = it->second.to_tsf_registration_id == key.registration_id;
+        }
+        else if (key.pipe_role == FanyImePipeRole::ToTsfWorkerThread)
+        {
+            result[i] = it->second.to_tsf_worker_thread_registration_id == key.registration_id;
+        }
+    }
+    return result;
 }
 
 PipeClientActivation ActivatePipeClient(uint64_t client_id, uint64_t main_registration_id, bool wait_for_reverse_pipe,
@@ -1730,6 +1755,69 @@ bool SendToTsfWorkerThreadClientViaNamedpipe(uint64_t client_id, uint64_t activa
                                              const std::wstring &pipeData)
 {
     return SendWorkerPacket(client_id, activation_epoch, true, msg_type, pipeData);
+}
+
+bool SendToTsfWorkerThreadBatchViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, UINT msg_type,
+                                            const std::vector<std::wstring> &payloads)
+{
+    if (payloads.empty())
+    {
+        return true;
+    }
+    std::vector<FanyImeNamedpipeDataToTsfWorkerThread> packets;
+    packets.reserve(payloads.size());
+    for (const std::wstring &payload : payloads)
+    {
+        FanyImeNamedpipeDataToTsfWorkerThread packet = {};
+        packet.msg_type = msg_type;
+        if (!CopyPipeText(packet.data, payload))
+        {
+            FANY_IPC_LOGF(L"[msime]: [ipc] to-tsf-worker batch payload too long: client_id={}, msg_type={}, chars={}",
+                          client_id, msg_type, payload.size());
+            return false;
+        }
+        packets.push_back(packet);
+    }
+    return SendWorkerPackets(client_id, activation_epoch, true, packets);
+}
+
+bool SendToTsfWorkerThreadNotificationsViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, bool require_active,
+                                                    const std::vector<WorkerPipeNotification> &notifications)
+{
+    if (notifications.empty())
+    {
+        return true;
+    }
+    std::vector<FanyImeNamedpipeDataToTsfWorkerThread> packets;
+    packets.reserve(notifications.size());
+    for (const auto &entry : notifications)
+    {
+        if (entry.msg_type == FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged &&
+            !ClientNegotiatedTemporaryJapanese(client_id))
+        {
+            continue;
+        }
+        if (entry.msg_type == Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged &&
+            !ClientNegotiatedTrilingualCycle(client_id))
+        {
+            continue;
+        }
+        if (entry.msg_type == FanyImeWorkerReplyType::SentenceTranslationChanged &&
+            !ClientNegotiatedSentenceTranslation(client_id))
+        {
+            continue;
+        }
+        FanyImeNamedpipeDataToTsfWorkerThread packet = {};
+        packet.msg_type = entry.msg_type;
+        if (!CopyPipeText(packet.data, entry.payload))
+        {
+            FANY_IPC_LOGF(L"[msime]: [ipc] to-tsf-worker notification too long: client_id={}, msg_type={}, chars={}",
+                          client_id, entry.msg_type, entry.payload.size());
+            return false;
+        }
+        packets.push_back(packet);
+    }
+    return SendWorkerPackets(client_id, activation_epoch, require_active, packets);
 }
 
 bool SendVoiceCompositionToTsfWorker(uint64_t client_id, uint64_t activation_epoch, UINT msg_type,

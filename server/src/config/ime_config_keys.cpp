@@ -10,25 +10,29 @@ using namespace ime_config_detail;
 
 bool GetConfiguredPagingMinusEqualEnabled()
 {
-    return g_paging_minus_equal_enabled;
+    return CurrentConfigSnapshot()->paging_minus_equal_enabled;
 }
 
 bool SetConfiguredPagingMinusEqualEnabled(bool enabled)
 {
-    const bool word_enabled = g_word_to_character_enabled && !(enabled && g_word_to_character_keys == "minus_equal");
+    const auto snapshot = CurrentConfigSnapshot();
+    const bool word_enabled =
+        snapshot->word_to_character_enabled && !(enabled && snapshot->word_to_character_keys == "minus_equal");
     if (!WriteConfiguredValues({{"general", "paging_minus_equal", enabled ? "true" : "false"},
                                 {"input", "word_to_character", word_enabled ? "true" : "false"}}))
     {
         return false;
     }
-    g_paging_minus_equal_enabled = enabled;
-    g_word_to_character_enabled = word_enabled;
+    UpdateConfigSnapshot([enabled, word_enabled](ImeConfigSnapshot &s) {
+        s.paging_minus_equal_enabled = enabled;
+        s.word_to_character_enabled = word_enabled;
+    });
     return true;
 }
 
 bool GetConfiguredPagingTabEnabled()
 {
-    return g_paging_tab_enabled;
+    return CurrentConfigSnapshot()->paging_tab_enabled;
 }
 
 bool SetConfiguredPagingTabEnabled(bool enabled)
@@ -37,13 +41,13 @@ bool SetConfiguredPagingTabEnabled(bool enabled)
     {
         return false;
     }
-    g_paging_tab_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.paging_tab_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredPagingCommaPeriodEnabled()
 {
-    return g_paging_comma_period_enabled;
+    return CurrentConfigSnapshot()->paging_comma_period_enabled;
 }
 
 bool SetConfiguredPagingCommaPeriodEnabled(bool enabled)
@@ -52,25 +56,29 @@ bool SetConfiguredPagingCommaPeriodEnabled(bool enabled)
     {
         return false;
     }
-    g_paging_comma_period_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.paging_comma_period_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredPagingBracketsEnabled()
 {
-    return g_paging_brackets_enabled;
+    return CurrentConfigSnapshot()->paging_brackets_enabled;
 }
 
 bool SetConfiguredPagingBracketsEnabled(bool enabled)
 {
-    const bool word_enabled = g_word_to_character_enabled && !(enabled && g_word_to_character_keys == "brackets");
+    const auto snapshot = CurrentConfigSnapshot();
+    const bool word_enabled =
+        snapshot->word_to_character_enabled && !(enabled && snapshot->word_to_character_keys == "brackets");
     if (!WriteConfiguredValues({{"general", "paging_brackets", enabled ? "true" : "false"},
                                 {"input", "word_to_character", word_enabled ? "true" : "false"}}))
     {
         return false;
     }
-    g_paging_brackets_enabled = enabled;
-    g_word_to_character_enabled = word_enabled;
+    UpdateConfigSnapshot([enabled, word_enabled](ImeConfigSnapshot &s) {
+        s.paging_brackets_enabled = enabled;
+        s.word_to_character_enabled = word_enabled;
+    });
     return true;
 }
 
@@ -78,12 +86,13 @@ std::wstring FormatPagingCommaPeriodWorkerPayload()
 {
     // data[0] = paging flag for legacy clients; "|style" is ignored by old TSF.
     // The style is the effective one: raw turns into pinyin while shuangpin shows its quanpin.
-    return (g_paging_comma_period_enabled ? L"1|" : L"0|") + string_to_wstring(GlobalSettings::getTsfPreeditStyle());
+    return (CurrentConfigSnapshot()->paging_comma_period_enabled ? L"1|" : L"0|") +
+           string_to_wstring(GlobalSettings::getTsfPreeditStyle());
 }
 
 bool GetConfiguredPagingPageUpDownEnabled()
 {
-    return g_paging_page_up_down_enabled;
+    return CurrentConfigSnapshot()->paging_page_up_down_enabled;
 }
 
 bool SetConfiguredPagingPageUpDownEnabled(bool enabled)
@@ -92,13 +101,13 @@ bool SetConfiguredPagingPageUpDownEnabled(bool enabled)
     {
         return false;
     }
-    g_paging_page_up_down_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.paging_page_up_down_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredPagingMouseWheelEnabled()
 {
-    return g_paging_mouse_wheel_enabled;
+    return CurrentConfigSnapshot()->paging_mouse_wheel_enabled;
 }
 
 bool SetConfiguredPagingMouseWheelEnabled(bool enabled)
@@ -107,13 +116,13 @@ bool SetConfiguredPagingMouseWheelEnabled(bool enabled)
     {
         return false;
     }
-    g_paging_mouse_wheel_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.paging_mouse_wheel_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredCandidateArrowNavigationEnabled()
 {
-    return g_candidate_arrow_navigation_enabled;
+    return CurrentConfigSnapshot()->candidate_arrow_navigation_enabled;
 }
 
 bool SetConfiguredCandidateArrowNavigationEnabled(bool enabled)
@@ -122,13 +131,13 @@ bool SetConfiguredCandidateArrowNavigationEnabled(bool enabled)
     {
         return false;
     }
-    g_candidate_arrow_navigation_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.candidate_arrow_navigation_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredCandidateHorizontalArrowNavigationEnabled()
 {
-    return g_candidate_horizontal_arrow_navigation_enabled;
+    return CurrentConfigSnapshot()->candidate_horizontal_arrow_navigation_enabled;
 }
 
 bool SetConfiguredCandidateHorizontalArrowNavigationEnabled(bool enabled)
@@ -137,31 +146,36 @@ bool SetConfiguredCandidateHorizontalArrowNavigationEnabled(bool enabled)
     {
         return false;
     }
-    g_candidate_horizontal_arrow_navigation_enabled = enabled;
+    UpdateConfigSnapshot(
+        [enabled](ImeConfigSnapshot &s) { s.candidate_horizontal_arrow_navigation_enabled = enabled; });
     return true;
 }
 
 std::wstring FormatHorizontalArrowSelectionWorkerPayload()
 {
-    return g_candidate_horizontal_arrow_navigation_enabled && g_candidate_window_layout == "horizontal" ? L"1" : L"0";
+    const auto snapshot = CurrentConfigSnapshot();
+    return snapshot->candidate_horizontal_arrow_navigation_enabled && snapshot->candidate_window_layout == "horizontal"
+               ? L"1"
+               : L"0";
 }
 
 bool GetConfiguredWordToCharacterEnabled()
 {
-    return g_word_to_character_enabled;
+    return CurrentConfigSnapshot()->word_to_character_enabled;
 }
 
 std::string GetConfiguredWordToCharacterKeys()
 {
-    return g_word_to_character_keys;
+    return CurrentConfigSnapshot()->word_to_character_keys;
 }
 
 static bool SetWordToCharacterConfig(bool enabled, const std::string &keys)
 {
     if (keys != "brackets" && keys != "minus_equal")
         return false;
-    const bool brackets = g_paging_brackets_enabled && !(enabled && keys == "brackets");
-    const bool minus_equal = g_paging_minus_equal_enabled && !(enabled && keys == "minus_equal");
+    const auto snapshot = CurrentConfigSnapshot();
+    const bool brackets = snapshot->paging_brackets_enabled && !(enabled && keys == "brackets");
+    const bool minus_equal = snapshot->paging_minus_equal_enabled && !(enabled && keys == "minus_equal");
     if (!WriteConfiguredValues({{"input", "word_to_character", enabled ? "true" : "false"},
                                 {"input", "word_to_character_keys", EscapeTomlBasicString(keys)},
                                 {"general", "paging_brackets", brackets ? "true" : "false"},
@@ -169,26 +183,28 @@ static bool SetWordToCharacterConfig(bool enabled, const std::string &keys)
     {
         return false;
     }
-    g_word_to_character_enabled = enabled;
-    g_word_to_character_keys = keys;
-    g_paging_brackets_enabled = brackets;
-    g_paging_minus_equal_enabled = minus_equal;
+    UpdateConfigSnapshot([enabled, &keys, brackets, minus_equal](ImeConfigSnapshot &s) {
+        s.word_to_character_enabled = enabled;
+        s.word_to_character_keys = keys;
+        s.paging_brackets_enabled = brackets;
+        s.paging_minus_equal_enabled = minus_equal;
+    });
     return true;
 }
 
 bool SetConfiguredWordToCharacterEnabled(bool enabled)
 {
-    return SetWordToCharacterConfig(enabled, g_word_to_character_keys);
+    return SetWordToCharacterConfig(enabled, CurrentConfigSnapshot()->word_to_character_keys);
 }
 
 bool SetConfiguredWordToCharacterKeys(const std::string &keys)
 {
-    return SetWordToCharacterConfig(g_word_to_character_enabled, keys);
+    return SetWordToCharacterConfig(CurrentConfigSnapshot()->word_to_character_enabled, keys);
 }
 
 bool GetConfiguredSmartPunctuationEnabled()
 {
-    return g_smart_punctuation_enabled;
+    return CurrentConfigSnapshot()->smart_punctuation_enabled;
 }
 
 bool SetConfiguredSmartPunctuationEnabled(bool enabled)
@@ -197,13 +213,13 @@ bool SetConfiguredSmartPunctuationEnabled(bool enabled)
     {
         return false;
     }
-    g_smart_punctuation_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.smart_punctuation_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredSmartPunctuationRepeatToChineseEnabled()
 {
-    return g_smart_punctuation_repeat_to_chinese_enabled;
+    return CurrentConfigSnapshot()->smart_punctuation_repeat_to_chinese_enabled;
 }
 
 bool SetConfiguredSmartPunctuationRepeatToChineseEnabled(bool enabled)
@@ -212,13 +228,13 @@ bool SetConfiguredSmartPunctuationRepeatToChineseEnabled(bool enabled)
     {
         return false;
     }
-    g_smart_punctuation_repeat_to_chinese_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.smart_punctuation_repeat_to_chinese_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredSmartPunctuationSpaceConvertEnabled()
 {
-    return g_smart_punctuation_space_convert_enabled;
+    return CurrentConfigSnapshot()->smart_punctuation_space_convert_enabled;
 }
 
 bool SetConfiguredSmartPunctuationSpaceConvertEnabled(bool enabled)
@@ -227,13 +243,13 @@ bool SetConfiguredSmartPunctuationSpaceConvertEnabled(bool enabled)
     {
         return false;
     }
-    g_smart_punctuation_space_convert_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.smart_punctuation_space_convert_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredSmartPunctuationDirectDigitEnabled()
 {
-    return g_smart_punctuation_direct_digit_enabled;
+    return CurrentConfigSnapshot()->smart_punctuation_direct_digit_enabled;
 }
 
 bool SetConfiguredSmartPunctuationDirectDigitEnabled(bool enabled)
@@ -242,13 +258,13 @@ bool SetConfiguredSmartPunctuationDirectDigitEnabled(bool enabled)
     {
         return false;
     }
-    g_smart_punctuation_direct_digit_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.smart_punctuation_direct_digit_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredSmartPunctuationDirectLetterEnabled()
 {
-    return g_smart_punctuation_direct_letter_enabled;
+    return CurrentConfigSnapshot()->smart_punctuation_direct_letter_enabled;
 }
 
 bool SetConfiguredSmartPunctuationDirectLetterEnabled(bool enabled)
@@ -257,13 +273,13 @@ bool SetConfiguredSmartPunctuationDirectLetterEnabled(bool enabled)
     {
         return false;
     }
-    g_smart_punctuation_direct_letter_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.smart_punctuation_direct_letter_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredPairedPunctuationEnabled()
 {
-    return g_paired_punctuation_enabled;
+    return CurrentConfigSnapshot()->paired_punctuation_enabled;
 }
 
 bool SetConfiguredPairedPunctuationEnabled(bool enabled)
@@ -272,19 +288,19 @@ bool SetConfiguredPairedPunctuationEnabled(bool enabled)
     {
         return false;
     }
-    g_paired_punctuation_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.paired_punctuation_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredEnumerationCommaBackslashEnabled()
 {
-    return g_enumeration_comma_backslash_enabled;
+    return CurrentConfigSnapshot()->enumeration_comma_backslash_enabled;
 }
 
 bool SetConfiguredEnumerationCommaBackslashEnabled(bool enabled)
 {
     // 至少留一个：设置页取消不掉最后一个，这里同样不收。
-    if (!enabled && !g_enumeration_comma_slash_enabled)
+    if (!enabled && !CurrentConfigSnapshot()->enumeration_comma_slash_enabled)
     {
         return false;
     }
@@ -292,18 +308,18 @@ bool SetConfiguredEnumerationCommaBackslashEnabled(bool enabled)
     {
         return false;
     }
-    g_enumeration_comma_backslash_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.enumeration_comma_backslash_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredEnumerationCommaSlashEnabled()
 {
-    return g_enumeration_comma_slash_enabled;
+    return CurrentConfigSnapshot()->enumeration_comma_slash_enabled;
 }
 
 bool SetConfiguredEnumerationCommaSlashEnabled(bool enabled)
 {
-    if (!enabled && !g_enumeration_comma_backslash_enabled)
+    if (!enabled && !CurrentConfigSnapshot()->enumeration_comma_backslash_enabled)
     {
         return false;
     }
@@ -311,19 +327,20 @@ bool SetConfiguredEnumerationCommaSlashEnabled(bool enabled)
     {
         return false;
     }
-    g_enumeration_comma_slash_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.enumeration_comma_slash_enabled = enabled; });
     return true;
 }
 
 std::wstring FormatEnumerationCommaWorkerPayload()
 {
-    return std::wstring(1, FanyImeEnumerationComma::PayloadFor(g_enumeration_comma_backslash_enabled,
-                                                               g_enumeration_comma_slash_enabled));
+    const auto snapshot = CurrentConfigSnapshot();
+    return std::wstring(1, FanyImeEnumerationComma::PayloadFor(snapshot->enumeration_comma_backslash_enabled,
+                                                               snapshot->enumeration_comma_slash_enabled));
 }
 
-const std::string &GetConfiguredPunctuationLock()
+std::string GetConfiguredPunctuationLock()
 {
-    return g_punctuation_lock;
+    return CurrentConfigSnapshot()->punctuation_lock;
 }
 
 bool SetConfiguredPunctuationLock(const std::string &lock)
@@ -336,17 +353,18 @@ bool SetConfiguredPunctuationLock(const std::string &lock)
     {
         return false;
     }
-    g_punctuation_lock = lock;
+    UpdateConfigSnapshot([&lock](ImeConfigSnapshot &s) { s.punctuation_lock = lock; });
     return true;
 }
 
 std::wstring FormatPunctuationLockWorkerPayload()
 {
-    if (g_punctuation_lock == "chinese")
+    const std::string lock = CurrentConfigSnapshot()->punctuation_lock;
+    if (lock == "chinese")
     {
         return L"1";
     }
-    if (g_punctuation_lock == "english")
+    if (lock == "english")
     {
         return L"2";
     }

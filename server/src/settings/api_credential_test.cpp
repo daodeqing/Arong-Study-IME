@@ -45,6 +45,26 @@ std::string Value(const ApiCredentialTest::Request &request, const char *key)
     return found == request.config.end() ? std::string{} : CloudTranslation::TrimSecret(found->second);
 }
 
+bool HasHeaderControlChars(std::string_view value)
+{
+    return value.find_first_of("\r\n\0", 0, 3) != std::string_view::npos;
+}
+
+int CancelProgressCallback(void *clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+{
+    const auto *is_cancelled = static_cast<const std::function<bool()> *>(clientp);
+    return (is_cancelled && *is_cancelled && (*is_cancelled)()) ? 1 : 0;
+}
+
+void ApplyCancelCallback(CURL *curl, const std::function<bool()> &is_cancelled)
+{
+    if (!is_cancelled)
+        return;
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, CancelProgressCallback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<std::function<bool()> *>(&is_cancelled));
+}
+
 size_t WriteResponse(char *data, size_t size, size_t count, void *user)
 {
     const size_t bytes = size * count;
@@ -94,11 +114,24 @@ std::string ErrorDetail(const HttpResponse &response)
 
 // payload 为空指针时发 GET，否则以 JSON body 发 POST。
 HttpResponse PerformJsonRequest(const std::string &endpoint, const std::string &token, const std::string *payload,
+                                const std::function<bool()> &is_cancelled = {},
                                 std::size_t max_bytes = kMaxResponseBytes)
 {
     InitCurl();
     HttpResponse response;
     response.max_bytes = max_bytes;
+    if (HasHeaderControlChars(token) || HasHeaderControlChars(endpoint))
+    {
+        response.code = CURLE_BAD_FUNCTION_ARGUMENT;
+        response.error = "凭据或接口地址包含非法控制字符。";
+        return response;
+    }
+    if (is_cancelled && is_cancelled())
+    {
+        response.code = CURLE_ABORTED_BY_CALLBACK;
+        response.error = "请求已取消。";
+        return response;
+    }
     CURL *curl = curl_easy_init();
     if (!curl)
         return response;
@@ -129,6 +162,7 @@ HttpResponse PerformJsonRequest(const std::string &endpoint, const std::string &
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, kConnectTimeoutMs);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, kRequestTimeoutMs);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    ApplyCancelCallback(curl, is_cancelled);
     response.code = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
     response.error = error;
@@ -163,7 +197,7 @@ std::string ModelListEndpoint(const std::string &endpoint)
     return path + query;
 }
 
-ApiCredentialTest::Result TestChat(const ApiCredentialTest::Request &request)
+ApiCredentialTest::Result TestChat(const ApiCredentialTest::Request &request, const std::function<bool()> &is_cancelled)
 {
     const std::string token = Value(request, "token");
     const std::string provider = Value(request, "provider");
@@ -172,6 +206,8 @@ ApiCredentialTest::Result TestChat(const ApiCredentialTest::Request &request)
     const std::string endpoint =
         local ? OpenAiCompatibleUrl::ChatCompletionsEndpoint(configured_endpoint) : configured_endpoint;
     const std::string model = Value(request, "model");
+    if (HasHeaderControlChars(token) || HasHeaderControlChars(endpoint))
+        return {false, "API Key 或接口地址包含非法换行或控制字符。"};
     if (!local && !CloudTranslation::IsUsableSecret(token))
         return {false, "请先填写有效的 API Key。"};
     if ((local ? !OpenAiCompatibleUrl::IsLoopbackUrl(endpoint) : !IsHttpEndpoint(endpoint)) || model.empty())
@@ -180,7 +216,7 @@ ApiCredentialTest::Result TestChat(const ApiCredentialTest::Request &request)
     const std::string payload =
         local ? AiTranslation::detail::BuildRequestBody({"local", endpoint, token, model}, {"测试"}, "zh", "en").dump()
               : ApiCredentialTest::detail::BuildChatProbeRequestBody(provider, model, endpoint).dump();
-    const HttpResponse response = PerformJsonRequest(endpoint, token, &payload);
+    const HttpResponse response = PerformJsonRequest(endpoint, token, &payload, is_cancelled);
     if (response.code == CURLE_OK && response.status >= 200 && response.status < 300)
         return {true, local ? "本地模型连接成功，模型配置可用。" : "连接成功，API Key 和模型配置有效。"};
     return {false, "测试失败：" + ErrorDetail(response)};
@@ -220,15 +256,20 @@ std::vector<unsigned char> SilentWav()
     return wav;
 }
 
-ApiCredentialTest::Result TestBatchAsr(const ApiCredentialTest::Request &request)
+ApiCredentialTest::Result TestBatchAsr(const ApiCredentialTest::Request &request,
+                                       const std::function<bool()> &is_cancelled)
 {
     const std::string token = Value(request, "token");
     const std::string endpoint = Value(request, "endpoint");
     const std::string model = Value(request, "model");
+    if (HasHeaderControlChars(token) || HasHeaderControlChars(endpoint))
+        return {false, "API Key 或接口地址包含非法换行或控制字符。"};
     if (!CloudTranslation::IsUsableSecret(token))
         return {false, "请先填写有效的 API Key。"};
     if (!IsHttpEndpoint(endpoint) || model.empty())
         return {false, "请填写有效的 HTTPS 接口地址和模型名。"};
+    if (is_cancelled && is_cancelled())
+        return {false, "测试已取消。"};
 
     InitCurl();
     HttpResponse response;
@@ -247,11 +288,15 @@ ApiCredentialTest::Result TestBatchAsr(const ApiCredentialTest::Request &request
     curl_mime_name(model_part, "model");
     curl_mime_data(model_part, model.c_str(), CURL_ZERO_TERMINATED);
     curl_slist *headers = nullptr;
-    const std::string authorization = "Authorization: Bearer " + token;
-    headers = curl_slist_append(headers, authorization.c_str());
+    const auto authorization = BearerAuthHeader::ForToken(token);
+    if (authorization)
+        headers = curl_slist_append(headers, authorization->c_str());
     headers = curl_slist_append(headers, "Expect:");
     curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
-    NetworkProxy::ApplyToCurl(curl);
+    if (OpenAiCompatibleUrl::IsLoopbackUrl(endpoint))
+        curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    else
+        NetworkProxy::ApplyToCurl(curl);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteResponse);
@@ -260,6 +305,7 @@ ApiCredentialTest::Result TestBatchAsr(const ApiCredentialTest::Request &request
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, kConnectTimeoutMs);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, kRequestTimeoutMs);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    ApplyCancelCallback(curl, is_cancelled);
     response.code = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
     response.error = error;
@@ -277,15 +323,28 @@ ApiCredentialTest::Result TestTranslation(const ApiCredentialTest::Request &requ
     if (request.service == "translation.ai")
     {
         // 复用 AI 辅助当前服务商的配置，页面上没有独立的地址与密钥输入框。
-        const auto config = AiTranslation::FromConfiguredTranslation(*GetConfiguredTranslation());
+        const auto configured = GetConfiguredTranslation();
+        if (!configured)
+            return {false, "请先在「AI 与云联想」页面填写有效的接口地址、Token 和模型。"};
+        const auto config = AiTranslation::FromConfiguredTranslation(*configured);
+        if (HasHeaderControlChars(config.token) || HasHeaderControlChars(config.endpoint))
+            return {false, "API Key 或接口地址包含非法换行或控制字符。"};
         if (!AiTranslation::IsUsableConfig(config))
             return {false, "请先在「AI 与云联想」页面填写有效的接口地址、Token 和模型。"};
         translated = AiTranslation::TextTranslateBatch(config, {"测试"}, "zh", "en");
     }
     else if (request.service == "translation.tencent")
     {
-        const TencentTmt::Credentials credentials{Value(request, "secretId"), Value(request, "secretKey"),
-                                                  "ap-guangzhou"};
+        const std::string secret_id = Value(request, "secretId");
+        const std::string secret_key = Value(request, "secretKey");
+        std::string region = Value(request, "region");
+        if (region.empty())
+            region = GetConfiguredTencentTmt().region;
+        if (region.empty())
+            region = "ap-guangzhou";
+        if (HasHeaderControlChars(secret_id) || HasHeaderControlChars(secret_key) || HasHeaderControlChars(region))
+            return {false, "SecretId、SecretKey 或 Region 包含非法控制字符。"};
+        const TencentTmt::Credentials credentials{secret_id, secret_key, region};
         if (!CloudTranslation::IsUsableSecret(credentials.secret_id) ||
             !CloudTranslation::IsUsableSecret(credentials.secret_key))
             return {false, "请先填写有效的 SecretId 和 SecretKey。"};
@@ -293,14 +352,22 @@ ApiCredentialTest::Result TestTranslation(const ApiCredentialTest::Request &requ
     }
     else if (request.service == "translation.niutrans")
     {
-        const NiuTransTranslation::Config config{Value(request, "appId"), Value(request, "apiKey")};
+        const std::string app_id = Value(request, "appId");
+        const std::string api_key = Value(request, "apiKey");
+        if (HasHeaderControlChars(app_id) || HasHeaderControlChars(api_key))
+            return {false, "APP ID 或 API Key 包含非法控制字符。"};
+        const NiuTransTranslation::Config config{app_id, api_key};
         if (!NiuTransTranslation::IsUsableConfig(config))
             return {false, "请先填写有效的 APP ID 和 API Key。"};
         translated = NiuTransTranslation::TextTranslateBatch(config, {"测试"}, "zh", "en");
     }
     else
     {
-        const CustomTranslation::Config config{Value(request, "endpoint"), Value(request, "apiKey")};
+        const std::string endpoint = Value(request, "endpoint");
+        const std::string api_key = Value(request, "apiKey");
+        if (HasHeaderControlChars(endpoint) || HasHeaderControlChars(api_key))
+            return {false, "翻译接口地址或 API Key 包含非法控制字符。"};
+        const CustomTranslation::Config config{endpoint, api_key};
         if (!CustomTranslation::IsSupportedEndpoint(config.endpoint))
             return {false, "请先填写有效的翻译接口地址。"};
         translated = CustomTranslation::TextTranslateBatch(config, {"测试"}, "ZH", "EN");
@@ -313,15 +380,21 @@ ApiCredentialTest::Result TestTranslation(const ApiCredentialTest::Request &requ
 
 namespace ApiCredentialTest
 {
-Result Run(const Request &request)
+Result Run(const Request &request, std::function<bool()> is_cancelled)
 {
+    if (is_cancelled && is_cancelled())
+        return {false, "测试已取消。"};
     if (request.service == "ai.assistant" && Value(request, "provider") == "jev")
     {
+        const std::string endpoint = Value(request, "endpoint");
+        const std::string token = Value(request, "token");
+        if (HasHeaderControlChars(endpoint) || HasHeaderControlChars(token))
+            return {false, "API Key 或接口地址包含非法换行或控制字符。"};
         InitCurl();
         const std::vector<std::string> candidates{"实施", "事实"};
         const auto body =
             Jev::BuildRequest(Value(request, "model"), "方案已经通过，明天开始", {"shi", "shi"}, candidates);
-        const auto response = Jev::Fetch(Value(request, "endpoint"), Value(request, "token"), body.dump());
+        const auto response = Jev::Fetch(endpoint, token, body.dump());
         if (response && !Jev::ParseChoice(*response, candidates).empty())
             return {true, "连接成功，Jev 已返回有效候选选择。"};
         return {false, "Jev 未返回有效选择，请检查 Key、模型、官方接口地址和网络。"};
@@ -329,25 +402,31 @@ Result Run(const Request &request)
     if (request.service.rfind("translation.", 0) == 0)
         return TestTranslation(request);
     if (request.service == "voice.polish" || request.service == "ai.assistant")
-        return TestChat(request);
+        return TestChat(request, is_cancelled);
     if (request.service == "voice.asr")
     {
         if (Value(request, "provider") != "doubao")
-            return TestBatchAsr(request);
+            return TestBatchAsr(request, is_cancelled);
         const bool legacy = Value(request, "authMode") == "legacy";
         const std::string app_id = Value(request, "appId");
         const std::string token = Value(request, "token");
+        const std::string endpoint = Value(request, "endpoint");
+        const std::string resource_id = Value(request, "resourceId");
+        if (HasHeaderControlChars(app_id) || HasHeaderControlChars(token) || HasHeaderControlChars(endpoint) ||
+            HasHeaderControlChars(resource_id))
+            return {false, "凭据、接口地址或资源 ID 包含非法控制字符。"};
         if (!CloudTranslation::IsUsableSecret(token) || (legacy && !CloudTranslation::IsUsableSecret(app_id)))
             return {false, legacy ? "请先填写有效的 App ID 和 Access Token。" : "请先填写有效的 API Key。"};
-        const std::string error = DoubaoAsrClient::TestCredentials(Value(request, "endpoint"), legacy, app_id, token,
-                                                                   Value(request, "resourceId"));
+        const std::string error = DoubaoAsrClient::TestCredentials(endpoint, legacy, app_id, token, resource_id);
         return error.empty() ? Result{true, "连接成功，豆包语音识别凭据有效。"} : Result{false, "测试失败：" + error};
     }
     return {false, "不支持的配置测试类型。"};
 }
 
-ModelListResult FetchModels(const Request &request)
+ModelListResult FetchModels(const Request &request, std::function<bool()> is_cancelled)
 {
+    if (is_cancelled && is_cancelled())
+        return {false, "请求已取消。", {}};
     if (request.service == "ai.assistant" && Value(request, "provider") == "jev")
         return {true, "Jev 不提供模型列表接口，仅列出已验证的内置模型", {Jev::kModel}};
     // 语音转写和润色页的「查询模型」走同一条路：模型清单端点只依赖 Token 和接口地址，
@@ -359,6 +438,8 @@ ModelListResult FetchModels(const Request &request)
     const std::string configured_endpoint = Value(request, "endpoint");
     const std::string endpoint =
         local ? OpenAiCompatibleUrl::ModelsEndpoint(configured_endpoint) : ModelListEndpoint(configured_endpoint);
+    if (HasHeaderControlChars(token) || HasHeaderControlChars(endpoint))
+        return {false, "API Key 或接口地址包含非法换行或控制字符。", {}};
     if (!local && !CloudTranslation::IsUsableSecret(token))
         return {false, "请先填写有效的 API Key。", {}};
     if (local ? !OpenAiCompatibleUrl::IsLoopbackUrl(endpoint) : !IsHttpEndpoint(endpoint))
@@ -367,7 +448,7 @@ ModelListResult FetchModels(const Request &request)
                       : "请先填写以 http:// 或 https:// 开头的接口地址。",
                 {}};
 
-    const HttpResponse response = PerformJsonRequest(endpoint, token, nullptr, kMaxModelListBytes);
+    const HttpResponse response = PerformJsonRequest(endpoint, token, nullptr, is_cancelled, kMaxModelListBytes);
     if (response.code != CURLE_OK || response.status < 200 || response.status >= 300)
     {
         return {false, "获取模型列表失败：" + ErrorDetail(response), {}};

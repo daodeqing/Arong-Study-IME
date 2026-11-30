@@ -1,3 +1,4 @@
+#include "settings/native/native_page_help_widgets.h"
 #include "settings/native/native_settings_pages.h"
 
 #include "msimeui/DeviceResources.h"
@@ -450,7 +451,9 @@ class ShortcutEditor;
 
 struct RecorderState
 {
+    static constexpr UINT_PTR kSaveTimerId = 0x4E62;
     SettingsModel *model = nullptr;
+    HWND hwnd = nullptr;
     bool hasMetadata = false;
     ShortcutMetadata metadata;
     std::vector<ShortcutEditor *> editors;
@@ -706,6 +709,16 @@ class ShortcutEditor : public msimeui::Container
         });
     }
 
+    ~ShortcutEditor() override
+    {
+        RecorderState &state = Recorder();
+        state.editors.erase(std::remove(state.editors.begin(), state.editors.end(), this), state.editors.end());
+        if (state.active == this)
+            state.active = nullptr;
+        if (state.editors.empty())
+            state.EndSaving();
+    }
+
     const std::string &EditorId() const
     {
         return editorId_;
@@ -900,7 +913,7 @@ class ShortcutEditor : public msimeui::Container
         Finish(L"正在保存…");
         state.saving = true;
         // The host echoes a snapshot after every write; without one, give the editors back.
-        state.timer = SetTimer(nullptr, 0, 5000, &SaveTimeout);
+        state.timer = SetTimer(state.hwnd, RecorderState::kSaveTimerId, 5000, &SaveTimeout);
         state.RenderAll();
         // Not SettingsModel::Update: its local write would echo straight back as if it
         // were the host's snapshot and end the save at once.
@@ -925,7 +938,7 @@ void RecorderState::EndSaving()
 {
     saving = false;
     if (timer)
-        KillTimer(nullptr, timer);
+        KillTimer(hwnd, timer);
     timer = 0;
 }
 
@@ -935,23 +948,30 @@ void RecorderState::RenderAll()
         editor->Render();
 }
 
-void CALLBACK SaveTimeout(HWND, UINT, UINT_PTR id, DWORD)
+void CALLBACK SaveTimeout(HWND hwnd, UINT, UINT_PTR id, DWORD)
 {
-    KillTimer(nullptr, id);
+    KillTimer(hwnd, id);
     RecorderState &state = Recorder();
     if (state.timer != id)
         return;
     state.timer = 0;
     state.EndSaving();
     state.RenderAll();
-    for (ShortcutEditor *editor : state.editors)
-    {
-        // finish() in the page runs on the editor that saved; only it shows a status.
-        (void)editor;
-    }
     if (state.active)
         state.active->Finish(L"保存未完成，请重试。");
 }
+
+struct ShortcutPageOwner
+{
+    ~ShortcutPageOwner()
+    {
+        RecorderState &state = Recorder();
+        state.EndSaving();
+        state.active = nullptr;
+        state.editors.clear();
+        state.hwnd = nullptr;
+    }
+};
 
 std::wstring Problem(const ShortcutAction &action)
 {
@@ -1039,10 +1059,13 @@ VisualPtr BuildShortcutPage(PageContext &context)
     }
 
     // 输入状态切换
+    auto shortcutOwner = std::make_shared<ShortcutPageOwner>();
     {
         RecorderState &state = Recorder();
+        state.EndSaving();
         state = RecorderState{};
         state.model = model;
+        state.hwnd = context.host.Hwnd();
         auto column = std::make_shared<Column>(0.0f);
         column->Add(Heading(L"输入状态切换", L"支持 Ctrl 或 Ctrl+Shift 组合。英文候选模式仅在中文输入状态生效；配合 "
                                              L"Shift 的中文输出可把英文输入翻译成中文，再按一次回到拼音输入"));
@@ -1063,7 +1086,10 @@ VisualPtr BuildShortcutPage(PageContext &context)
         page.AddRaw(std::make_shared<FlatSection>(column), 18.0f);
 
         // applyInputStateShortcuts()
-        context.OnConfig([model]() {
+        std::weak_ptr<ShortcutPageOwner> weakOwner = shortcutOwner;
+        context.OnConfig([model, weakOwner]() {
+            if (weakOwner.expired())
+                return;
             RecorderState &state = Recorder();
             const Json *value = model->Find("keybindings.input_state_shortcuts");
             ShortcutMetadata metadata;
@@ -1175,6 +1201,6 @@ VisualPtr BuildShortcutPage(PageContext &context)
     VisualPtr content = page.Build();
     // .shortcut-settings { padding-bottom: 24px }
     content->SetPadding({12.0f, 14.0f, 12.0f, 24.0f});
-    return content;
+    return std::make_shared<OwnerBox>(std::move(content), std::move(shortcutOwner));
 }
 } // namespace native_settings

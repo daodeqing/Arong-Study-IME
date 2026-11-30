@@ -156,11 +156,14 @@ void Start(const std::string &db_path, ApplyCallback apply_callback, Translation
 
 void Stop()
 {
-    if (!g_running)
     {
-        return;
+        std::lock_guard lock(g_mutex);
+        if (!g_running)
+        {
+            return;
+        }
+        g_running = false;
     }
-    g_running = false;
     g_cv.notify_all();
     if (g_worker.joinable())
     {

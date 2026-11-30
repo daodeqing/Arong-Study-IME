@@ -1,5 +1,6 @@
 #include "settings/native/native_page_help_widgets.h"
 
+#include "config/ime_config.h"
 #include "product_version.h"
 
 #include "msimeui/DeviceResources.h"
@@ -259,6 +260,13 @@ struct AboutState
     std::shared_ptr<CssButton> check;
     std::shared_ptr<Label> status;
     std::shared_ptr<Hideable> statusBox;
+    HWND restartTimerHwnd = nullptr;
+
+    ~AboutState()
+    {
+        if (restartTimerHwnd)
+            KillTimer(restartTimerHwnd, 0x4E60);
+    }
 };
 
 void ShowUpdateDialog(PageContext &context, const Version &latest, const std::string &releaseUrl,
@@ -500,7 +508,8 @@ VisualPtr BuildAboutPage(PageContext &context)
         auto restart = std::make_shared<Button>(L"重启", ButtonKind::Secondary);
         g_restartButton = restart;
         std::weak_ptr<Button> weakRestart = restart;
-        restart->SetOnClick([model, host, weakRestart]() {
+        std::weak_ptr<AboutState> weakState = state;
+        restart->SetOnClick([host, weakRestart, weakState]() {
             // The Watchdog owns the relaunch and never answers; hold the button for a moment
             // so repeated clicks do not queue several exits.
             auto button = weakRestart.lock();
@@ -508,9 +517,24 @@ VisualPtr BuildAboutPage(PageContext &context)
                 return;
             button->SetDisabled(true);
             button->SetText(L"重启中…");
-            model->Post("restartServer");
-            host->ShowToast(L"正在尝试重启后台进程…", true);
-            SetTimer(host->Hwnd(), 0x4E60, 3000, &RestoreRestartButton);
+            RunInBackground(
+                host->Hwnd(), []() { return NotifyImeServerRestart() ? std::string("1") : std::string("0"); },
+                [host, weakRestart, weakState](const std::string &ok) {
+                    if (ok == "1")
+                    {
+                        host->ShowToast(L"正在尝试重启后台进程…", true);
+                        if (auto lockedState = weakState.lock())
+                            lockedState->restartTimerHwnd = host->Hwnd();
+                        SetTimer(host->Hwnd(), 0x4E60, 3000, &RestoreRestartButton);
+                        return;
+                    }
+                    if (auto btn = weakRestart.lock())
+                    {
+                        btn->SetDisabled(false);
+                        btn->SetText(L"重启");
+                    }
+                    host->ShowToast(L"未能重启输入法进程，请稍后重试。", false);
+                });
         });
         page.AddSection(MakeRows({
             MakeRow(L"重启输入法进程", L"立即重启输入法后台进程，使需要重启的设置生效。", restart),

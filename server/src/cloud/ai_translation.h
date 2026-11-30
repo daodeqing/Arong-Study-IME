@@ -2,6 +2,7 @@
 
 #include "config/ime_config.h"
 
+#include <functional>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -36,7 +37,8 @@ long RequestTimeoutMs(const Config &config);
 // provider, endpoint, token and model configured on the AI 辅助 page. Empty
 // entries mean that item failed or could not be parsed.
 std::vector<std::string> TextTranslateBatch(const Config &config, const std::vector<std::string> &texts,
-                                            const std::string &source, const std::string &target);
+                                            const std::string &source, const std::string &target,
+                                            const std::function<bool()> &cancelled = {});
 
 // Parses the translation list out of an LLM response string. Anything that does not
 // line up one-to-one with the request yields empty entries rather than a guess.

@@ -8,6 +8,9 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
 #include <utility>
 #include "ipc.h"
 #include "ipc/candidate_expansion_policy.h"
@@ -57,11 +60,23 @@ void PrepareCandidateTranslationRequest();
 
 std::string g_candidate_translation_scope;
 
-const SentenceVocabulary::Dictionary &CandidateVocabulary()
+std::mutex g_vocab_warmup_mutex;
+std::thread g_vocab_warmup_thread;
+bool g_vocab_warmup_started = false;
+
+std::filesystem::path SentenceVocabularyPath()
 {
-    static const SentenceVocabulary::Dictionary dictionary(std::filesystem::path(CommonUtils::get_ime_data_path_w()) /
-                                                           L"assets" / L"vocabulary" / L"cet.json");
-    return dictionary;
+    return std::filesystem::path(CommonUtils::get_ime_data_path_w()) / L"assets" / L"vocabulary" / L"cet.json";
+}
+
+std::shared_ptr<const SentenceVocabulary::Dictionary> CandidateVocabulary()
+{
+    if (auto dict = SentenceVocabulary::TrySharedDictionary())
+    {
+        return dict;
+    }
+    FanyNamedPipe::WarmupSentenceVocabularyAsync();
+    return nullptr;
 }
 
 bool BuildTranslationQuery(const WordItem &item, EnglishIme::TranslationQuery &query)
@@ -311,6 +326,12 @@ std::string BuildCurrentCandidatePage()
 
     int maxCount = 0;
     std::string candidate_string;
+    const bool sentence_vocab_enabled = GetConfiguredSentenceVocabularyEnabled();
+    const auto candidate_vocab = sentence_vocab_enabled ? CandidateVocabulary() : nullptr;
+    std::vector<SentenceVocabulary::Entry> page_english_vocab;
+    std::unordered_set<std::string> seen_english_vocab;
+    int first_english_vocab_view = -1;
+    bool has_sentence_fallback_notes = false;
     for (int i = 0; i < loop; i++)
     {
         const auto &item = ui.items[start + i];
@@ -318,20 +339,30 @@ std::string BuildCurrentCandidatePage()
 
         CandidateViewItem view;
         view.text = word;
-        if (GetConfiguredSentenceTranslationEnabled() && GetConfiguredSentenceVocabularyEnabled() &&
+        if (GetConfiguredSentenceTranslationEnabled() && sentence_vocab_enabled &&
             item.source == CandidateSource::Fallback)
         {
             const auto sentence = SentenceTranslation::Current();
             if (sentence.status == SentenceTranslation::Status::Ready && sentence.translation == word &&
                 sentence.source == CandidateTextForOutput(GlobalIme::composition.creating_word.word) &&
                 IsEnglishOutputEnabled() && !IsSensitiveInputField())
+            {
                 view.learning_notes = SentenceVocabulary::Format(sentence.vocabulary);
+                has_sentence_fallback_notes = !view.learning_notes.empty();
+            }
         }
-        if (GetConfiguredSentenceVocabularyEnabled() && item.source == CandidateSource::EnglishDictionary)
+        if (candidate_vocab && item.source == CandidateSource::EnglishDictionary && page_english_vocab.size() < 5)
         {
             const std::string &lookup_word = item.pinyin.empty() ? item.word : item.pinyin;
-            if (const auto entry = CandidateVocabulary().Lookup(lookup_word))
-                view.learning_notes = SentenceVocabulary::Format(*entry);
+            if (const auto entry = candidate_vocab->Lookup(lookup_word))
+            {
+                if (seen_english_vocab.insert(entry->word).second)
+                {
+                    if (first_english_vocab_view < 0)
+                        first_english_vocab_view = i;
+                    page_english_vocab.push_back(*entry);
+                }
+            }
         }
         if (show_autocorrect_marker && !item.corrected_from.empty())
         {
@@ -418,6 +449,25 @@ std::string BuildCurrentCandidatePage()
         if (i < loop - 1)
         {
             candidate_string += ",";
+        }
+    }
+
+    if (!page_english_vocab.empty() && first_english_vocab_view >= 0 &&
+        static_cast<size_t>(first_english_vocab_view) < ui.page_views.size())
+    {
+        std::string formatted = SentenceVocabulary::Format(page_english_vocab);
+        if (!formatted.empty())
+        {
+            if (has_sentence_fallback_notes)
+            {
+                const size_t newline = formatted.find('\n');
+                if (newline != std::string::npos)
+                    formatted = "\n" + formatted.substr(newline + 1);
+            }
+            auto &target = ui.page_views[static_cast<size_t>(first_english_vocab_view)].learning_notes;
+            if (!target.empty() && formatted.front() != '\n')
+                target += "\n";
+            target += formatted;
         }
     }
 
@@ -556,6 +606,38 @@ void RefreshCandidatePageUi(bool show_window)
 
 namespace FanyNamedPipe
 {
+void WarmupSentenceVocabularyAsync()
+{
+    if (SentenceVocabulary::TrySharedDictionary() != nullptr)
+    {
+        return;
+    }
+    std::lock_guard lock(g_vocab_warmup_mutex);
+    if (g_vocab_warmup_started)
+    {
+        return;
+    }
+    g_vocab_warmup_started = true;
+    const auto path = SentenceVocabularyPath();
+    g_vocab_warmup_thread = std::thread([path] {
+        (void)SentenceVocabulary::LoadSharedDictionary(path);
+        FanyNamedPipe::EnqueueSentenceVocabReadyTask();
+    });
+}
+
+void JoinSentenceVocabularyWarmup()
+{
+    std::thread to_join;
+    {
+        std::lock_guard lock(g_vocab_warmup_mutex);
+        to_join = std::move(g_vocab_warmup_thread);
+    }
+    if (to_join.joinable())
+    {
+        to_join.join();
+    }
+}
+
 void RequestCurrentOutputTranslations()
 {
     // 整页逐词批译会挤占模型请求；整句模式只预取已经确认的最新中文。

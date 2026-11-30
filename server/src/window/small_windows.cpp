@@ -213,14 +213,16 @@ bool EnsureSmallWindowsTopmost(const wchar_t *reason)
         return false;
     }
 
-    // Other topmost windows (for example Windows Search) can enter the band
-    // after our staggered sequence has completed. Reassert the candidate host
-    // on every show so an already-applied gate does not leave it underneath a
-    // newer topmost window. Keep this non-activating and leave the toolbar/menu
-    // ordering to the existing staggered sequence.
-    PinHostTopmost(::global_hwnd);
     if (smallWindowTopmostApplied)
     {
+        // Other topmost windows (for example Windows Search) can enter the band
+        // after our staggered sequence has completed. Reassert the candidate host
+        // once the staggered gate is open, and keep an open tray menu above it.
+        PinHostTopmost(::global_hwnd);
+        if (IsTrayMenuOpenToUser())
+        {
+            RaiseTrayMenuAboveSmallWindows(L"after-candidate-reassert");
+        }
         return true;
     }
     TryApplyPendingLazyTopmost(reason);

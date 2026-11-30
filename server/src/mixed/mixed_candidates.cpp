@@ -171,9 +171,12 @@ void Start(const std::string &english_db_path, const std::string &others_db_path
 
 void Stop()
 {
-    if (!g_running)
-        return;
-    g_running = false;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_running)
+            return;
+        g_running = false;
+    }
     g_cv.notify_all();
     if (g_worker.joinable())
         g_worker.join();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -25,6 +26,6 @@ struct ModelListResult
     std::vector<std::string> models;
 };
 
-Result Run(const Request &request);
-ModelListResult FetchModels(const Request &request);
+Result Run(const Request &request, std::function<bool()> is_cancelled = {});
+ModelListResult FetchModels(const Request &request, std::function<bool()> is_cancelled = {});
 } // namespace ApiCredentialTest

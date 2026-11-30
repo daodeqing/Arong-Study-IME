@@ -209,8 +209,8 @@ class StatusText : public Hideable
     std::shared_ptr<Label> label_;
 };
 
-// Runs `callback` once after `ms` on the UI thread; returns an id for CancelTimeout.
-UINT_PTR SetTimeout(UINT ms, std::function<void()> callback);
+// Runs `callback` once after `ms` on the UI thread tied to `hwnd`; returns an id for CancelTimeout.
+UINT_PTR SetTimeout(HWND hwnd, UINT ms, std::function<void()> callback);
 void CancelTimeout(UINT_PTR id);
 
 // `setupCredentialTest`: posts apiCredentialTest, shows 测试中…, the result, a 30s
@@ -220,6 +220,7 @@ class CredentialTest
   public:
     CredentialTest(PageContext &context, std::shared_ptr<PlainButton> button, std::shared_ptr<StatusText> status,
                    std::function<std::string()> service, std::function<Json()> readConfig);
+    ~CredentialTest();
 
   private:
     void Start();
@@ -235,6 +236,7 @@ class CredentialTest
     std::string pendingService_;
     Json pendingSnapshot_;
     UINT_PTR timer_ = 0;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 // Text + rotating chevron toggle without the section-title style (`.voice-sound-expand`).

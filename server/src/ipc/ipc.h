@@ -39,13 +39,12 @@ inline std::wstring BuildPipeSecurityDescriptorSddl(const std::wstring &owner_si
 } // namespace FanyImeIpc
 
 inline constexpr DWORD FANY_IME_TO_TSF_PIPE_FRAME_CAPACITY = 64;
-inline constexpr DWORD FANY_IME_TO_TSF_WORKER_PIPE_FRAME_CAPACITY = 32;
+inline constexpr DWORD FANY_IME_TO_TSF_WORKER_PIPE_FRAME_CAPACITY = 128;
 inline HANDLE hPipe = INVALID_HANDLE_VALUE;
 inline HANDLE hToTsfPipe = INVALID_HANDLE_VALUE;
 inline HANDLE hToTsfWorkerThreadPipe = INVALID_HANDLE_VALUE;
 inline HANDLE hAuxPipe = INVALID_HANDLE_VALUE;
 inline HANDLE hTsfDiagnosticPipe = INVALID_HANDLE_VALUE;
-inline HANDLE hVoiceControlPipe = INVALID_HANDLE_VALUE;
 inline bool mainConnected = false;
 inline HANDLE mainPipeThread = NULL;
 inline bool toTsfConnected = false;
@@ -85,8 +84,8 @@ static_assert(sizeof(FanyImeNamedpipeDataToTsf) * FANY_IME_TO_TSF_PIPE_FRAME_CAP
                   sizeof(FanyImeNamedpipeDataToTsf) * 64,
               "The TSF reply pipe must buffer at least 64 complete replies");
 static_assert(sizeof(FanyImeNamedpipeDataToTsfWorkerThread) * FANY_IME_TO_TSF_WORKER_PIPE_FRAME_CAPACITY >=
-                  sizeof(FanyImeNamedpipeDataToTsfWorkerThread) * 16,
-              "The TSF worker pipe must buffer at least 16 complete notifications");
+                  sizeof(FanyImeNamedpipeDataToTsfWorkerThread) * 128,
+              "The TSF worker pipe must buffer at least 128 complete notifications");
 
 int InitIpc();
 bool NegotiateMainPipeClient(const FanyImeNamedpipeData &hello, uint64_t registration_id);
@@ -98,7 +97,6 @@ HANDLE CreateAuxNamedPipeInstance();
 HANDLE CreateTsfDiagnosticNamedPipeInstance();
 // Session-suffixed statistics channel; the TSF DLL is the only client.
 HANDLE CreateStatsNamedPipeInstance();
-HANDLE CreateVoiceControlNamedPipeInstance();
 HANDLE CreateToTsfNamedPipeInstance();
 HANDLE CreateToTsfWorkerThreadNamedPipeInstance();
 int OpenToTsfNamedPipe();
@@ -153,9 +151,17 @@ struct PipeClientUnregisterResult
     uint64_t deactivation_epoch = 0;
 };
 
+struct PipeRegistrationKey
+{
+    uint64_t client_id = 0;
+    UINT pipe_role = 0;
+    uint64_t registration_id = 0;
+};
+
 PipeClientUnregisterResult UnregisterPipeClientHandle(uint64_t client_id, UINT pipe_role, HANDLE pipe,
                                                       uint64_t registration_id);
 bool IsPipeClientRegistrationCurrent(uint64_t client_id, UINT pipe_role, uint64_t registration_id);
+std::vector<bool> CheckPipeClientRegistrationsCurrent(const std::vector<PipeRegistrationKey> &keys);
 PipeClientActivation ActivatePipeClient(uint64_t client_id, uint64_t main_registration_id,
                                         bool wait_for_reverse_pipe = false, uint64_t focus_token = 0,
                                         bool update_focus_token = false);
@@ -174,6 +180,15 @@ bool SendToTsfClientViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, 
 bool SendToTsfWorkerThreadClientViaNamedpipe(uint64_t client_id, UINT msg_type, const std::wstring &pipeData);
 bool SendToTsfWorkerThreadClientViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, UINT msg_type,
                                              const std::wstring &pipeData);
+bool SendToTsfWorkerThreadBatchViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, UINT msg_type,
+                                            const std::vector<std::wstring> &payloads);
+struct WorkerPipeNotification
+{
+    UINT msg_type = 0;
+    std::wstring payload;
+};
+bool SendToTsfWorkerThreadNotificationsViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, bool require_active,
+                                                    const std::vector<WorkerPipeNotification> &notifications);
 // Full-snapshot voice composition. Frames are written under one worker lock so
 // the TIP can assemble them before touching ITfComposition.
 bool SendVoiceCompositionToTsfWorker(uint64_t client_id, uint64_t activation_epoch, UINT msg_type,

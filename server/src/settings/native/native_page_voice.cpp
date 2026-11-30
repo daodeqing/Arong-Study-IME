@@ -1,3 +1,4 @@
+#include "settings/native/native_page_help_widgets.h"
 #include "settings/native/native_page_voice_fields.h"
 
 #include <algorithm>
@@ -34,7 +35,7 @@ const std::map<std::string, ProviderDefaults> &PolishDefaults()
         {"siliconflow", {"https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen3-8B"}},
         {"openai", {"https://api.openai.com/v1/chat/completions", "gpt-4o-mini"}},
         {"deepseek", {"https://api.deepseek.com/chat/completions", "deepseek-v4-flash"}},
-        {"groq", {"https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"}},
+        {"groq", {"https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b"}},
     };
     return defaults;
 }
@@ -178,7 +179,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     std::map<std::string, std::string> polishTokens;
     std::string asrProvider = "doubao";
     std::string authMode = "api_key";
-    std::string polishProvider = "siliconflow";
+    std::string polishProvider = "deepseek";
     std::vector<Preset> presets = FallbackPresets();
     std::string promptId = "cleanup";
     std::map<std::string, std::string> customPrompts = {{"custom_1", ""}, {"custom_2", ""}, {"custom_3", ""}};
@@ -804,18 +805,11 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     }
 };
 
-// Pages live as long as the window; their state with them.
-std::vector<std::shared_ptr<VoicePage>> &KeepAlive()
-{
-    static std::vector<std::shared_ptr<VoicePage>> pages;
-    return pages;
-}
 } // namespace
 
 VisualPtr BuildVoicePage(PageContext &context)
 {
     auto page = std::make_shared<VoicePage>(context);
-    KeepAlive().push_back(page);
-    return page->Build();
+    return std::make_shared<OwnerBox>(page->Build(), page);
 }
 } // namespace native_settings

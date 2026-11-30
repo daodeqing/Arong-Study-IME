@@ -7,7 +7,6 @@
 #include "tencent_tmt.h"
 #include "translation_gloss.h"
 #include "engine/english/english_dictionary.h"
-#include <curl/curl.h>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -223,17 +222,18 @@ void ApplyTranslatedGroup(const std::vector<EnglishIme::TranslationQuery> &group
 std::vector<std::string> TranslateWithProvider(const ResolvedProvider &resolved, const std::vector<std::string> &texts,
                                                const std::string &source, const std::string &target)
 {
+    const auto cancelled = [] { return !g_running.load(std::memory_order_acquire); };
     switch (resolved.provider)
     {
     case Provider::Ai:
-        return AiTranslation::TextTranslateBatch(resolved.ai, texts, source, target);
+        return AiTranslation::TextTranslateBatch(resolved.ai, texts, source, target, cancelled);
     case Provider::NiuTrans:
-        return NiuTransTranslation::TextTranslateBatch(resolved.niutrans, texts, source, target);
+        return NiuTransTranslation::TextTranslateBatch(resolved.niutrans, texts, source, target, cancelled);
     case Provider::Custom:
-        return CustomTranslation::TextTranslateBatch(resolved.custom, texts, source, target);
+        return CustomTranslation::TextTranslateBatch(resolved.custom, texts, source, target, cancelled);
     case Provider::Tencent:
     default:
-        return TencentTmt::TextTranslateBatch(resolved.tencent, texts, source, target);
+        return TencentTmt::TextTranslateBatch(resolved.tencent, texts, source, target, cancelled);
     }
 }
 
@@ -318,9 +318,9 @@ void WorkerLoop()
             }
         }
 
-        if (!en_zh.empty())
+        if (!en_zh.empty() && g_running)
             TranslateGroup(*resolved, en_zh, "en", "zh", target_language, provider_scope, results);
-        if (!zh_target.empty())
+        if (!zh_target.empty() && g_running)
             TranslateGroup(*resolved, zh_target, "zh", target_language, target_language, provider_scope, results);
         if (results.empty() || !g_running || g_job.load() != observed_job ||
             !EnglishIme::IsTranslationCurrent(generation) || !g_callback)
@@ -336,7 +336,6 @@ void Start(const std::string &db_path, ApplyCallback apply_callback)
 {
     if (g_running)
         return;
-    curl_global_init(CURL_GLOBAL_DEFAULT);
     g_db_path = db_path;
     g_callback = std::move(apply_callback);
     g_running = true;
@@ -345,9 +344,12 @@ void Start(const std::string &db_path, ApplyCallback apply_callback)
 
 void Stop()
 {
-    if (!g_running)
-        return;
-    g_running = false;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_running)
+            return;
+        g_running = false;
+    }
     g_cv.notify_all();
     if (g_worker.joinable())
         g_worker.join();

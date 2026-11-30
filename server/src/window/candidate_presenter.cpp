@@ -902,10 +902,12 @@ void CandidatePresenter::PlaceAndShow(POINT caret, float widthDip, float heightD
         SUCCEEDED(DwmGetWindowAttribute(hwnd_, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked == 0;
     const int firstX = onScreen && x > current.left ? current.left : x;
     const int firstY = onScreen && y > current.top ? current.top : y;
+    EnsureSmallWindowsTopmost(L"place-candidate");
     // WM_SIZE from this resize would present the frame once more right before
     // the explicit Present below; let it only resize the swap chain.
     placingHost_ = true;
-    SetWindowPos(hwnd_, HWND_TOPMOST, firstX, firstY, hostWidthPx, hostHeightPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(hwnd_, nullptr, firstX, firstY, hostWidthPx, hostHeightPx,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     placingHost_ = false;
     impl_->resources.EnsureForComposition(hwnd_);
     Present();
@@ -1370,8 +1372,12 @@ bool CandidatePresenter::HandleMessage(UINT message, WPARAM wParam, LPARAM lPara
         {
             NoteHoverOverItem(POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         }
+        impl_->window->ConsumeVisualDirty();
         impl_->window->DispatchImportedMessage(message, wParam, lParam);
-        Present();
+        if (impl_->window->ConsumeVisualDirty())
+        {
+            Present();
+        }
         return true;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONUP:

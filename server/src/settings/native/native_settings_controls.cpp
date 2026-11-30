@@ -27,6 +27,8 @@ namespace
 constexpr float kUnbounded = 100000.0f;
 constexpr size_t kNone = static_cast<size_t>(-1);
 
+constexpr size_t kMaxFontCacheEntries = 128;
+
 struct FormatEntry
 {
     std::wstring family;
@@ -38,10 +40,14 @@ struct FormatEntry
 IDWriteTextFormat *GetFormat(const std::wstring &family, float size, DWRITE_FONT_WEIGHT weight)
 {
     static std::vector<FormatEntry> cache;
-    for (const auto &entry : cache)
+    for (auto it = cache.begin(); it != cache.end(); ++it)
     {
-        if (entry.size == size && entry.weight == weight && entry.family == family)
-            return entry.format.Get();
+        if (it->size == size && it->weight == weight && it->family == family)
+        {
+            if (it + 1 != cache.end())
+                std::rotate(it, it + 1, cache.end());
+            return cache.back().format.Get();
+        }
     }
     IDWriteFactory *factory = DWriteFactory();
     if (!factory)
@@ -51,7 +57,9 @@ IDWriteTextFormat *GetFormat(const std::wstring &family, float size, DWRITE_FONT
                                          DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", entry.format.GetAddressOf())))
         return nullptr;
     msimeui::ApplyUiFontFallback(factory, entry.format.Get());
-    cache.push_back(entry);
+    if (cache.size() >= kMaxFontCacheEntries)
+        cache.erase(cache.begin());
+    cache.push_back(std::move(entry));
     return cache.back().format.Get();
 }
 
@@ -116,13 +124,7 @@ bool HitSelf(msimeui::Window *window, const msimeui::Visual &visual, const POINT
 // ---------------------------------------------------------------------------------
 IDWriteFactory *DWriteFactory()
 {
-    static ComPtr<IDWriteFactory> factory = [] {
-        ComPtr<IDWriteFactory> created;
-        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                            reinterpret_cast<IUnknown **>(created.GetAddressOf()));
-        return created;
-    }();
-    return factory.Get();
+    return msimeui::SharedDWriteFactory();
 }
 
 D2D1_RECT_F ToD2D(const RectF &rect)
@@ -354,11 +356,13 @@ BlinkFontMetrics RoundedFontMetrics(const std::wstring &family, float size, DWRI
     };
     static std::vector<Entry> cache;
     const Entry *entry = nullptr;
-    for (const auto &item : cache)
+    for (auto it = cache.begin(); it != cache.end(); ++it)
     {
-        if (item.weight == weight && item.family == family)
+        if (it->weight == weight && it->family == family)
         {
-            entry = &item;
+            if (it + 1 != cache.end())
+                std::rotate(it, it + 1, cache.end());
+            entry = &cache.back();
             break;
         }
     }
@@ -379,7 +383,9 @@ BlinkFontMetrics RoundedFontMetrics(const std::wstring &family, float size, DWRI
             font->GetMetrics(&created.metrics);
             created.found = created.metrics.designUnitsPerEm > 0;
         }
-        cache.push_back(created);
+        if (cache.size() >= kMaxFontCacheEntries)
+            cache.erase(cache.begin());
+        cache.push_back(std::move(created));
         entry = &cache.back();
     }
     BlinkFontMetrics result;
@@ -510,10 +516,14 @@ float LineHeight(const TextStyle &style)
     };
     static std::vector<Entry> cache;
     const std::wstring &family = FamilyOf(style);
-    for (const auto &entry : cache)
+    for (auto it = cache.begin(); it != cache.end(); ++it)
     {
-        if (entry.size == style.size && entry.weight == style.weight && entry.family == family)
-            return entry.height;
+        if (it->size == style.size && it->weight == style.weight && it->family == family)
+        {
+            if (it + 1 != cache.end())
+                std::rotate(it, it + 1, cache.end());
+            return cache.back().height;
+        }
     }
     TextLayout probe;
     TextStyle single = style;
@@ -526,6 +536,8 @@ float LineHeight(const TextStyle &style)
         layout->GetMetrics(&metrics);
         height = metrics.height;
     }
+    if (cache.size() >= kMaxFontCacheEntries)
+        cache.erase(cache.begin());
     cache.push_back({family, style.size, style.weight, height});
     return height;
 }

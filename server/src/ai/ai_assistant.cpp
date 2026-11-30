@@ -6,7 +6,6 @@
 #include "jev_client.h"
 
 #include <msime/voice/provider_protocol.h>
-#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <Windows.h>
 #include <fmt/format.h>
@@ -63,8 +62,9 @@ std::string Fetch(const AiAssistant::Request &request, uint64_t generation, Jev:
         }
     }
     const nlohmann::json body = AiAssistant::detail::BuildRequestBody(request);
-    const auto content = ChatCompletions::FetchContent(config.endpoint, config.token, body.dump(),
-                                                       AiAssistant::detail::RequestTimeoutMs(config));
+    const auto content = ChatCompletions::FetchContent(
+        config.endpoint, config.token, body.dump(), AiAssistant::detail::RequestTimeoutMs(config),
+        [generation] { return !g_running || g_generation.load() != generation; });
     if (!content || g_generation.load() != generation)
         return {};
 
@@ -144,16 +144,18 @@ void Start(ApplyCallback callback)
 {
     if (g_running)
         return;
-    curl_global_init(CURL_GLOBAL_DEFAULT);
     g_callback = std::move(callback);
     g_running = true;
     g_worker = std::thread(WorkerLoop);
 }
 void Stop()
 {
-    if (!g_running)
-        return;
-    g_running = false;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_running)
+            return;
+        g_running = false;
+    }
     g_cv.notify_all();
     if (g_worker.joinable())
         g_worker.join();
@@ -161,7 +163,6 @@ void Stop()
         std::lock_guard lock(g_mutex);
         g_candidate_cache.Clear();
     }
-    curl_global_cleanup();
 }
 void OnInputChanged(Request request)
 {

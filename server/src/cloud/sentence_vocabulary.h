@@ -4,11 +4,14 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace SentenceVocabulary
@@ -118,13 +121,67 @@ class Dictionary
     std::unordered_map<std::string, std::string> forms_;
 };
 
-inline std::string Format(const Entry &entry)
+namespace detail
+{
+struct SharedDictionaryState
+{
+    std::mutex read_mutex;
+    std::mutex load_mutex;
+    std::shared_ptr<const Dictionary> instance;
+};
+
+inline SharedDictionaryState &SharedDictionaryStorage()
+{
+    static SharedDictionaryState state;
+    return state;
+}
+
+inline std::string FormatEntryLine(const Entry &entry)
 {
     std::string text = entry.word + "  [" + entry.level + "]";
     if (!entry.phonetic.empty())
         text += "  /" + entry.phonetic + "/";
-    text += "  " + entry.pos + "  " + entry.gloss;
-    return "四六级重点词 · 常见义\n" + text;
+    if (!entry.pos.empty())
+        text += "  " + entry.pos;
+    if (!entry.gloss.empty())
+        text += "  " + entry.gloss;
+    return text;
+}
+} // namespace detail
+
+// Blocking: parses `path` once per process (first caller wins), returns the shared immutable instance (never null after
+// return).
+inline std::shared_ptr<const Dictionary> LoadSharedDictionary(const std::filesystem::path &path)
+{
+    auto &state = detail::SharedDictionaryStorage();
+    {
+        std::lock_guard lock(state.read_mutex);
+        if (state.instance)
+            return state.instance;
+    }
+    std::lock_guard load_lock(state.load_mutex);
+    {
+        std::lock_guard lock(state.read_mutex);
+        if (state.instance)
+            return state.instance;
+    }
+    auto loaded = std::make_shared<const Dictionary>(path);
+    std::lock_guard lock(state.read_mutex);
+    state.instance = std::move(loaded);
+    return state.instance;
+}
+
+// Non-blocking: returns the instance if already loaded, else nullptr.
+inline std::shared_ptr<const Dictionary> TrySharedDictionary()
+{
+    auto &state = detail::SharedDictionaryStorage();
+    std::lock_guard lock(state.read_mutex);
+    return state.instance;
+}
+
+inline std::string Format(const Entry &entry)
+{
+    return "四六级重点词 · 常见义\n" + detail::FormatEntryLine(entry);
 }
 
 inline std::string Format(const std::vector<Entry> &entries)
@@ -134,10 +191,7 @@ inline std::string Format(const std::vector<Entry> &entries)
     {
         if (!text.empty())
             text += "\n";
-        text += entry.word + "  [" + entry.level + "]";
-        if (!entry.phonetic.empty())
-            text += "  /" + entry.phonetic + "/";
-        text += "  " + entry.pos + "  " + entry.gloss;
+        text += detail::FormatEntryLine(entry);
     }
     return text.empty() ? text : "四六级重点词 · 常见义\n" + text;
 }

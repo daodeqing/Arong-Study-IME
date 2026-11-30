@@ -3,6 +3,7 @@
 #include "ai/chat_completions.h"
 #include "ai/chat_request_params.h"
 #include "ai/openai_compatible_url.h"
+#include "ai/reasoning_strip.h"
 #include "translation_gloss.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -96,7 +97,7 @@ std::vector<std::string> ParseTranslations(const std::string &content, size_t ex
         return true;
     };
 
-    const std::string text = StripMarkdownFences(content);
+    const std::string text = StripMarkdownFences(AiReasoning::Strip(content));
     if (text.empty())
         return results;
     if (nlohmann::json::accept(text))
@@ -219,15 +220,16 @@ long RequestTimeoutMs(const Config &config)
 } // namespace detail
 
 std::vector<std::string> TextTranslateBatch(const Config &config, const std::vector<std::string> &texts,
-                                            const std::string &source, const std::string &target)
+                                            const std::string &source, const std::string &target,
+                                            const std::function<bool()> &cancelled)
 {
     std::vector<std::string> results(texts.size());
-    if (texts.empty() || !IsUsableConfig(config) || source.empty() || target.empty())
+    if (texts.empty() || !IsUsableConfig(config) || source.empty() || target.empty() || (cancelled && cancelled()))
         return results;
 
     const auto body = detail::BuildRequestBody(config, texts, source, target);
-    const auto content =
-        ChatCompletions::FetchContent(config.endpoint, config.token, body.dump(), detail::RequestTimeoutMs(config));
+    const auto content = ChatCompletions::FetchContent(config.endpoint, config.token, body.dump(),
+                                                       detail::RequestTimeoutMs(config), cancelled);
     return content ? ParseTranslations(*content, texts.size()) : results;
 }
 } // namespace AiTranslation

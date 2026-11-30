@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -14,5 +15,6 @@ struct Credentials
 
 // Returns one translation per source string. Empty entries mean that item failed.
 std::vector<std::string> TextTranslateBatch(const Credentials &credentials, const std::vector<std::string> &texts,
-                                            const std::string &source, const std::string &target);
+                                            const std::string &source, const std::string &target,
+                                            const std::function<bool()> &cancelled = {});
 } // namespace TencentTmt
