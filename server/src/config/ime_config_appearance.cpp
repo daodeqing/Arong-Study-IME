@@ -11,7 +11,7 @@ using namespace ime_config_detail;
 
 int GetConfiguredCandidatePageSize()
 {
-    return g_candidate_page_size;
+    return CurrentConfigSnapshot()->candidate_page_size;
 }
 
 bool SetConfiguredCandidatePageSize(int page_size)
@@ -20,13 +20,13 @@ bool SetConfiguredCandidatePageSize(int page_size)
         return false;
     if (!WriteConfiguredValue("appearance", "page_size", std::to_string(page_size)))
         return false;
-    g_candidate_page_size = page_size;
+    UpdateConfigSnapshot([page_size](ImeConfigSnapshot &s) { s.candidate_page_size = page_size; });
     return true;
 }
 
-const std::string &GetConfiguredCandidateFont()
+std::string GetConfiguredCandidateFont()
 {
-    return g_candidate_font;
+    return CurrentConfigSnapshot()->candidate_font;
 }
 
 bool SetConfiguredCandidateFont(const std::string &font)
@@ -35,13 +35,13 @@ bool SetConfiguredCandidateFont(const std::string &font)
         return false;
     if (!WriteConfiguredValue("appearance", "font", EscapeTomlBasicString(font)))
         return false;
-    g_candidate_font = font;
+    UpdateConfigSnapshot([&font](ImeConfigSnapshot &s) { s.candidate_font = font; });
     return true;
 }
 
-const std::string &GetConfiguredCandidateEnglishFont()
+std::string GetConfiguredCandidateEnglishFont()
 {
-    return g_candidate_english_font;
+    return CurrentConfigSnapshot()->candidate_english_font;
 }
 
 bool SetConfiguredCandidateEnglishFont(const std::string &font)
@@ -50,13 +50,13 @@ bool SetConfiguredCandidateEnglishFont(const std::string &font)
         return false;
     if (!WriteConfiguredValue("appearance", "english_font", EscapeTomlBasicString(font)))
         return false;
-    g_candidate_english_font = font;
+    UpdateConfigSnapshot([&font](ImeConfigSnapshot &s) { s.candidate_english_font = font; });
     return true;
 }
 
-const std::string &GetConfiguredCandidateDefaultFont()
+std::string GetConfiguredCandidateDefaultFont()
 {
-    return g_candidate_default_font;
+    return CurrentConfigSnapshot()->candidate_default_font;
 }
 
 bool SetConfiguredCandidateDefaultFont(const std::string &font)
@@ -65,24 +65,26 @@ bool SetConfiguredCandidateDefaultFont(const std::string &font)
         return false;
     if (!WriteConfiguredValue("appearance", "default_font", EscapeTomlBasicString(font)))
         return false;
-    g_candidate_default_font = font;
+    UpdateConfigSnapshot([&font](ImeConfigSnapshot &s) { s.candidate_default_font = font; });
     return true;
 }
 
 int GetConfiguredCandidateFontSize()
 {
-    return g_candidate_font_size;
+    return CurrentConfigSnapshot()->candidate_font_size;
 }
 
-const std::vector<std::string> &GetConfiguredCandidateFallbackFonts()
+std::vector<std::string> GetConfiguredCandidateFallbackFonts()
 {
-    return g_candidate_fallback_fonts;
+    return CurrentConfigSnapshot()->candidate_fallback_fonts;
 }
 
 std::vector<std::string> GetConfiguredCandidateFallbackFontFamilies()
 {
+    const auto snapshot = CurrentConfigSnapshot();
     std::vector<std::string> families;
-    for (const auto &font : g_candidate_fallback_fonts)
+    families.reserve(snapshot->candidate_fallback_fonts.size());
+    for (const auto &font : snapshot->candidate_fallback_fonts)
         families.push_back(ResolveSystemFontFamilyForCss(font));
     return families;
 }
@@ -108,7 +110,9 @@ bool SetConfiguredCandidateFallbackFonts(const std::vector<std::string> &fonts)
     value += "]";
     if (!WriteConfiguredValue("appearance", "fallback_fonts", value))
         return false;
-    g_candidate_fallback_fonts = std::move(normalized);
+    UpdateConfigSnapshot([normalized = std::move(normalized)](ImeConfigSnapshot &s) mutable {
+        s.candidate_fallback_fonts = normalized;
+    });
     return true;
 }
 
@@ -118,13 +122,13 @@ bool SetConfiguredCandidateFontSize(int font_size)
         return false;
     if (!WriteConfiguredValue("appearance", "font_size", std::to_string(font_size)))
         return false;
-    g_candidate_font_size = font_size;
+    UpdateConfigSnapshot([font_size](ImeConfigSnapshot &s) { s.candidate_font_size = font_size; });
     return true;
 }
 
 int GetConfiguredCandidateWindowPreeditFontSize()
 {
-    return g_candidate_window_preedit_font_size;
+    return CurrentConfigSnapshot()->candidate_window_preedit_font_size;
 }
 
 bool SetConfiguredCandidateWindowPreeditFontSize(int font_size)
@@ -133,7 +137,7 @@ bool SetConfiguredCandidateWindowPreeditFontSize(int font_size)
         return false;
     if (!WriteConfiguredValue("appearance", "candidate_window_preedit_font_size", std::to_string(font_size)))
         return false;
-    g_candidate_window_preedit_font_size = font_size;
+    UpdateConfigSnapshot([font_size](ImeConfigSnapshot &s) { s.candidate_window_preedit_font_size = font_size; });
     return true;
 }
 
@@ -155,9 +159,9 @@ bool IsValidCandidateTextColor(const std::string &color)
 }
 } // namespace
 
-const std::string &GetConfiguredCandidateTextColor()
+std::string GetConfiguredCandidateTextColor()
 {
-    return g_candidate_text_color;
+    return CurrentConfigSnapshot()->candidate_text_color;
 }
 
 bool SetConfiguredCandidateTextColor(const std::string &color)
@@ -167,13 +171,13 @@ bool SetConfiguredCandidateTextColor(const std::string &color)
         return false;
     if (!WriteConfiguredValue("appearance", "cand_text_color", EscapeTomlBasicString(normalized)))
         return false;
-    g_candidate_text_color = normalized;
+    UpdateConfigSnapshot([&normalized](ImeConfigSnapshot &s) { s.candidate_text_color = normalized; });
     return true;
 }
 
-const std::string &GetConfiguredCandidateWindowLayout()
+std::string GetConfiguredCandidateWindowLayout()
 {
-    return g_candidate_window_layout;
+    return CurrentConfigSnapshot()->candidate_window_layout;
 }
 
 bool SetConfiguredCandidateWindowLayout(const std::string &layout)
@@ -187,13 +191,13 @@ bool SetConfiguredCandidateWindowLayout(const std::string &layout)
     {
         return false;
     }
-    g_candidate_window_layout = layout;
+    UpdateConfigSnapshot([&layout](ImeConfigSnapshot &s) { s.candidate_window_layout = layout; });
     return true;
 }
 
 bool GetConfiguredCandidateWindowFollowCursor()
 {
-    return g_candidate_window_follow_cursor;
+    return CurrentConfigSnapshot()->candidate_window_follow_cursor;
 }
 
 bool SetConfiguredCandidateWindowFollowCursor(bool enabled)
@@ -202,13 +206,13 @@ bool SetConfiguredCandidateWindowFollowCursor(bool enabled)
     {
         return false;
     }
-    g_candidate_window_follow_cursor = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.candidate_window_follow_cursor = enabled; });
     return true;
 }
 
 bool GetConfiguredCandidateWindowFitContent()
 {
-    return g_candidate_window_fit_content;
+    return CurrentConfigSnapshot()->candidate_window_fit_content;
 }
 
 bool SetConfiguredCandidateWindowFitContent(bool enabled)
@@ -217,13 +221,13 @@ bool SetConfiguredCandidateWindowFitContent(bool enabled)
     {
         return false;
     }
-    g_candidate_window_fit_content = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.candidate_window_fit_content = enabled; });
     return true;
 }
 
 bool GetConfiguredCandidateWindowSingleLine()
 {
-    return g_candidate_window_single_line;
+    return CurrentConfigSnapshot()->candidate_window_single_line;
 }
 
 bool SetConfiguredCandidateWindowSingleLine(bool enabled)
@@ -232,13 +236,13 @@ bool SetConfiguredCandidateWindowSingleLine(bool enabled)
     {
         return false;
     }
-    g_candidate_window_single_line = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.candidate_window_single_line = enabled; });
     return true;
 }
 
-const std::string &GetConfiguredCandidateSkin()
+std::string GetConfiguredCandidateSkin()
 {
-    return g_candidate_skin;
+    return CurrentConfigSnapshot()->candidate_skin;
 }
 
 bool SetConfiguredCandidateSkin(const std::string &skin)
@@ -251,13 +255,13 @@ bool SetConfiguredCandidateSkin(const std::string &skin)
     {
         return false;
     }
-    g_candidate_skin = skin;
+    UpdateConfigSnapshot([&skin](ImeConfigSnapshot &s) { s.candidate_skin = skin; });
     return true;
 }
 
-const std::string &GetConfiguredCandidateWindowPreeditStyle()
+std::string GetConfiguredCandidateWindowPreeditStyle()
 {
-    return g_candidate_window_preedit_style;
+    return CurrentConfigSnapshot()->candidate_window_preedit_style;
 }
 
 bool SetConfiguredCandidateWindowPreeditStyle(const std::string &style)
@@ -270,13 +274,13 @@ bool SetConfiguredCandidateWindowPreeditStyle(const std::string &style)
     {
         return false;
     }
-    g_candidate_window_preedit_style = style;
+    UpdateConfigSnapshot([&style](ImeConfigSnapshot &s) { s.candidate_window_preedit_style = style; });
     return true;
 }
 
 bool GetConfiguredCandidateWindowPreeditShuangpinQuanpin()
 {
-    return g_candidate_window_preedit_shuangpin_quanpin;
+    return CurrentConfigSnapshot()->candidate_window_preedit_shuangpin_quanpin;
 }
 
 bool SetConfiguredCandidateWindowPreeditShuangpinQuanpin(bool enabled)
@@ -285,13 +289,13 @@ bool SetConfiguredCandidateWindowPreeditShuangpinQuanpin(bool enabled)
     {
         return false;
     }
-    g_candidate_window_preedit_shuangpin_quanpin = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.candidate_window_preedit_shuangpin_quanpin = enabled; });
     return true;
 }
 
 bool GetConfiguredCandidateFixedBadge()
 {
-    return g_candidate_fixed_badge;
+    return CurrentConfigSnapshot()->candidate_fixed_badge;
 }
 
 bool SetConfiguredCandidateFixedBadge(bool enabled)
@@ -300,13 +304,13 @@ bool SetConfiguredCandidateFixedBadge(bool enabled)
     {
         return false;
     }
-    g_candidate_fixed_badge = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.candidate_fixed_badge = enabled; });
     return true;
 }
 
-const std::string &GetConfiguredCandidateFixedBadgeStyle()
+std::string GetConfiguredCandidateFixedBadgeStyle()
 {
-    return g_candidate_fixed_badge_style;
+    return CurrentConfigSnapshot()->candidate_fixed_badge_style;
 }
 
 bool SetConfiguredCandidateFixedBadgeStyle(const std::string &style)
@@ -319,13 +323,13 @@ bool SetConfiguredCandidateFixedBadgeStyle(const std::string &style)
     {
         return false;
     }
-    g_candidate_fixed_badge_style = style;
+    UpdateConfigSnapshot([&style](ImeConfigSnapshot &s) { s.candidate_fixed_badge_style = style; });
     return true;
 }
 
-const std::string &GetConfiguredCandidateAiBadgeStyle()
+std::string GetConfiguredCandidateAiBadgeStyle()
 {
-    return g_candidate_ai_badge_style;
+    return CurrentConfigSnapshot()->candidate_ai_badge_style;
 }
 
 bool SetConfiguredCandidateAiBadgeStyle(const std::string &style)
@@ -338,13 +342,13 @@ bool SetConfiguredCandidateAiBadgeStyle(const std::string &style)
     {
         return false;
     }
-    g_candidate_ai_badge_style = style;
+    UpdateConfigSnapshot([&style](ImeConfigSnapshot &s) { s.candidate_ai_badge_style = style; });
     return true;
 }
 
-const std::string &GetConfiguredSettingsWindowLinger()
+std::string GetConfiguredSettingsWindowLinger()
 {
-    return g_settings_window_linger;
+    return CurrentConfigSnapshot()->settings_window_linger;
 }
 
 bool SetConfiguredSettingsWindowLinger(const std::string &linger)
@@ -357,13 +361,13 @@ bool SetConfiguredSettingsWindowLinger(const std::string &linger)
     {
         return false;
     }
-    g_settings_window_linger = linger;
+    UpdateConfigSnapshot([&linger](ImeConfigSnapshot &s) { s.settings_window_linger = linger; });
     return true;
 }
 
 bool GetConfiguredSettingsLaunchAnimation()
 {
-    return g_settings_launch_animation;
+    return CurrentConfigSnapshot()->settings_launch_animation;
 }
 
 bool SetConfiguredSettingsLaunchAnimation(bool enabled)
@@ -372,6 +376,6 @@ bool SetConfiguredSettingsLaunchAnimation(bool enabled)
     {
         return false;
     }
-    g_settings_launch_animation = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.settings_launch_animation = enabled; });
     return true;
 }

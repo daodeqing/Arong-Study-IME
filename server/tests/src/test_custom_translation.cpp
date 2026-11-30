@@ -8,6 +8,7 @@ TEST_CASE(CustomTranslationValidatesEndpoint)
     REQUIRE(CustomTranslation::IsSupportedEndpoint("http://127.0.0.1:1188/translate"));
     REQUIRE(!CustomTranslation::IsSupportedEndpoint("file:///tmp/translate"));
     REQUIRE(!CustomTranslation::IsSupportedEndpoint("example.com/translate"));
+    REQUIRE(!CustomTranslation::IsSupportedEndpoint("https://example.com/translate\r\nX-Injected: 1"));
     REQUIRE(!CustomTranslation::IsSupportedEndpoint(""));
 }
 

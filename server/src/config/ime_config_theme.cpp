@@ -24,14 +24,14 @@ std::string NormalizeSurfaceTheme(const std::string &theme)
     return "follow";
 }
 
-bool SetSurfaceThemeValue(const char *key, const std::string &theme, std::string &target)
+bool SetSurfaceThemeValue(const char *key, const std::string &theme, std::string ImeConfigSnapshot::*field)
 {
     const std::string normalized = NormalizeSurfaceTheme(theme);
     if (theme != "light" && theme != "dark" && theme != "follow")
         return false;
     if (!WriteConfiguredValue("appearance", key, EscapeTomlBasicString(normalized)))
         return false;
-    target = normalized;
+    UpdateConfigSnapshot([field, &normalized](ImeConfigSnapshot &s) { s.*field = normalized; });
     return true;
 }
 } // namespace
@@ -57,16 +57,17 @@ std::string ResolveConfiguredTheme(const std::string &surface_theme)
     const std::string surface = NormalizeSurfaceTheme(surface_theme);
     if (surface == "light" || surface == "dark")
         return surface;
-    if (g_theme_mode == "light")
+    const std::string theme_mode = CurrentConfigSnapshot()->theme_mode;
+    if (theme_mode == "light")
         return "light";
-    if (g_theme_mode == "system" || g_theme_mode == "auto")
+    if (theme_mode == "system" || theme_mode == "auto")
         return IsSystemAppsLightTheme() ? "light" : "dark";
     return "dark";
 }
 
-const std::string &GetConfiguredThemeMode()
+std::string GetConfiguredThemeMode()
 {
-    return g_theme_mode;
+    return CurrentConfigSnapshot()->theme_mode;
 }
 
 bool SetConfiguredThemeMode(const std::string &mode)
@@ -76,86 +77,86 @@ bool SetConfiguredThemeMode(const std::string &mode)
     const std::string normalized = NormalizeThemeMode(mode);
     if (!WriteConfiguredValue("appearance", "theme_mode", EscapeTomlBasicString(normalized)))
         return false;
-    g_theme_mode = normalized;
+    UpdateConfigSnapshot([&normalized](ImeConfigSnapshot &s) { s.theme_mode = normalized; });
     return true;
 }
 
-const std::string &GetConfiguredThemeSettings()
+std::string GetConfiguredThemeSettings()
 {
-    return g_theme_settings;
+    return CurrentConfigSnapshot()->theme_settings;
 }
 
 bool SetConfiguredThemeSettings(const std::string &theme)
 {
-    return SetSurfaceThemeValue("theme_settings", theme, g_theme_settings);
+    return SetSurfaceThemeValue("theme_settings", theme, &ImeConfigSnapshot::theme_settings);
 }
 
-const std::string &GetConfiguredThemeCand()
+std::string GetConfiguredThemeCand()
 {
-    return g_theme_cand;
+    return CurrentConfigSnapshot()->theme_cand;
 }
 
 bool SetConfiguredThemeCand(const std::string &theme)
 {
-    return SetSurfaceThemeValue("theme_cand", theme, g_theme_cand);
+    return SetSurfaceThemeValue("theme_cand", theme, &ImeConfigSnapshot::theme_cand);
 }
 
-const std::string &GetConfiguredThemeFtb()
+std::string GetConfiguredThemeFtb()
 {
-    return g_theme_ftb;
+    return CurrentConfigSnapshot()->theme_ftb;
 }
 
 bool SetConfiguredThemeFtb(const std::string &theme)
 {
-    return SetSurfaceThemeValue("theme_ftb", theme, g_theme_ftb);
+    return SetSurfaceThemeValue("theme_ftb", theme, &ImeConfigSnapshot::theme_ftb);
 }
 
-const std::string &GetConfiguredThemeMenu()
+std::string GetConfiguredThemeMenu()
 {
-    return g_theme_menu;
+    return CurrentConfigSnapshot()->theme_menu;
 }
 
 bool SetConfiguredThemeMenu(const std::string &theme)
 {
-    return SetSurfaceThemeValue("theme_menu", theme, g_theme_menu);
+    return SetSurfaceThemeValue("theme_menu", theme, &ImeConfigSnapshot::theme_menu);
 }
 
-const std::string &GetConfiguredThemeEmoji()
+std::string GetConfiguredThemeEmoji()
 {
-    return g_theme_emoji;
+    return CurrentConfigSnapshot()->theme_emoji;
 }
 
 bool SetConfiguredThemeEmoji(const std::string &theme)
 {
-    return SetSurfaceThemeValue("theme_emoji", theme, g_theme_emoji);
+    return SetSurfaceThemeValue("theme_emoji", theme, &ImeConfigSnapshot::theme_emoji);
 }
 
-const std::string &GetConfiguredThemeScreenKeyboard()
+std::string GetConfiguredThemeScreenKeyboard()
 {
-    return g_theme_screen_keyboard;
+    return CurrentConfigSnapshot()->theme_screen_keyboard;
 }
 
 bool SetConfiguredThemeScreenKeyboard(const std::string &theme)
 {
-    return SetSurfaceThemeValue("theme_screen_keyboard", theme, g_theme_screen_keyboard);
+    return SetSurfaceThemeValue("theme_screen_keyboard", theme, &ImeConfigSnapshot::theme_screen_keyboard);
 }
 
-const std::string &GetConfiguredThemeHandwriting()
+std::string GetConfiguredThemeHandwriting()
 {
-    return g_theme_handwriting;
+    return CurrentConfigSnapshot()->theme_handwriting;
 }
 
 bool SetConfiguredThemeHandwriting(const std::string &theme)
 {
-    return SetSurfaceThemeValue("theme_handwriting", theme, g_theme_handwriting);
+    return SetSurfaceThemeValue("theme_handwriting", theme, &ImeConfigSnapshot::theme_handwriting);
 }
 
-const std::string &GetConfiguredThemeVoice()
+std::string GetConfiguredThemeVoice()
 {
-    return g_theme_voice;
+    return CurrentConfigSnapshot()->theme_voice;
 }
 
 bool SetConfiguredThemeVoice(const std::string &theme)
 {
-    return SetSurfaceThemeValue("theme_voice", theme, g_theme_voice);
+    return SetSurfaceThemeValue("theme_voice", theme, &ImeConfigSnapshot::theme_voice);
 }

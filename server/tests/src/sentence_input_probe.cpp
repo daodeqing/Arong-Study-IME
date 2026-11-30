@@ -61,6 +61,14 @@ bool SendToTsfWorkerThreadClientViaNamedpipe(uint64_t, UINT, const std::wstring 
 {
     return true;
 }
+bool SendToTsfWorkerThreadBatchViaNamedpipe(uint64_t client, uint64_t epoch, UINT type,
+                                            const std::vector<std::wstring> &payloads)
+{
+    for (const auto &payload : payloads)
+        if (!SendToTsfWorkerThreadClientViaNamedpipe(client, epoch, type, payload))
+            return false;
+    return true;
+}
 
 namespace event_listener_detail
 {
@@ -101,9 +109,10 @@ FanyImeIpc::CandidateUiOwner SnapshotCandidateUiOwner()
 {
     return probe_owner;
 }
-std::wstring BuildCreateWordPipePayload(const std::string &raw, const std::string &word)
+std::wstring BuildCreateWordPipePayload(const std::string &raw, const std::string &word,
+                                        const std::wstring &caret_suffix)
 {
-    return string_to_wstring(raw + "\t" + word + "\t" + word + raw);
+    return string_to_wstring(raw + "\t" + word + "\t" + word + raw) + caret_suffix;
 }
 void RefreshCandidatePageUi(bool)
 {
@@ -121,6 +130,10 @@ void EnqueueRefreshCandidatePageTask()
     ++completed_previews;
 }
 void EnqueueSentenceTranslationResultTask()
+{
+    ++completed_previews;
+}
+void EnqueueSentenceVocabReadyTask()
 {
     ++completed_previews;
 }

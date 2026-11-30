@@ -1584,20 +1584,23 @@ BOOL CMetasequoiaIME::_FindComposingRange(TfEditCookie ec, _In_ ITfContext *pCon
     }
 
     BOOL isCompExist = FALSE;
-    VARIANT var;
     ULONG fetched = 0;
 
     while (enumComp->Next(1, ppRange, &fetched) == S_OK && fetched == 1)
     {
+        VARIANT var;
+        VariantInit(&var);
         hr = pPropComp->GetValue(ec, *ppRange, &var);
         if (hr == S_OK)
         {
             if (var.vt == VT_I4 && var.lVal != 0)
             {
                 isCompExist = TRUE;
+                VariantClear(&var);
                 break;
             }
         }
+        VariantClear(&var);
         (*ppRange)->Release();
         *ppRange = nullptr;
     }
@@ -1618,6 +1621,7 @@ HRESULT CMetasequoiaIME::_SetInputString(TfEditCookie ec, _In_ ITfContext *pCont
                                          _In_ CStringRange *pstrAddString, BOOL exist_composing)
 {
     ITfRange *pRangeInsert = nullptr;
+    ITfRange *pRangeOwned = nullptr;
     if (!exist_composing)
     {
         _InsertAtSelection(ec, pContext, pstrAddString, &pRangeInsert);
@@ -1625,12 +1629,19 @@ HRESULT CMetasequoiaIME::_SetInputString(TfEditCookie ec, _In_ ITfContext *pCont
         {
             return S_OK;
         }
+        if (_pComposition == nullptr)
+        {
+            pRangeInsert->Release();
+            return E_FAIL;
+        }
+        /* To make TsfPad work, we need to get range manually */
+        if (SUCCEEDED(_pComposition->GetRange(&pRangeOwned)) && pRangeOwned != nullptr)
+        {
+            pRange = pRangeOwned;
+        }
         else
         {
-            // pRange = pRangeInsert;
-
-            /* To make TsfPad work, we need to get range manually */
-            _pComposition->GetRange(&pRange);
+            pRange = pRangeInsert;
         }
     }
     if (pRange != nullptr)
@@ -1656,6 +1667,11 @@ HRESULT CMetasequoiaIME::_SetInputString(TfEditCookie ec, _In_ ITfContext *pCont
         sel.style.fInterimChar = FALSE;
         pContext->SetSelection(ec, 1, &sel);
         pSelection->Release();
+    }
+
+    if (pRangeOwned)
+    {
+        pRangeOwned->Release();
     }
 
     if (pRangeInsert)
@@ -1747,8 +1763,11 @@ BOOL CMetasequoiaIME::_SetCompositionLanguage(TfEditCookie ec, _In_ ITfContext *
     HRESULT hr = S_OK;
     BOOL ret = TRUE;
 
-    CCompositionProcessorEngine *pCompositionProcessorEngine = nullptr;
-    pCompositionProcessorEngine = _pCompositionProcessorEngine;
+    CCompositionProcessorEngine *pCompositionProcessorEngine = _pCompositionProcessorEngine;
+    if (_pComposition == nullptr || pCompositionProcessorEngine == nullptr || pContext == nullptr)
+    {
+        return FALSE;
+    }
 
     LANGID langidProfile = 0;
     pCompositionProcessorEngine->GetLanguageProfile(&langidProfile);
@@ -1758,7 +1777,7 @@ BOOL CMetasequoiaIME::_SetCompositionLanguage(TfEditCookie ec, _In_ ITfContext *
 
     // we need a range and the context it lives in
     hr = _pComposition->GetRange(&pRangeComposition);
-    if (FAILED(hr))
+    if (FAILED(hr) || pRangeComposition == nullptr)
     {
         ret = FALSE;
         goto Exit;
@@ -1766,26 +1785,33 @@ BOOL CMetasequoiaIME::_SetCompositionLanguage(TfEditCookie ec, _In_ ITfContext *
 
     // get our the language property
     hr = pContext->GetProperty(GUID_PROP_LANGID, &pLanguageProperty);
-    if (FAILED(hr))
+    if (FAILED(hr) || pLanguageProperty == nullptr)
     {
         ret = FALSE;
         goto Exit;
     }
 
     VARIANT var;
+    VariantInit(&var);
     var.vt = VT_I4; // we're going to set DWORD
     var.lVal = langidProfile;
 
     hr = pLanguageProperty->SetValue(ec, pRangeComposition, &var);
+    VariantClear(&var);
     if (FAILED(hr))
     {
         ret = FALSE;
         goto Exit;
     }
 
-    pLanguageProperty->Release();
-    pRangeComposition->Release();
-
 Exit:
+    if (pLanguageProperty != nullptr)
+    {
+        pLanguageProperty->Release();
+    }
+    if (pRangeComposition != nullptr)
+    {
+        pRangeComposition->Release();
+    }
     return ret;
 }

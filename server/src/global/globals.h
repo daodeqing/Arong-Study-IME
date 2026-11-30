@@ -538,19 +538,64 @@ inline std::string normalizeTsfPreeditStyle(std::string_view style)
     return std::string(TsfPreeditStyle::Raw);
 }
 
-inline std::string &tsfPreeditStyleStorage()
+enum class TsfPreeditStyleCode : int
 {
-    static std::string style = std::string(TsfPreeditStyle::Raw); // 默认的原始按键序列
-    return style;
+    Raw = 0,
+    Pinyin = 1,
+    Empty = 2,
+};
+
+inline constexpr TsfPreeditStyleCode parseTsfPreeditStyleCode(std::string_view style)
+{
+    if (style == TsfPreeditStyle::Pinyin)
+    {
+        return TsfPreeditStyleCode::Pinyin;
+    }
+    if (style == TsfPreeditStyle::Empty)
+    {
+        return TsfPreeditStyleCode::Empty;
+    }
+    return TsfPreeditStyleCode::Raw;
 }
 
-inline const std::string &getTsfPreeditStyle()
+inline constexpr std::string_view tsfPreeditStyleView(TsfPreeditStyleCode code)
 {
-    return tsfPreeditStyleStorage();
+    switch (code)
+    {
+    case TsfPreeditStyleCode::Pinyin:
+        return TsfPreeditStyle::Pinyin;
+    case TsfPreeditStyleCode::Empty:
+        return TsfPreeditStyle::Empty;
+    case TsfPreeditStyleCode::Raw:
+    default:
+        return TsfPreeditStyle::Raw;
+    }
+}
+
+inline std::atomic<int> g_tsfPreeditStyleCode{static_cast<int>(TsfPreeditStyleCode::Raw)};
+
+inline TsfPreeditStyleCode getTsfPreeditStyleCode()
+{
+    return static_cast<TsfPreeditStyleCode>(g_tsfPreeditStyleCode.load(std::memory_order_acquire));
+}
+
+inline std::string_view getTsfPreeditStyleView()
+{
+    return tsfPreeditStyleView(getTsfPreeditStyleCode());
+}
+
+inline std::string getTsfPreeditStyle()
+{
+    return std::string(getTsfPreeditStyleView());
+}
+
+inline void setTsfPreeditStyle(TsfPreeditStyleCode code)
+{
+    g_tsfPreeditStyleCode.store(static_cast<int>(code), std::memory_order_release);
 }
 
 inline void setTsfPreeditStyle(std::string_view newStyle)
 {
-    tsfPreeditStyleStorage() = normalizeTsfPreeditStyle(newStyle);
+    setTsfPreeditStyle(parseTsfPreeditStyleCode(newStyle));
 }
 } // namespace GlobalSettings

@@ -54,11 +54,23 @@ bool IsKeyPressed(int vk)
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+void UninstallMouseHook()
+{
+    if (g_mouseHook)
+    {
+        UnhookWindowsHookEx(g_mouseHook);
+        g_mouseHook = nullptr;
+    }
+}
+
 void RestartServerProcess()
 {
-    if (g_hHook)
-        UnhookWindowsHookEx(g_hHook);
-    ExitProcess(WatchdogProtocol::kRestartExitCode);
+    if (::global_hwnd && IsWindow(::global_hwnd))
+    {
+        PostMessageW(::global_hwnd, WM_APP_REQUEST_RESTART, 0, 0);
+        return;
+    }
+    PostQuitMessage(WatchdogProtocol::kRestartExitCode);
 }
 
 LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
@@ -91,30 +103,33 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
 
         // Ctrl + Shift + Win + K opens the standalone screen keyboard. Consume the
         // shortcut so the foreground application does not receive a stray K.
+        // Never invoke ShellExecuteW synchronously inside WH_KEYBOARD_LL; post to UI loop.
         if (ctrl && shift && win && !alt && p->vkCode == 'K')
         {
-            OpenKeyboardPanelApplication();
+            if (::global_hwnd && IsWindow(::global_hwnd))
+                PostMessageW(::global_hwnd, WM_APP_OPEN_KEYBOARD_PANEL, 0, 0);
             return 1;
         }
 
         //
-        // Ctrl + Shift + Alt + T to terminate
+        // Ctrl + Shift + Alt + T to terminate gracefully on the UI message loop.
         //
         if (ctrl && shift && alt && p->vkCode == 'T')
         {
-            CloseSettingsApplication();
-            CloseEmojiPanelApplication();
-            CloseKeyboardPanelApplication();
-            CloseHandwritingPanelApplication();
-            ExitProcess(WatchdogProtocol::kStopExitCode);
+            if (::global_hwnd && IsWindow(::global_hwnd))
+                PostMessageW(::global_hwnd, WM_APP_REQUEST_SHUTDOWN, 0, 0);
+            else
+                PostQuitMessage(WatchdogProtocol::kStopExitCode);
+            return 1;
         }
 
         //
-        // Ctrl + Shift + Alt + R to restart
+        // Ctrl + Shift + Alt + R to restart gracefully on the UI message loop.
         //
         if (ctrl && shift && alt && p->vkCode == 'R')
         {
             RestartServerProcess();
+            return 1;
         }
 
         //
@@ -168,26 +183,33 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam)
             MSLLHOOKSTRUCT *p = (MSLLHOOKSTRUCT *)lParam;
             POINT pt = p->pt;
 
-            RECT rc;
-            GetWindowRect(global_hwnd_menu, &rc);
-            if (!PtInRect(&rc, pt))
+            RECT rc{};
+            if (!::global_hwnd_menu || !GetWindowRect(::global_hwnd_menu, &rc) || !PtInRect(&rc, pt))
             {
                 FTB_DIAG_LOGF(L"menu hide on click-outside {}", DescribeTrayMenuHostState());
-                ShowWindow(global_hwnd_menu, SW_HIDE);
-                UnhookWindowsHookEx(g_mouseHook);
-                g_mouseHook = nullptr;
+                UninstallMouseHook();
+                if (::global_hwnd_menu && IsWindow(::global_hwnd_menu))
+                    PostMessageW(::global_hwnd_menu, WM_APP_DISMISS_TRAY_MENU, 0, 0);
             }
         }
     }
     return CallNextHookEx(g_mouseHook, nCode, wParam, lParam);
 }
 
-void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG, DWORD, DWORD)
+void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD)
 {
     if (idObject != OBJID_WINDOW || !hwnd)
         return;
 
-    if (event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_SYSTEM_FOREGROUND)
+    if (event == EVENT_OBJECT_LOCATIONCHANGE)
+    {
+        if (idChild != CHILDID_SELF || hwnd != GetForegroundWindow())
+            return;
+        OnWinEvent(hwnd);
+        return;
+    }
+
+    if (event == EVENT_SYSTEM_FOREGROUND)
     {
         OnWinEvent(hwnd);
     }

@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <unordered_set>
-#include <utf8.h>
 #include <spdlog/spdlog.h>
 #include <vector>
 #include <boost/algorithm/string.hpp>
@@ -158,9 +158,9 @@ string ShuangpinUtil::pinyin_segmentation(string sp_str, const ShuangpinProfile 
     {
         res.erase(0, 1);
     }
-    while (!res.empty() && res[res.size()] == '\'')
+    while (!res.empty() && res.back() == '\'')
     {
-        res.erase(res.size() - 1, 1);
+        res.pop_back();
     }
     return res;
 }
@@ -179,12 +179,15 @@ string ShuangpinUtil::pinyin_segmentation(string sp_str, const ShuangpinProfile 
  */
 string::size_type ShuangpinUtil::get_first_char_size(string words)
 {
+    if (words.empty())
+        return 0;
     size_t cplen = 1;
-    if ((words[0] & 0xf8) == 0xf0)
+    const unsigned char lead = static_cast<unsigned char>(words[0]);
+    if ((lead & 0xf8) == 0xf0)
         cplen = 4;
-    else if ((words[0] & 0xf0) == 0xe0)
+    else if ((lead & 0xf0) == 0xe0)
         cplen = 3;
-    else if ((words[0] & 0xe0) == 0xc0)
+    else if ((lead & 0xe0) == 0xc0)
         cplen = 2;
     if (cplen > words.length())
         cplen = 1;
@@ -199,7 +202,63 @@ string::size_type ShuangpinUtil::get_first_char_size(string words)
  */
 string::size_type ShuangpinUtil::count_utf8_chars(const string &str)
 {
-    return utf8::distance(str.begin(), str.end());
+    size_t count = 0;
+    size_t i = 0;
+    const size_t n = str.size();
+    while (i < n)
+    {
+        const unsigned char lead = static_cast<unsigned char>(str[i]);
+        if (lead < 0x80)
+        {
+            ++i;
+            ++count;
+            continue;
+        }
+        size_t width = 0;
+        std::uint32_t cp = 0;
+        std::uint32_t min_cp = 0;
+        if ((lead & 0xE0) == 0xC0)
+        {
+            width = 2;
+            cp = lead & 0x1Fu;
+            min_cp = 0x80u;
+        }
+        else if ((lead & 0xF0) == 0xE0)
+        {
+            width = 3;
+            cp = lead & 0x0Fu;
+            min_cp = 0x800u;
+        }
+        else if ((lead & 0xF8) == 0xF0)
+        {
+            width = 4;
+            cp = lead & 0x07u;
+            min_cp = 0x10000u;
+        }
+        if (width > 0 && i + width <= n)
+        {
+            bool valid = true;
+            for (size_t j = 1; j < width; ++j)
+            {
+                const unsigned char cont = static_cast<unsigned char>(str[i + j]);
+                if ((cont & 0xC0) != 0x80)
+                {
+                    valid = false;
+                    break;
+                }
+                cp = (cp << 6) | (cont & 0x3Fu);
+            }
+            if (valid && cp >= min_cp && cp <= 0x10FFFFu && !(cp >= 0xD800u && cp <= 0xDFFFu))
+            {
+                i += width;
+                ++count;
+                continue;
+            }
+        }
+        ++i;
+        ++count;
+    }
+    return count;
 }
 
 /**
@@ -234,7 +293,7 @@ bool ShuangpinUtil::is_all_complete_pinyin(string pure_pinyin, string seg_pinyin
     size_t index = 0;
     while (index < pinyin_size)
     {
-        if (seg_pinyin[index] == '\'' || seg_pinyin[index + 1] == '\'')
+        if (index + 1 >= pinyin_size || seg_pinyin[index] == '\'' || seg_pinyin[index + 1] == '\'')
             return false;
         index += 3;
     }
@@ -264,7 +323,11 @@ string ShuangpinUtil::convert_seg_shuangpin_to_seg_complete_pinyin(string seg_sh
             res += cvt_single_sp_to_pinyin(each, profile) + "'";
         }
     }
-    return res.substr(0, res.size() - 1);
+    if (!res.empty())
+    {
+        res.pop_back();
+    }
+    return res;
 }
 
 /**

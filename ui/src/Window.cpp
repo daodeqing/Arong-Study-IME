@@ -48,6 +48,17 @@ POINT GetInitialWindowOrigin(int windowWidth, int windowHeight, WindowInitialPla
     }
     return origin;
 }
+bool IsSameOrDescendant(const Visual *candidate, const Visual *detached)
+{
+    for (const Visual *current = candidate; current; current = current->GetParentVisual())
+    {
+        if (current == detached)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 Window::Window(std::wstring className, std::wstring title, int width, int height)
@@ -56,14 +67,26 @@ Window::Window(std::wstring className, std::wstring title, int width, int height
 {
 }
 
-Window::~Window() = default;
+Window::~Window()
+{
+    focusedVisual_ = nullptr;
+    hoveredVisual_ = nullptr;
+    capturedVisual_ = nullptr;
+    if (scene_)
+    {
+        scene_->Attach(nullptr);
+        scene_.reset();
+    }
+}
 
 bool Window::Create()
 {
-    HICON largeIcon = static_cast<HICON>(LoadImageW(instance_, MAKEINTRESOURCEW(101), IMAGE_ICON,
-                                                    GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
-    HICON smallIcon = static_cast<HICON>(LoadImageW(instance_, MAKEINTRESOURCEW(101), IMAGE_ICON,
-                                                    GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+    HICON largeIcon =
+        static_cast<HICON>(LoadImageW(instance_, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+                                      GetSystemMetrics(SM_CYICON), LR_SHARED));
+    HICON smallIcon =
+        static_cast<HICON>(LoadImageW(instance_, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                      GetSystemMetrics(SM_CYSMICON), LR_SHARED));
 
     WNDCLASSEXW windowClass = {};
     windowClass.cbSize = sizeof(windowClass);
@@ -351,11 +374,16 @@ RECT Window::DipsToClientPixels(const RectF &rect) const
 
 void Window::Invalidate()
 {
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    visualDirty_ = true;
+    if (hwnd_)
+    {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
 }
 
 void Window::Invalidate(const RectF &rect)
 {
+    visualDirty_ = true;
     if (!hwnd_)
     {
         return;
@@ -363,12 +391,47 @@ void Window::Invalidate(const RectF &rect)
 
     if (rect.width <= 0.0f || rect.height <= 0.0f)
     {
-        Invalidate();
+        InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
 
     RECT pixelRect = DipsToClientPixels(rect);
     InvalidateRect(hwnd_, &pixelRect, FALSE);
+}
+
+bool Window::ConsumeVisualDirty()
+{
+    const bool dirty = visualDirty_;
+    visualDirty_ = false;
+    return dirty;
+}
+
+void Window::OnVisualDetached(Visual *visual)
+{
+    if (!visual)
+    {
+        return;
+    }
+    if (IsSameOrDescendant(focusedVisual_, visual))
+    {
+        focusedVisual_ = nullptr;
+    }
+    if (IsSameOrDescendant(hoveredVisual_, visual))
+    {
+        hoveredVisual_ = nullptr;
+    }
+    if (IsSameOrDescendant(capturedVisual_, visual))
+    {
+        capturedVisual_ = nullptr;
+        if (hwnd_ && GetCapture() == hwnd_)
+        {
+            ReleaseCapture();
+        }
+    }
+    if (scene_)
+    {
+        scene_->OnVisualDetached(visual);
+    }
 }
 
 void Window::InvalidateMeasure()
@@ -692,39 +755,57 @@ void Window::OnPaint()
     painting_ = true;
     animationRequested_ = false;
     frameTimeMs_ = NextFrameTimeMs();
+    bool needDeviceLostRepaint = false;
     if (composition_ ? deviceResources_.EnsureForComposition(hwnd_) : deviceResources_.EnsureForWindow(hwnd_))
     {
-        ID2D1RenderTarget *target = deviceResources_.GetRenderTarget();
         deviceResources_.BeginFrame();
-        target->BeginDraw();
-        target->SetTextAntialiasMode(textAntialiasMode_);
-        target->Clear(hasBackgroundColor_ ? backgroundColor_ : ThemeManager::GetCurrent().windowBackground);
-        if (scene_)
+        if (deviceResources_.BeginDraw())
         {
-            RECT rc = {};
-            GetClientRect(hwnd_, &rc);
-            const SIZE pixelSize = {rc.right, rc.bottom};
-            scene_->EnsureLayout(ClientPixelsToDips(pixelSize));
-            scene_->Render(deviceResources_);
-        }
+            ID2D1RenderTarget *target = deviceResources_.GetRenderTarget();
+            if (target)
+            {
+                target->SetTextAntialiasMode(textAntialiasMode_);
+                target->Clear(hasBackgroundColor_ ? backgroundColor_ : ThemeManager::GetCurrent().windowBackground);
+                if (scene_)
+                {
+                    RECT rc = {};
+                    GetClientRect(hwnd_, &rc);
+                    const SIZE pixelSize = {rc.right, rc.bottom};
+                    scene_->EnsureLayout(ClientPixelsToDips(pixelSize));
+                    scene_->Render(deviceResources_);
+                }
+            }
 
-        HRESULT hr = target->EndDraw();
-        if (SUCCEEDED(hr) && composition_)
-        {
-            hr = deviceResources_.Present();
-        }
-        if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
-        {
-            deviceResources_.DiscardTarget();
-        }
-        else if (FAILED(hr))
-        {
-            MSIMEUI_DEBUG_LOG("Window::OnPaint EndDraw failed hr=0x" << std::hex << static_cast<unsigned long>(hr));
+            HRESULT hr = deviceResources_.EndDraw();
+            if (SUCCEEDED(hr) && composition_)
+            {
+                hr = deviceResources_.Present();
+            }
+            if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+            {
+                deviceResources_.DiscardTarget();
+                if (++deviceLostRetries_ <= 3)
+                {
+                    needDeviceLostRepaint = true;
+                }
+            }
+            else if (FAILED(hr))
+            {
+                MSIMEUI_DEBUG_LOG("Window::OnPaint EndDraw failed hr=0x" << std::hex << static_cast<unsigned long>(hr));
+            }
+            else
+            {
+                deviceLostRetries_ = 0;
+            }
         }
     }
     painting_ = false;
 
     EndPaint(hwnd_, &paint);
+    if (needDeviceLostRepaint && hwnd_)
+    {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
     // Animated images change at their own frame times, far apart compared with the display
     // rate, so they get a one-shot timer for the next change instead of a frame loop.
     const auto imageDeadline = deviceResources_.GetNextAnimationDeadline();

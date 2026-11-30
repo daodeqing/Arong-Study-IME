@@ -138,6 +138,12 @@ std::unique_ptr<metasequoia::InputSession> make_session(bool frequency)
 
 void test_placement()
 {
+    // 未调用 enable_fixed_positions() 时，仅开启默认 quick_phrase_candidates 也必须出现快捷短语。
+    metasequoia::InputSession plain_session(SchemeType::Quanpin);
+    type(plain_session, "ni");
+    require(first_quick_phrase(plain_session.candidates()) == 0 && plain_session.candidates().front().word == "快捷一",
+            "Quick phrases were suppressed when enable_fixed_positions() was not called.");
+
     auto session = make_session(true);
     type(*session, "ni");
     const auto &candidates = session->candidates();

@@ -1,0 +1,61 @@
+# Maintainer: Haolong Luo <daodeqing@users.noreply.github.com>
+pkgname=fcitx5-arong-study
+pkgver=0.8.18
+pkgrel=1
+pkgdesc='Arong Study IME for Arch/Omarchy: native C++20 Fcitx5 Pinyin, async sentence translation, and CET-4/6 glosses'
+arch=('x86_64')
+url='https://github.com/daodeqing/Arong-Study-IME'
+license=('GPL-3.0-or-later')
+depends=(
+    'fcitx5'
+    'libime'
+    'curl'
+    'systemd-libs'
+    'glibc'
+)
+makedepends=(
+    'cmake'
+    'ninja'
+    'extra-cmake-modules'
+    'boost'
+    'nlohmann-json'
+    'python'
+)
+optdepends=(
+    'qt6-declarative: Omarchy 4 Quickshell status bar widget plugin'
+    'waybar: Omarchy 3 / Waybar status indicator via arong-studyctl watch --waybar'
+)
+options=('!debug')
+install=arong-study-ime.install
+source=("arong-study-ime-${pkgver}.tar.gz::https://github.com/daodeqing/Arong-Study-IME/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cmake -S "$srcdir/Arong-Study-IME-$pkgver/omarchy" -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DARONG_BUILD_ADDON=ON \
+        -DARONG_BUILD_CTL=ON \
+        -DBUILD_TESTING=ON \
+        -DARONG_ENABLE_SANITIZERS=OFF \
+        -DARONG_CET_JSON_PATH="$srcdir/Arong-Study-IME-$pkgver/server/assets/vocabulary/cet.json"
+    cmake --build build
+}
+
+check() {
+    ctest --test-dir build --output-on-failure --no-tests=error
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+
+    local plugin_src="$srcdir/Arong-Study-IME-$pkgver/omarchy/plugin"
+    local plugin_dst="$pkgdir/usr/share/arong-study-ime/omarchy-plugin"
+    install -Dm644 "$plugin_src/manifest.json" "$plugin_dst/manifest.json"
+    install -Dm644 "$plugin_src/BarWidget.qml" "$plugin_dst/BarWidget.qml"
+    install -Dm644 "$plugin_src/Panel.qml" "$plugin_dst/Panel.qml"
+    install -Dm755 "$plugin_src/scripts/setup" "$plugin_dst/scripts/setup"
+
+    install -Dm644 "$srcdir/Arong-Study-IME-$pkgver/LICENSE" \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

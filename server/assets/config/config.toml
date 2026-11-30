@@ -14,6 +14,8 @@ theme = "dark"
 diagnostic_log = false
 # TSF 端批量诊断日志（默认关闭；不记录输入内容或候选文本）
 tsf_diagnostic_log = false
+# 候选框诊断日志（旧键，与 diagnostic_log 同步；默认关闭）
+candidate_window_diagnostic_log = false
 # 悬浮工具栏
 floating_toolbar = true
 # 切换输入状态时在光标附近显示短暂提示（与悬浮工具栏独立，默认关闭）
@@ -39,8 +41,6 @@ floating_toolbar_auto_hide = false
 floating_toolbar_auto_hide_delay = 5
 # 悬浮工具栏阴影（与候选窗一致的柔和阴影）
 floating_toolbar_shadow = true
-# Emoji
-enable_emoji = true
 # 翻页方式
 paging_minus_equal = true
 paging_comma_period = true
@@ -61,7 +61,7 @@ sentence_vocabulary = true
 # 中文输入状态下显示英文前缀候选
 cn_en_mixed_input = true
 # 中英混输触发所需的最少字母数，范围 1–8
-cn_en_mixed_input_min_chars = 2
+cn_en_mixed_input_min_chars = 5
 # 首页最多展示的英文候选数，范围 1–3；保留中文首选，小候选页会减少英文项
 cn_en_mixed_input_first_page_count = 1
 # 在竖排候选窗口中显示中英文互译（每项最多两个简短释义）
@@ -208,19 +208,19 @@ default_font = "Microsoft YaHei"
 # 主字体缺字时依次使用这些补充字体，最后回落到系统字体；[] 表示仅使用系统回落。
 fallback_fonts = ["Noto Sans SC", "Microsoft YaHei"]
 # 字体大小（px），可选：12–32
-font_size = 16
+font_size = 18
 # 候选窗口顶部预编辑字号（px），可选：12–32
-candidate_window_preedit_font_size = 16
+candidate_window_preedit_font_size = 15
 # 候选文字颜色，"auto" 跟随主题，或 #RRGGBB
 cand_text_color = "auto"
 # 每页候选词数量，可选：3, 4, 5, 6, 7, 8, 9
-page_size = 8
+page_size = 6
 # 候选窗口严格按文字所需的宽度收紧，不垫出厂最小宽度；皮肤 skin.toml 的 fit_content 打开时始终收紧
 candidate_window_fit_content = false
 # 候选窗口跟随光标
 candidate_window_follow_cursor = true
 # 候选窗口排列方式，可选："vertical", "horizontal"
-candidate_window_layout = "vertical"
+candidate_window_layout = "horizontal"
 # 横向排列时强制单行：候选窗口最宽可到当前屏幕宽度，放不下才换行；关闭时最宽为屏幕一半
 candidate_window_single_line = false
 # 候选窗口与悬浮工具栏皮肤，可选："fluent", "wechat", "wechat_scroll", "graphite", "willow_green", "autumn_osmanthus", "microsoft"，或外部皮肤的 id
@@ -272,7 +272,7 @@ default_ime_mode = "chinese"
 # 中英文状态范围，可选："app"（按应用分别记忆）, "global"（所有应用保持统一）
 ime_mode_scope = "app"
 # 以词定字：开启后，[ 上屏高亮候选的首个汉字，] 上屏末个汉字
-word_to_character = false
+word_to_character = true
 # brackets: [ / ]; minus_equal: - / =. Mutually exclusive with paging on the same keys.
 word_to_character_keys = "brackets"
 # 智能标点：中文标点模式下的标点自动转换（总开关，默认关闭）
@@ -307,7 +307,7 @@ session_backend = "engine"
 # 输入模式，可选："chinese", "japanese"。切换模式时保留各语言上次使用的方案。
 mode = "chinese"
 # 输入方案，可选："quanpin", "shuangpin", "wubi"
-schema = "shuangpin"
+schema = "quanpin"
 # schema = "quanpin"
 # schema = "wubi"
 # engine + shuangpin 时的 preedit 显示方式，可选："quanpin", "shuangpin"
@@ -362,10 +362,10 @@ fuzzy_uan_uang = false
 #
 [helpcode]
 # 双拼辅助码
-shuangpin_helpcode = true
+shuangpin_helpcode = false
 # 双拼辅助码方案，可选："lantian", "ziranma", "shouyou2_0", "shouyouplus", "xiaohe", "jiajia"，
 # 或 "custom/<文件名>"（数据目录 helpcodes\custom\<文件名>.txt 中的自定义方案）
-shuangpin_helpcode_schema = "ziranma"
+shuangpin_helpcode_schema = "lantian"
 # 是否在候选窗口中显示双拼辅助码
 show_sp_helpcode_in_candidate_window = true
 # 双拼末尾辅助码直接触发：音节后直接接辅码，完整音节后多一个键是单码（如 ulpbx），末尾两键带大写是
@@ -398,12 +398,12 @@ shuangpin_direct_helpcode = false
 shuangpin_direct_helpcode_slash = true
 shuangpin_direct_helpcode_uppercase = false
 # 全拼辅助码
-quanpin_helpcode = true
+quanpin_helpcode = false
 # 全拼辅助码方案，可选："lantian", "ziranma", "shouyou2_0", "shouyouplus", "xiaohe", "jiajia"，
 # 或 "custom/<文件名>"（数据目录 helpcodes\custom\<文件名>.txt 中的自定义方案）
 quanpin_helpcode_schema = "ziranma"
 # 是否在候选窗口中显示全拼辅助码
-show_qp_helpcode_in_candidate_window = true
+show_qp_helpcode_in_candidate_window = false
 
 #
 # Quanpin
@@ -460,7 +460,7 @@ skin_name = "default"
 #
 [voice_input]
 # 语音输入
-voice_input = true
+voice_input = false
 # 全局语音快捷键（可分别启用或关闭）
 hotkey_ralt = true
 hotkey_ctrl_f9 = true
@@ -502,7 +502,7 @@ doubao_boosting_table_id = ""
 asr_model = ""
 # 文本润色: siliconflow | openai | deepseek | groq
 # 均走 OpenAI 兼容的 /v1/chat/completions。
-polish_provider = "siliconflow"
+polish_provider = "deepseek"
 polish_token = ""
 polish_token_siliconflow = ""
 polish_token_openai = ""
@@ -515,9 +515,9 @@ polish_token_dashscope = ""
 polish_token_volcengine = ""
 polish_token_openrouter = ""
 polish_token_custom = ""
-polish_endpoint = "https://api.siliconflow.cn/v1/chat/completions"
+polish_endpoint = "https://api.deepseek.com/chat/completions"
 # 留空则按提供商填默认值，例如 Qwen/Qwen3-8B、gpt-4o-mini。
-polish_model = ""
+polish_model = "deepseek-v4-flash"
 # DeepSeek 思考强度: disabled | low | high | max，仅 DeepSeek 生效。开启后润色明显变慢。
 polish_thinking = "disabled"
 # 润色提示词: cleanup | faithful | zh2en | casual | custom_1 | custom_2 | custom_3
@@ -532,11 +532,11 @@ language = "zh-cn"
 start_sound = true
 end_sound = true
 # 录音时暂时静音其他应用的播放声音，结束后自动恢复
-mute_system_audio = false
-polish_text = false
+mute_system_audio = true
+polish_text = true
 # 豆包流式识别时，将已识别文本显示在输入框 inline preedit 中，松开录音键后上屏。
 # 仅在豆包流式识别且 commit_mode = "tsf" 时生效。
-stream_inline_preedit = false
+stream_inline_preedit = true
 # 上屏方式: tsf | sendinput | ctrl_v
 commit_mode = "tsf"
 
@@ -554,7 +554,6 @@ background_img = "" # 默认是空，没有背景图片
 #
 [utility]
 clipboard_history = false # 表情面板剪贴板历史，仅记录文本；关闭后立即清空
-study_english_word = "false" # 背单词功能，开启后可以在候选项旁边显示英文
 quick_phrase = true # Shift+K 进入快捷短语模式
 quick_phrase_candidates = false # 全拼/双拼下把编码精确匹配的快捷短语混进候选，排在固定位置候选之后的首位
 quick_phrase_frequency = true # 快捷短语参与调频：常越过它选别的候选时整组后退，最多退到首页末位
@@ -566,8 +565,8 @@ date_time_candidates = false # 全拼/双拼下输入 rq / riqi / date、sj / sh
 date_time_menu = true # 日期时间混入候选时，在第三位放一个「📅日期」入口，选中后候选框换成全部日期格式（与 Shift+T 模式相同）
 radical_mode = true # Shift+U 进入 U 模式（部件拆字反查）：输入部件拼音连写，候选出汉字并反显注音
 date_time_mode = true # Shift+T 进入日期与时间快捷输入模式（全拼/双拼/五笔）
-emoji_mode = true # Shift+E 进入 Emoji 快捷输入模式（支持全拼/简拼/双拼/英文）
-kaomoji_mode = true # Shift+M 进入颜文字快捷输入模式（支持全拼/简拼/双拼/英文）
+emoji_mode = false # Shift+E 进入 Emoji 快捷输入模式（支持全拼/简拼/双拼/英文）
+kaomoji_mode = false # Shift+M 进入颜文字快捷输入模式（支持全拼/简拼/双拼/英文）
 symbol_mode = true # Shift+S 进入符号快捷输入模式：输入分组码（xl 希腊字母、sx 数学、szq 带圈数字、jt 箭头）或符号名（alpha、infinity）
 jianpin_mode = true # Shift+J 进入超级简拼模式（每个字母作为简拼；双拼按方案转换 zh/ch/sh）
 y_mode = true # Shift+Y 进入临时英文模式（中文状态下直接打英文，上屏后回到中文）

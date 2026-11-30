@@ -5,6 +5,7 @@
 #include "../user_dictionary/user_dictionary_journal.h"
 #include "../local_modes/jianpin_query.h"
 #include "../quanpin/quanpin_utils.h"
+#include "../shuangpin/shuangpin_query.h"
 #include <algorithm>
 #include <cctype>
 
@@ -20,10 +21,12 @@ std::string InputSession::position_context(bool english, bool wubi) const
 {
     if (english)
     {
-        std::string input = dedicated_english_mode_ ? dedicated_english_preedit_
-                                                    : (local_input_mode_ == LocalInputMode::TemporaryEnglish
-                                                           ? local_preedit_.substr(1)
-                                                           : engine_.get_request().raw_input_with_cases);
+        std::string input = dedicated_english_mode_
+                                ? dedicated_english_preedit_
+                                : (local_input_mode_ == LocalInputMode::TemporaryEnglish
+                                       ? local_preedit_.substr(1)
+                                       : (prefix_candidates_active_ ? prefix_query_input_
+                                                                    : engine_.get_request().raw_input_with_cases));
         std::transform(input.begin(), input.end(), input.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         return "english:" + input;
@@ -31,11 +34,26 @@ std::string InputSession::position_context(bool english, bool wubi) const
     if (local_input_mode_ == LocalInputMode::SuperJianpin)
         return local_modes::jianpin_ranking_context(local_preedit_.substr(1), scheme(), shuangpin_profile_);
     if (wubi)
-        return engine_.get_request().raw_input;
-    std::string context = get_quanpin();
-    if (context.empty())
-        context = get_pinyin_segmentation();
-    if (engine_.get_request().raw_input.size() == 1)
+        return prefix_candidates_active_ ? prefix_query_input_ : engine_.get_request().raw_input;
+    std::string context;
+    std::size_t raw_size = 0;
+    if (prefix_candidates_active_)
+    {
+        raw_size = prefix_query_input_.size();
+        if (prefix_query_input_.empty())
+            return {};
+        context = scheme() == SchemeType::Shuangpin
+                      ? shuangpin::normalize_input_with_delimiters(prefix_query_input_, shuangpin_profile_)
+                      : prefix_query_input_;
+    }
+    else
+    {
+        raw_size = engine_.get_request().raw_input.size();
+        context = get_quanpin();
+        if (context.empty())
+            context = get_pinyin_segmentation();
+    }
+    if (raw_size == 1)
         return context;
     auto plain = context;
     plain.erase(std::remove(plain.begin(), plain.end(), '\''), plain.end());
@@ -103,8 +121,10 @@ void InputSession::apply_candidate_positions(std::vector<WordItem> &items)
     }
     else if (regular)
     {
+        const bool include_missing =
+            (prefix_candidates_active_ ? prefix_query_input_.size() : engine_.get_request().raw_input.size()) == 1;
         user_dictionary::apply_fixed_positions(
-            journal, position_context(false, false), items, engine_.get_request().raw_input.size() == 1,
+            journal, position_context(false, false), items, include_missing,
             [this](const std::string &key, const std::string &word) {
                 return engine_.find_candidate(scheme(), key, word);
             },

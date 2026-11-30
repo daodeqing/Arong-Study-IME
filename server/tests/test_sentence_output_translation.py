@@ -46,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
         choice = {"message": {"content": content}}
         if self.finish_reason != "legacy_no_reason":
             choice["finish_reason"] = self.finish_reason
-            if self.finish_reason != "stop":
+            if self.finish_reason not in ("stop", "STOP", "end_turn", None):
                 choice["message"]["content"] = "Partial translation"
         result = json.dumps({"choices": [choice]}).encode()
         self.send_response(200)
@@ -96,13 +96,14 @@ def main():
         Handler.delay = 0.25
         subprocess.run([executable, "--sentence-output-probe", "online"], env=env, check=True, timeout=30)
         assert "你好" in Handler.requests_seen
-        for reason in ("length", "content_filter", None):
+        for reason in ("length", "content_filter"):
             Handler.finish_reason = reason
             subprocess.run([executable, "--sentence-output-probe", "incomplete"],
                            env=env, check=True, timeout=30)
-        # Both explicit stop and the legacy omitted field remain supported.
-        Handler.finish_reason = "stop"
-        subprocess.run([executable, "--sentence-output-probe", "online"], env=env, check=True, timeout=30)
+        # Explicit stop/STOP/end_turn, JSON null, and the legacy omitted field are all accepted.
+        for reason in ("stop", "STOP", "end_turn", None):
+            Handler.finish_reason = reason
+            subprocess.run([executable, "--sentence-output-probe", "online"], env=env, check=True, timeout=30)
         Handler.finish_reason = "legacy_no_reason"
         server.shutdown()
         server.server_close()

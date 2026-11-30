@@ -157,3 +157,30 @@ TEST_CASE(AiTranslationParsesJsonResponses)
     REQUIRE(r_empty[0].empty());
     REQUIRE(r_empty[1].empty());
 }
+
+TEST_CASE(AiTranslationStripsThinkReasoningBlocks)
+{
+    const auto json_reply =
+        AiTranslation::ParseTranslations("<think>分析词义</think>\n{\"translations\":[\"hello\",\"world\"]}", 2);
+    REQUIRE_EQ(json_reply.size(), 2u);
+    REQUIRE_EQ(json_reply[0], std::string("hello"));
+    REQUIRE_EQ(json_reply[1], std::string("world"));
+
+    const auto fenced_reply = AiTranslation::ParseTranslations(
+        "<think>step 1</think><think>step 2</think>\n```json\n{\"translations\":[\"hola\"]}\n```", 1);
+    REQUIRE_EQ(fenced_reply.size(), 1u);
+    REQUIRE_EQ(fenced_reply[0], std::string("hola"));
+
+    const auto line_reply = AiTranslation::ParseTranslations("<think>reasoning</think>\nhello\nworld", 2);
+    REQUIRE_EQ(line_reply.size(), 2u);
+    REQUIRE_EQ(line_reply[0], std::string("hello"));
+    REQUIRE_EQ(line_reply[1], std::string("world"));
+
+    const auto unclosed = AiTranslation::ParseTranslations("<think>truncated reasoning", 1);
+    REQUIRE_EQ(unclosed.size(), 1u);
+    REQUIRE(unclosed[0].empty());
+
+    const auto think_only = AiTranslation::ParseTranslations("<think>only thought</think>\n  ", 1);
+    REQUIRE_EQ(think_only.size(), 1u);
+    REQUIRE(think_only[0].empty());
+}

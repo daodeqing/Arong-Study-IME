@@ -12,6 +12,7 @@
 // files) emits raw UTF-8 for non-ASCII, but `\uXXXX` escapes are handled anyway so a re-encoded
 // file still loads.
 
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -102,8 +103,24 @@ class Parser
     }
 
   private:
+    static constexpr size_t kMaxJsonDepth = 64;
+
+    struct DepthGuard
+    {
+        size_t &depth;
+        explicit DepthGuard(size_t &d) : depth(d)
+        {
+            ++depth;
+        }
+        ~DepthGuard()
+        {
+            --depth;
+        }
+    };
+
     const std::string &text_;
     size_t position_ = 0;
+    size_t depth_ = 0;
 
     [[noreturn]] void fail(const std::string &message) const
     {
@@ -178,6 +195,11 @@ class Parser
 
     Value parse_object()
     {
+        if (depth_ >= kMaxJsonDepth)
+        {
+            fail("maximum nesting depth exceeded");
+        }
+        DepthGuard guard(depth_);
         Value value;
         value.type = Value::Type::Object;
         expect('{');
@@ -212,6 +234,11 @@ class Parser
 
     Value parse_array()
     {
+        if (depth_ >= kMaxJsonDepth)
+        {
+            fail("maximum nesting depth exceeded");
+        }
+        DepthGuard guard(depth_);
         Value value;
         value.type = Value::Type::Array;
         expect('[');
@@ -302,7 +329,13 @@ class Parser
         value.type = Value::Type::Number;
         try
         {
-            value.number = std::stod(text_.substr(start, position_ - start));
+            const std::string token = text_.substr(start, position_ - start);
+            size_t consumed = 0;
+            value.number = std::stod(token, &consumed);
+            if (consumed != token.size() || !std::isfinite(value.number))
+            {
+                fail("invalid number");
+            }
         }
         catch (const std::exception &)
         {

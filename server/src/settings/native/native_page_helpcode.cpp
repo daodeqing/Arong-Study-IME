@@ -1,3 +1,4 @@
+#include "settings/native/native_page_help_widgets.h"
 #include "settings/native/native_settings_pages.h"
 
 #include "msimeui/DeviceResources.h"
@@ -259,45 +260,59 @@ struct TriggerChecks
     std::vector<std::shared_ptr<CheckOption>> mid;
 };
 
+struct WeakTriggerChecks
+{
+    std::vector<std::weak_ptr<CheckOption>> end;
+    std::vector<std::weak_ptr<CheckOption>> mid;
+};
+
 TriggerChecks ExclusiveTriggerChecks(PageContext &context,
                                      const std::vector<std::pair<std::wstring, std::string>> &endItems,
                                      const std::vector<std::pair<std::wstring, std::string>> &midItems)
 {
-    // The page and its controls live as long as the window, so the checks simply share the groups.
-    auto groups = std::make_shared<TriggerChecks>();
+    TriggerChecks strong;
+    auto groups = std::make_shared<WeakTriggerChecks>();
     SettingsModel *model = &context.model;
     const auto build = [&](const std::vector<std::pair<std::wstring, std::string>> &items, bool end) {
-        auto &own = end ? groups->end : groups->mid;
+        auto &ownStrong = end ? strong.end : strong.mid;
+        auto &ownWeak = end ? groups->end : groups->mid;
         for (size_t i = 0; i < items.size(); ++i)
         {
             auto check = std::make_shared<CheckOption>(items[i].first, model->GetBool(items[i].second));
             const std::string path = items[i].second;
-            TriggerChecks *all = groups.get();
-            CheckOption *self = check.get();
-            check->SetOnChanged([groups, all, self, i, end, model, path](bool checked) {
-                const auto &mine = end ? all->end : all->mid;
-                const auto &theirs = end ? all->mid : all->end;
-                if (!checked &&
-                    std::none_of(mine.begin(), mine.end(), [](const auto &item) { return item->IsChecked(); }))
+            std::weak_ptr<CheckOption> weakSelf = check;
+            check->SetOnChanged([groups, weakSelf, i, end, model, path](bool checked) {
+                auto self = weakSelf.lock();
+                if (!self)
+                    return;
+                const auto &mine = end ? groups->end : groups->mid;
+                const auto &theirs = end ? groups->mid : groups->end;
+                if (!checked && std::none_of(mine.begin(), mine.end(), [](const auto &weakItem) {
+                        auto item = weakItem.lock();
+                        return item && item->IsChecked();
+                    }))
                 {
                     self->SetChecked(true);
                     return;
                 }
                 if (checked && i < theirs.size())
-                    theirs[i]->SetChecked(false);
+                {
+                    if (auto peer = theirs[i].lock())
+                        peer->SetChecked(false);
+                }
                 model->Update(path, checked);
             });
-            std::weak_ptr<CheckOption> weak = check;
-            context.OnConfig([weak, model, path]() {
-                if (auto control = weak.lock())
+            context.OnConfig([weakSelf, model, path]() {
+                if (auto control = weakSelf.lock())
                     control->SetChecked(model->GetBool(path));
             });
-            own.push_back(check);
+            ownStrong.push_back(check);
+            ownWeak.push_back(check);
         }
     };
     build(endItems, true);
     build(midItems, false);
-    return *groups;
+    return strong;
 }
 
 // `.content-page-option`: margin-top 8px, check options split by `.input-option-divider`,
@@ -327,9 +342,19 @@ VisualPtr Spaced(VisualPtr row)
 // Timeout of the 刷新方案 request.
 struct RefreshState
 {
+    static constexpr UINT_PTR kTimerId = 0x4E63;
     bool pending = false;
     UINT_PTR timer = 0;
+    HWND hwnd = nullptr;
     HostServices *host = nullptr;
+
+    void Cancel()
+    {
+        if (timer)
+            KillTimer(hwnd, timer);
+        timer = 0;
+        pending = false;
+    }
 };
 
 RefreshState &Refresh()
@@ -338,9 +363,9 @@ RefreshState &Refresh()
     return state;
 }
 
-void CALLBACK RefreshTimeout(HWND, UINT, UINT_PTR id, DWORD)
+void CALLBACK RefreshTimeout(HWND hwnd, UINT, UINT_PTR id, DWORD)
 {
-    KillTimer(nullptr, id);
+    KillTimer(hwnd, id);
     RefreshState &state = Refresh();
     if (!state.pending || state.timer != id)
         return;
@@ -349,6 +374,17 @@ void CALLBACK RefreshTimeout(HWND, UINT, UINT_PTR id, DWORD)
     if (state.host)
         state.host->ShowToast(L"刷新失败，请稍后重试", false);
 }
+
+struct HelpcodeRefreshOwner
+{
+    ~HelpcodeRefreshOwner()
+    {
+        RefreshState &state = Refresh();
+        state.Cancel();
+        state.host = nullptr;
+        state.hwnd = nullptr;
+    }
+};
 } // namespace
 
 VisualPtr BuildHelpcodePage(PageContext &context)
@@ -474,28 +510,31 @@ VisualPtr BuildHelpcodePage(PageContext &context)
         });
 
         HostServices *host = &context.host;
+        auto refreshOwner = std::make_shared<HelpcodeRefreshOwner>();
+        std::weak_ptr<HelpcodeRefreshOwner> weakRefreshOwner = refreshOwner;
         auto actions = std::make_shared<Row>(8.0f);
         actions->SetAlign(Row::Align::Start);
         actions->Add(std::make_shared<CustomButton>(L"打开目录", [model]() { model->Post("openHelpcodeDirectory"); }));
-        actions->Add(std::make_shared<CustomButton>(L"刷新方案", [model, host]() {
+        actions->Add(std::make_shared<CustomButton>(L"刷新方案", [model, host, weakRefreshOwner]() {
+            if (weakRefreshOwner.expired())
+                return;
             // The host rescans the folder and answers with a snapshot; say so once it is
             // there, or report a failure after 5 seconds. A second click replaces the first.
             RefreshState &state = Refresh();
-            if (state.timer)
-                KillTimer(nullptr, state.timer);
+            state.Cancel();
             state.host = host;
+            state.hwnd = host->Hwnd();
             state.pending = true;
-            state.timer = SetTimer(nullptr, 0, 5000, &RefreshTimeout);
+            state.timer = SetTimer(state.hwnd, RefreshState::kTimerId, 5000, &RefreshTimeout);
             model->Post("configRequest");
         }));
-        context.OnConfig([model, host]() {
+        context.OnConfig([model, host, weakRefreshOwner]() {
+            if (weakRefreshOwner.expired())
+                return;
             RefreshState &state = Refresh();
             if (!state.pending)
                 return;
-            state.pending = false;
-            if (state.timer)
-                KillTimer(nullptr, state.timer);
-            state.timer = 0;
+            state.Cancel();
             const Json *schemas = model->Find("helpcode.custom_schemas");
             const size_t count = schemas && schemas->is_array() ? schemas->size() : 0;
             host->ShowToast(count > 0 ? L"刷新成功，找到 " + std::to_wstring(count) + L" 个自定义方案"
@@ -509,7 +548,7 @@ VisualPtr BuildHelpcodePage(PageContext &context)
         header->Add(left, 1.0f);
         header->Add(actions);
         page.AddSection(header);
+        return std::make_shared<OwnerBox>(page.Build(), std::move(refreshOwner));
     }
-    return page.Build();
 }
 } // namespace native_settings

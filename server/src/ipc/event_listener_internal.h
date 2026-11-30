@@ -148,7 +148,11 @@ std::string CandidateTextForOutput(const std::string &text);
 void NoteAiContextKeySource(uint64_t client_id, uint64_t activation_epoch, bool sensitive_field);
 void AppendAiContext(const std::string &committed_word);
 std::wstring BuildCreateWordPipePayload(const std::string &remaining_raw_input_with_cases,
-                                        const std::string &current_word);
+                                        const std::string &current_word, const std::wstring &caret_suffix = {});
+// Safe PostMessage wrappers: never post to a null/destroyed HWND (which would
+// leak messages into the calling thread's undrained thread message queue).
+bool PostToMainWindow(UINT msg, WPARAM wparam = 0, LPARAM lparam = 0);
+bool PostToFtbWindow(UINT msg, WPARAM wparam = 0, LPARAM lparam = 0);
 // segmented_pinyin 定下来之后调用：双拼组合时把原串切分和全拼切分记进 GlobalIme::composition，
 // 供「双拼显示全拼」使用，其余组合清空。
 void SyncShuangpinPreeditForms();
@@ -160,6 +164,7 @@ void RefreshCandidatePageUi(bool show_window);
 
 // event_listener_pipes.cpp
 void WakeNamedPipeListenersForShutdown();
+void NotifyReversePipeMonitor();
 } // namespace event_listener_detail
 
 namespace FanyNamedPipe
@@ -199,6 +204,7 @@ enum class TaskType
     ApplyCandidatePageSize,
     RefreshCandidatePage,
     SentenceTranslationResult,
+    SentenceVocabReady,
     ResetInputSessionCache,
     ExitEnglishInputMode,
     ToolbarLanguageToggle,

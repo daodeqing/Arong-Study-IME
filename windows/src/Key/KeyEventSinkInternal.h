@@ -43,7 +43,7 @@ __inline UINT VKeyFromVKPacketAndWchar(UINT vk, WCHAR wch)
         }
         else if ((wch >= L'a') && (wch <= L'z'))
         {
-            vkRet = (UINT)(L'A') + ((UINT)(L'z') - static_cast<UINT>(wch));
+            vkRet = static_cast<UINT>(L'A') + (static_cast<UINT>(wch) - static_cast<UINT>(L'a'));
         }
         else if ((wch >= L'A') && (wch <= L'Z'))
         {

@@ -708,10 +708,20 @@ void FloatingToolbarPresenter::RelayoutHost(FLOAT scaleOverride, const RECT *sug
     const RECT insets = ShadowInsetsPx(widthPx, heightPx, scale);
     const POINT pos = PlaceResizedHost(hwnd_, widthPx, heightPx, suggestedRect, insets,
                                        ::FTB_HOST_INSETS_VALID ? &::FTB_HOST_INSETS_PX : nullptr);
-    SetWindowPos(hwnd_, nullptr, pos.x, pos.y, widthPx, heightPx, SWP_NOZORDER | SWP_NOACTIVATE);
-    ::FTB_HOST_INSETS_PX = insets;
-    ::FTB_HOST_INSETS_VALID = true;
-    ClipWindowToVisibleScreens(hwnd_, ScreenArea::WorkArea);
+    RECT currentRect{};
+    const bool sameGeometry =
+        !suggestedRect && ::FTB_HOST_INSETS_VALID && GetWindowRect(hwnd_, &currentRect) && currentRect.left == pos.x &&
+        currentRect.top == pos.y && (currentRect.right - currentRect.left) == widthPx &&
+        (currentRect.bottom - currentRect.top) == heightPx && ::FTB_HOST_INSETS_PX.left == insets.left &&
+        ::FTB_HOST_INSETS_PX.top == insets.top && ::FTB_HOST_INSETS_PX.right == insets.right &&
+        ::FTB_HOST_INSETS_PX.bottom == insets.bottom;
+    if (!sameGeometry)
+    {
+        SetWindowPos(hwnd_, nullptr, pos.x, pos.y, widthPx, heightPx, SWP_NOZORDER | SWP_NOACTIVATE);
+        ::FTB_HOST_INSETS_PX = insets;
+        ::FTB_HOST_INSETS_VALID = true;
+        ClipWindowToVisibleScreens(hwnd_, ScreenArea::WorkArea);
+    }
     impl_->resources.EnsureForComposition(hwnd_);
     if (impl_->card && impl_->dragLimit)
     {
@@ -882,6 +892,13 @@ bool FloatingToolbarPresenter::HandleMessage(UINT message, WPARAM wParam, LPARAM
         Present();
         return true;
     case WM_MOUSEMOVE:
+        impl_->window->ConsumeVisualDirty();
+        impl_->window->DispatchImportedMessage(message, wParam, lParam);
+        if (impl_->window->ConsumeVisualDirty())
+        {
+            Present();
+        }
+        return true;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONUP:
     case WM_MOUSELEAVE:

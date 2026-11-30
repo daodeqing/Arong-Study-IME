@@ -73,7 +73,10 @@ constraint for the shuangpin mid-sentence helpcode — `MatrixSearch::set_char_c
 `extend_mtrx_nd`), `im_set_char_constraints` and the `CharConstraintFn` typedef in `dictdef.h`;
 and in the multi-syllable branch of `MatrixSearch::get_lpis`, items equal to the full sentence
 candidate are dropped before deduplication, so a better-scored duplicate of a dropped item no longer
-writes `lma_buf[-1]` (crashed the Server on shuangpin `zjle`, i.e. `zan'l`).
+writes `lma_buf[-1]` (crashed the Server on shuangpin `zjle`, i.e. `zan'l`); and in
+`src/share/userdict.cpp`, the Windows `g_mutex_` shim is replaced with `SRWLOCK = SRWLOCK_INIT`
+and POSIX-compatible `pthread_mutex_trylock` return semantics (`0` on acquire, `1` on failure) to
+fix the uninitialized `CRITICAL_SECTION` and inverted `TryEnterCriticalSection` return value.
 
 ## Why this file and not `product-lock.json`
 

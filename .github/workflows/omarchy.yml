@@ -1,0 +1,445 @@
+name: Omarchy Linux
+
+on:
+  push:
+    branches: [develop, main]
+    tags:
+      - 'v*'
+    paths:
+      - 'omarchy/**'
+      - 'server/assets/vocabulary/cet.json'
+      - '.github/workflows/omarchy.yml'
+      - 'version.txt'
+  pull_request:
+    paths:
+      - 'omarchy/**'
+      - 'server/assets/vocabulary/cet.json'
+      - '.github/workflows/omarchy.yml'
+      - 'version.txt'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Attach Omarchy packages to the GitHub Release matching version.txt'
+        type: boolean
+        default: false
+      publish_plugin_branch:
+        description: 'Publish standalone Omarchy 4 plugin root to the orphan omarchy-plugin branch'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omarchy-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint-and-sanitizers:
+    name: Omarchy lint & sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and lint dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            ninja-build \
+            pkg-config \
+            shellcheck \
+            libcurl4-openssl-dev \
+            nlohmann-json3-dev \
+            libsystemd-dev \
+            python3-venv
+
+      - name: Install pinned clang-format 18.1.8
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/arong-cf-venv
+          /tmp/arong-cf-venv/bin/pip install --no-cache-dir clang-format==18.1.8
+          /tmp/arong-cf-venv/bin/clang-format --version
+
+      - name: Check C++ formatting
+        run: |
+          set -euo pipefail
+          mapfile -d '' cpp_files < <(
+            find omarchy/src omarchy/tests -type f \( -name '*.h' -o -name '*.hpp' -o -name '*.cpp' \) -print0 | sort -z
+          )
+          if (( ${#cpp_files[@]} == 0 )); then
+            echo '::error::No C++ files found under omarchy/src or omarchy/tests'
+            exit 1
+          fi
+          /tmp/arong-cf-venv/bin/clang-format --dry-run --Werror --style=file "${cpp_files[@]}"
+
+      - name: Lint shell scripts with shellcheck
+        run: |
+          set -euo pipefail
+          shellcheck --severity=warning \
+            omarchy/plugin/scripts/setup \
+            omarchy/tests/test_ctl_cli.sh \
+            omarchy/packaging/arong-study-ime.install
+
+      - name: Validate Omarchy 4 plugin manifest schema
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          manifest_path = Path("omarchy/plugin/manifest.json")
+          data = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+          assert data.get("schemaVersion") == 1, f"schemaVersion must be 1, got {data.get('schemaVersion')!r}"
+          assert data.get("id") == "community.arong-study-ime", f"unexpected plugin id: {data.get('id')!r}"
+          for key in ("name", "version", "author", "license", "description"):
+              val = data.get(key)
+              assert isinstance(val, str) and val.strip(), f"missing or empty required field: {key}"
+
+          kinds = data.get("kinds")
+          assert isinstance(kinds, list) and "bar-widget" in kinds, f"kinds must contain 'bar-widget': {kinds!r}"
+
+          entry_points = data.get("entryPoints")
+          assert isinstance(entry_points, dict), "entryPoints must be an object"
+          bar_widget_entry = entry_points.get("barWidget")
+          assert isinstance(bar_widget_entry, str) and bar_widget_entry.strip(), "entryPoints.barWidget required"
+          assert (manifest_path.parent / bar_widget_entry).is_file(), f"missing entryPoint file: {bar_widget_entry}"
+
+          bar_widget = data.get("barWidget")
+          assert isinstance(bar_widget, dict), "barWidget section required"
+          for key in ("displayName", "description", "category", "defaultSection"):
+              val = bar_widget.get(key)
+              assert isinstance(val, str) and val.strip(), f"missing or empty barWidget.{key}"
+          assert isinstance(bar_widget.get("allowMultiple"), bool), "barWidget.allowMultiple must be boolean"
+
+          print("Omarchy 4 manifest.json schema check passed.")
+          PY
+
+      - name: Build CET binary dictionary via build_cet_bin.py
+        run: |
+          set -euo pipefail
+          mkdir -p omarchy/build-sanitizers
+          python3 omarchy/scripts/build_cet_bin.py \
+            --input server/assets/vocabulary/cet.json \
+            --output omarchy/build-sanitizers/cet.bin
+          test -s omarchy/build-sanitizers/cet.bin
+
+      - name: Configure and build portable core & CLI with ASan + UBSan
+        run: |
+          set -euo pipefail
+          cmake -S omarchy -B omarchy/build-sanitizers -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DARONG_BUILD_ADDON=OFF \
+            -DARONG_BUILD_CTL=ON \
+            -DBUILD_TESTING=ON \
+            -DARONG_ENABLE_SANITIZERS=ON \
+            -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
+          cmake --build omarchy/build-sanitizers --parallel
+
+      - name: Run C++ unit tests under ASan + UBSan
+        run: |
+          set -euo pipefail
+          ctest --test-dir omarchy/build-sanitizers --output-on-failure --no-tests=error
+
+      - name: Run arong-studyctl CLI integration tests
+        run: |
+          set -euo pipefail
+          mapfile -t ctl_bins < <(
+            find omarchy/build-sanitizers -maxdepth 4 -type f -name 'arong-studyctl' -perm -111 | sort
+          )
+          ctl_bin="${ctl_bins[0]:-}"
+          if [[ -z "$ctl_bin" ]]; then
+            echo '::error::Built arong-studyctl binary not found under omarchy/build-sanitizers'
+            exit 1
+          fi
+          ARONG_STUDYCTL="$PWD/$ctl_bin" bash omarchy/tests/test_ctl_cli.sh
+
+  arch-build-and-package:
+    name: Arch Linux build & package
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base-devel
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Arch Linux build, test, and packaging dependencies
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed \
+            cmake \
+            ninja \
+            extra-cmake-modules \
+            fcitx5 \
+            libime \
+            boost \
+            curl \
+            nlohmann-json \
+            python \
+            systemd-libs \
+            namcap \
+            qt6-declarative \
+            tar \
+            gzip
+
+      - name: Resolve version from version.txt
+        id: meta
+        run: |
+          set -euo pipefail
+          ver=$(tr -d '[:space:]' < version.txt)
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version in version.txt: '$ver'"
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Lint Omarchy 4 QML plugin files with qmllint
+        run: |
+          set -euo pipefail
+          qmllint_bin=""
+          if command -v qmllint6 >/dev/null 2>&1; then
+            qmllint_bin="qmllint6"
+          elif [[ -x /usr/lib/qt6/bin/qmllint ]]; then
+            qmllint_bin="/usr/lib/qt6/bin/qmllint"
+          elif command -v qmllint >/dev/null 2>&1; then
+            qmllint_bin="qmllint"
+          else
+            echo '::error::qmllint binary not found in qt6-declarative'
+            exit 1
+          fi
+          "$qmllint_bin" -I omarchy/tests/qml-stubs \
+            omarchy/plugin/BarWidget.qml \
+            omarchy/plugin/Panel.qml
+
+      - name: Configure, build, and test full Fcitx5 addon + CLI (Release)
+        run: |
+          set -euo pipefail
+          cmake -S omarchy -B omarchy/build-arch -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DARONG_BUILD_ADDON=ON \
+            -DARONG_BUILD_CTL=ON \
+            -DBUILD_TESTING=ON \
+            -DARONG_ENABLE_SANITIZERS=OFF \
+            -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
+          cmake --build omarchy/build-arch --parallel
+          ctest --test-dir omarchy/build-arch --output-on-failure --no-tests=error
+
+      - name: Package Arch .pkg.tar.zst via makepkg and lint with namcap
+        env:
+          PKG_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          stage_root="/tmp/arong-src/Arong-Study-IME-${PKG_VER}"
+          pkgbuild_dir="/tmp/arong-pkgbuild"
+          rm -rf /tmp/arong-src "$pkgbuild_dir"
+          mkdir -p "$stage_root/server/assets/vocabulary" "$pkgbuild_dir" dist-omarchy
+
+          # Copy omarchy sources while excluding CMake build trees
+          mkdir -p "$stage_root/omarchy"
+          tar --exclude='./build*' -C omarchy -cf - . | tar -C "$stage_root/omarchy" -xf -
+          cp server/assets/vocabulary/cet.json "$stage_root/server/assets/vocabulary/cet.json"
+          cp LICENSE version.txt "$stage_root/"
+
+          tar -C /tmp/arong-src -czf "$pkgbuild_dir/arong-study-ime-${PKG_VER}.tar.gz" \
+            "Arong-Study-IME-${PKG_VER}"
+          tar_sha256=$(sha256sum "$pkgbuild_dir/arong-study-ime-${PKG_VER}.tar.gz" | awk '{print $1}')
+
+          cp omarchy/packaging/PKGBUILD "$pkgbuild_dir/PKGBUILD"
+          cp omarchy/packaging/arong-study-ime.install "$pkgbuild_dir/arong-study-ime.install"
+          sed -i "s/^pkgver=.*/pkgver=${PKG_VER}/" "$pkgbuild_dir/PKGBUILD"
+          sed -i "s/^sha256sums=.*/sha256sums=('${tar_sha256}')/" "$pkgbuild_dir/PKGBUILD"
+
+          if ! id -u builder >/dev/null 2>&1; then
+            useradd -m -s /bin/bash builder
+          fi
+          chown -R builder:builder "$pkgbuild_dir"
+
+          su -s /bin/bash builder -c "cd /tmp/arong-pkgbuild && makepkg --noconfirm"
+
+          pkg_file="${pkgbuild_dir}/fcitx5-arong-study-${PKG_VER}-1-x86_64.pkg.tar.zst"
+          if [[ ! -f "$pkg_file" ]]; then
+            echo "::error::Expected Arch package not produced: $pkg_file"
+            ls -la "$pkgbuild_dir"
+            exit 1
+          fi
+          cp "$pkg_file" dist-omarchy/
+
+          namcap_out=$(namcap "$pkg_file" || true)
+          printf '%s\n' "$namcap_out"
+          if printf '%s\n' "$namcap_out" | grep -q ' E: '; then
+            echo '::error::namcap reported package errors'
+            exit 1
+          fi
+
+      - name: Build portable bundle and standalone Omarchy 4 plugin archive
+        env:
+          PKG_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          portable_name="arong-study-ime-omarchy-v${PKG_VER}-x86_64"
+          portable_root="/tmp/arong-portable/${portable_name}"
+          rm -rf /tmp/arong-portable
+          mkdir -p "$portable_root" dist-omarchy
+
+          DESTDIR="$portable_root" cmake --install omarchy/build-arch
+          install -Dm644 omarchy/plugin/manifest.json \
+            "$portable_root/usr/share/arong-study-ime/omarchy-plugin/manifest.json"
+          install -Dm644 omarchy/plugin/BarWidget.qml \
+            "$portable_root/usr/share/arong-study-ime/omarchy-plugin/BarWidget.qml"
+          install -Dm644 omarchy/plugin/Panel.qml \
+            "$portable_root/usr/share/arong-study-ime/omarchy-plugin/Panel.qml"
+          install -Dm755 omarchy/plugin/scripts/setup \
+            "$portable_root/usr/share/arong-study-ime/omarchy-plugin/scripts/setup"
+          install -Dm644 LICENSE \
+            "$portable_root/usr/share/licenses/fcitx5-arong-study/LICENSE"
+          install -Dm644 omarchy/README.md \
+            "$portable_root/README.md"
+
+          tar -C /tmp/arong-portable -czf "dist-omarchy/${portable_name}.tar.gz" "$portable_name"
+
+          # Standalone Omarchy 4 plugin tarball with manifest.json at archive root and guaranteed 0755 scripts/setup
+          plugin_stage="/tmp/arong-plugin-tar"
+          rm -rf "$plugin_stage"
+          install -Dm644 omarchy/plugin/manifest.json "$plugin_stage/manifest.json"
+          install -Dm644 omarchy/plugin/BarWidget.qml "$plugin_stage/BarWidget.qml"
+          install -Dm644 omarchy/plugin/Panel.qml "$plugin_stage/Panel.qml"
+          install -Dm755 omarchy/plugin/scripts/setup "$plugin_stage/scripts/setup"
+          plugin_tar="dist-omarchy/arong-study-omarchy-plugin-v${PKG_VER}.tar.gz"
+          tar -C "$plugin_stage" -czf "$plugin_tar" \
+            manifest.json BarWidget.qml Panel.qml scripts/setup
+          tar -tzf "$plugin_tar" | grep -x 'manifest.json' >/dev/null
+
+          # Generate .sha256 sidecar files using relative filenames for `sha256sum -c`
+          (
+            cd dist-omarchy || exit 1
+            for artifact in \
+              "fcitx5-arong-study-${PKG_VER}-1-x86_64.pkg.tar.zst" \
+              "${portable_name}.tar.gz" \
+              "arong-study-omarchy-plugin-v${PKG_VER}.tar.gz"; do
+              sha256sum "$artifact" > "${artifact}.sha256"
+            done
+            ls -lh
+          )
+
+      - name: Upload Omarchy release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: arong-study-ime-omarchy
+          path: dist-omarchy/*
+          if-no-files-found: error
+
+  publish-release-assets:
+    name: Publish Omarchy release assets
+    needs: [lint-and-sanitizers, arch-build-and-package]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Omarchy artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: arong-study-ime-omarchy
+          path: dist-omarchy
+
+      - name: Attach Omarchy assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PKG_VER: ${{ needs.arch-build-and-package.outputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          source_ver=$(tr -d '[:space:]' < version.txt)
+          if [[ "$PKG_VER" != "$source_ver" ]]; then
+            echo "::error::Artifact version '$PKG_VER' does not match version.txt '$source_ver'"
+            exit 1
+          fi
+
+          if [[ "$REF_TYPE" == 'tag' ]]; then
+            tag="$REF_NAME"
+            tag_ver="${tag#v}"
+            if [[ "$tag_ver" != "$source_ver" ]]; then
+              echo "::error::Tag '$tag' does not match version.txt '$source_ver'"
+              exit 1
+            fi
+          else
+            tag="v${source_ver}"
+          fi
+
+          shopt -s nullglob
+          assets=(dist-omarchy/*)
+          if (( ${#assets[@]} == 0 )); then
+            echo '::error::No downloaded Omarchy assets found in dist-omarchy/'
+            exit 1
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Uploading Omarchy assets to existing release $tag (preserving existing assets)..."
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            echo "Creating GitHub Release $tag with Omarchy assets..."
+            gh release create "$tag" "${assets[@]}" \
+              --target "$TARGET_SHA" \
+              --title "阿龍学习输入法 $tag" \
+              --notes "Arch / Omarchy Linux packages built and tested in GitHub Actions from commit ${TARGET_SHA}. Verify integrity with \`sha256sum -c\`."
+          fi
+
+  publish-plugin-branch:
+    name: Publish standalone omarchy-plugin branch
+    needs: [lint-and-sanitizers, arch-build-and-package]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_plugin_branch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build and push orphan omarchy-plugin branch
+        env:
+          PKG_VER: ${{ needs.arch-build-and-package.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          stage_dir="/tmp/arong-plugin-branch"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir/scripts"
+
+          install -Dm644 omarchy/plugin/manifest.json "$stage_dir/manifest.json"
+          install -Dm644 omarchy/plugin/BarWidget.qml "$stage_dir/BarWidget.qml"
+          install -Dm644 omarchy/plugin/Panel.qml "$stage_dir/Panel.qml"
+          install -Dm755 omarchy/plugin/scripts/setup "$stage_dir/scripts/setup"
+          install -Dm644 LICENSE "$stage_dir/LICENSE"
+          install -Dm644 omarchy/README.md "$stage_dir/README.md"
+
+          git checkout --orphan omarchy-plugin
+          git rm -rf --quiet .
+          cp -a "$stage_dir/." .
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m "chore(omarchy): publish standalone plugin v${PKG_VER} from ${SOURCE_SHA:0:10}"
+          git push --force origin omarchy-plugin:refs/heads/omarchy-plugin

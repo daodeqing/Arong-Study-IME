@@ -119,21 +119,21 @@ STDAPI CTfTextLayoutSink::QueryInterface(REFIID riid, _Outptr_ void **ppvObj)
 
 STDAPI_(ULONG) CTfTextLayoutSink::AddRef()
 {
-    return ++_refCount;
+    return static_cast<ULONG>(InterlockedIncrement(&_refCount));
 }
 
 STDAPI_(ULONG) CTfTextLayoutSink::Release()
 {
-    LONG cr = --_refCount;
+    LONG cr = InterlockedDecrement(&_refCount);
 
-    assert(_refCount >= 0);
+    assert(cr >= 0);
 
-    if (_refCount == 0)
+    if (cr == 0)
     {
         delete this;
     }
 
-    return cr;
+    return static_cast<ULONG>(cr);
 }
 
 //+---------------------------------------------------------------------------

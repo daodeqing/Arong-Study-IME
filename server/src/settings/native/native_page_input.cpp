@@ -1,4 +1,7 @@
+#include "settings/native/native_page_help_widgets.h"
 #include "settings/native/native_settings_pages.h"
+
+#include "ai/openai_compatible_url.h"
 
 #include "msimeui/DeviceResources.h"
 #include "msimeui/Fonts.h"
@@ -1047,8 +1050,23 @@ class CredentialTest
         row->Add(statusBox_, 1.0f);
         row->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
         row_ = row;
-        button_->SetOnClick([this]() { Start(); });
-        context.OnMessage("apiCredentialTestResult", [this](const Json &message) { OnResult(message); });
+        std::weak_ptr<bool> alive = alive_;
+        button_->SetOnClick([this, alive]() {
+            if (alive.expired())
+                return;
+            Start();
+        });
+        context.OnMessage("apiCredentialTestResult", [this, alive](const Json &message) {
+            if (alive.expired())
+                return;
+            OnResult(message);
+        });
+    }
+
+    ~CredentialTest()
+    {
+        PageTimers::Stop(timer_);
+        alive_.reset();
     }
 
     VisualPtr View() const
@@ -1087,8 +1105,9 @@ class CredentialTest
         for (const auto &[key, value] : config_())
             config[key] = value;
         const std::string id = requestId_;
-        timer_ = PageTimers::Start(context_.host.Hwnd(), 30000, false, [this, id]() {
-            if (requestId_ != id)
+        std::weak_ptr<bool> alive = alive_;
+        timer_ = PageTimers::Start(context_.host.Hwnd(), 30000, false, [this, alive, id]() {
+            if (alive.expired() || requestId_ != id)
                 return;
             timer_ = 0;
             Finish();
@@ -1126,6 +1145,7 @@ class CredentialTest
     std::string pendingService_;
     ConfigMap pendingSnapshot_;
     UINT_PTR timer_ = 0;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 // ---------------------------------------------------------------------------------
@@ -1243,6 +1263,13 @@ ModelRow MakeModelRow(PageContext &context, const std::string &id, const std::ws
 // ---------------------------------------------------------------------------------
 struct InputPage
 {
+    ~InputPage()
+    {
+        PageTimers::Stop(shuangpinRefreshTimer);
+        PageTimers::Stop(neuralPoll);
+        PageTimers::Stop(collocationPoll);
+    }
+
     PageContext *context = nullptr;
 
     // Input mode
@@ -1312,11 +1339,18 @@ struct InputPage
             const auto last = text.find_last_not_of(" \t\r\n");
             return first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
         };
+        const std::string aiProvider = trim(state["provider"]);
         const std::string t = trim(state["token"]);
         const bool placeholder = (!t.empty() && t.front() == '<' && t.back() == '>') || t.rfind("FAKESECRET_", 0) == 0;
-        const std::string endpoint = trim(state["endpoint"]);
-        return !t.empty() && !placeholder && !trim(state["model"]).empty() &&
-               (endpoint.rfind("http://", 0) == 0 || endpoint.rfind("https://", 0) == 0);
+        const std::string model = trim(state["model"]);
+        const std::string rawEndpoint = trim(state["endpoint"]);
+        if (aiProvider == "local")
+        {
+            const std::string endpoint = OpenAiCompatibleUrl::ChatCompletionsEndpoint(rawEndpoint);
+            return OpenAiCompatibleUrl::IsLoopbackUrl(endpoint) && !model.empty() && (t.empty() || !placeholder);
+        }
+        return aiProvider != "jev" && !t.empty() && !placeholder && !model.empty() &&
+               (rawEndpoint.rfind("http://", 0) == 0 || rawEndpoint.rfind("https://", 0) == 0);
     }
 
     std::string Field(const char *key) const
@@ -1596,15 +1630,22 @@ VisualPtr BuildInputPage(PageContext &context)
         auto open = std::make_shared<GhostButton>(L"打开目录");
         open->SetOnClick([model]() { model->Post("openShuangpinDirectory"); });
         auto refresh = std::make_shared<GhostButton>(L"刷新方案");
-        refresh->SetOnClick([s, model, host]() {
+        std::weak_ptr<InputPage> weakRefreshState = state;
+        refresh->SetOnClick([weakRefreshState, model, host]() {
+            auto locked = weakRefreshState.lock();
+            if (!locked)
+                return;
             // Wait for the rescanned snapshot; report a failure if it does not come back.
-            PageTimers::Stop(s->shuangpinRefreshTimer);
-            s->shuangpinRefreshPending = true;
-            s->shuangpinRefreshTimer = PageTimers::Start(host->Hwnd(), 5000, false, [s, host]() {
-                s->shuangpinRefreshTimer = 0;
-                if (!s->shuangpinRefreshPending)
+            PageTimers::Stop(locked->shuangpinRefreshTimer);
+            locked->shuangpinRefreshPending = true;
+            locked->shuangpinRefreshTimer = PageTimers::Start(host->Hwnd(), 5000, false, [weakRefreshState, host]() {
+                auto pageState = weakRefreshState.lock();
+                if (!pageState)
                     return;
-                s->shuangpinRefreshPending = false;
+                pageState->shuangpinRefreshTimer = 0;
+                if (!pageState->shuangpinRefreshPending)
+                    return;
+                pageState->shuangpinRefreshPending = false;
                 host->ShowToast(L"刷新失败，请稍后重试", false);
             });
             model->Post("configRequest");
@@ -1999,8 +2040,12 @@ VisualPtr BuildInputPage(PageContext &context)
     }
 
     // ---- Snapshot -> page (config-sync.ts) ----
-    context.OnConfig([s, state, model, host, &context]() {
-        (void)state;
+    std::weak_ptr<InputPage> weakState = state;
+    context.OnConfig([weakState, model, host, &context]() {
+        auto state = weakState.lock();
+        if (!state)
+            return;
+        InputPage *s = state.get();
         const std::string mode = model->GetString("input.mode") == "japanese" ? "japanese" : "chinese";
         s->modeGroup->SetValue(mode);
         s->SyncMode(mode);
@@ -2178,6 +2223,6 @@ VisualPtr BuildInputPage(PageContext &context)
         }
     });
 
-    return page.Build();
+    return std::make_shared<OwnerBox>(page.Build(), std::move(state));
 }
 } // namespace native_settings

@@ -173,6 +173,11 @@ class QuanpinDictionary
     int update_data(const std::string &sql_str);
     int delete_data(const std::string &sql_str);
 
+    bool check_word_exists(const std::string &table, const std::string &key, const std::string &value);
+    int insert_word_row(const std::string &table, const std::string &key, const std::string &jp,
+                        const std::string &value);
+    int bump_word_weight(const std::string &table, const std::string &key, const std::string &value);
+
     std::string build_sql_for_creating_word(const std::string &pinyin);
     std::string build_sql_for_checking_word(const std::string &key, const std::string &value);
     std::string build_sql_for_inserting_word(const std::string &key, const std::string &jp, const std::string &value);
@@ -231,7 +236,7 @@ class QuanpinDictionary
     bool correction_aliases_enabled_ = true;
     // 神经重排的上下文（光标前已上屏的文本）。宿主没给就是空串。
     std::string rescoring_context_;
-    std::unordered_map<std::string, sqlite3_stmt *> statement_cache_;
+    quanpin::StatementCache statement_cache_;
     std::string db_path_;
 
     std::string pinyin_sequence_;

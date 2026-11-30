@@ -11,6 +11,7 @@
 #include "window/ime_windows.h"
 #include "window/tray_menu_placement.h"
 #include "window/product_icons.h"
+#include "window/window_hook.h"
 
 #include "msimeui/Controls.h"
 #include "msimeui/DeviceResources.h"
@@ -511,6 +512,12 @@ void TrayMenuPresenter::RestoreHostAfterSubmenu()
 void TrayMenuPresenter::Hide()
 {
     openToUser_ = false;
+    UninstallMouseHook();
+    CloseSchemeSubmenu();
+    if (impl_ && impl_->window)
+    {
+        impl_->window->DispatchImportedMessage(WM_MOUSELEAVE, 0, 0);
+    }
     if (!hwnd_)
     {
         return;
@@ -581,6 +588,13 @@ bool TrayMenuPresenter::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam
         }
         return true;
     case WM_MOUSEMOVE:
+        impl_->window->ConsumeVisualDirty();
+        impl_->window->DispatchImportedMessage(message, wParam, lParam);
+        if (impl_->window->ConsumeVisualDirty())
+        {
+            Present();
+        }
+        return true;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONUP:
     case WM_MOUSELEAVE:

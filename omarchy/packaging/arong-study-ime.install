@@ -1,0 +1,40 @@
+# shellcheck shell=bash
+
+post_install() {
+    cat <<'EOF'
+==> Arong Study IME (fcitx5-arong-study) installed.
+==> Quick start:
+    1. Enable the Fcitx5 addon and Omarchy 4 bar widget:
+       arong-studyctl --enable
+    2. Configure your OpenAI-compatible API endpoint and prompt preset:
+       arong-studyctl --config
+    3. Verify Fcitx5, Wayland, D-Bus, and CET-4/6 dictionary health:
+       arong-studyctl --doctor
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> Arong Study IME (fcitx5-arong-study) upgraded.
+==> Refresh the active Fcitx5 addon and Omarchy 4 plugin:
+    arong-studyctl --enable
+    arong-studyctl --doctor
+EOF
+}
+
+pre_remove() {
+    cat <<'EOF'
+==> Deactivate the input method before or after uninstalling:
+    arong-studyctl --disable
+EOF
+}
+
+post_remove() {
+    cat <<'EOF'
+==> fcitx5-arong-study removed.
+==> User configuration (~/.config/arong-study-ime/config.toml) and backups
+    (~/.local/state/community.arong-study-ime/backups/) were preserved.
+==> If Fcitx5 still references arongstudy, run `arong-studyctl --disable`
+    before removal or restore your latest Fcitx5 backup manually.
+EOF
+}

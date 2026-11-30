@@ -25,6 +25,7 @@
 #include "Utils/FanyUtils.h"
 #include "../Utils/PerfTimer.h"
 #include "MetasequoiaIMEInternal.h"
+#include "PunctuationCommitText.h"
 
 using namespace metasequoia_ime_detail;
 
@@ -160,6 +161,10 @@ void CMetasequoiaIME::_StartThemeRegistryWatcher()
             }
             if (wait != WAIT_OBJECT_0)
             {
+                if (wait == WAIT_FAILED)
+                {
+                    break;
+                }
                 continue;
             }
             if (_stopThemeWatcher.load(std::memory_order_acquire))
@@ -168,9 +173,13 @@ void CMetasequoiaIME::_StartThemeRegistryWatcher()
             }
 
             ResetEvent(_themeRegEvent);
-            RegNotifyChangeKeyValue(_themeRegKey, FALSE, REG_NOTIFY_CHANGE_LAST_SET, _themeRegEvent, TRUE);
+            if (RegNotifyChangeKeyValue(_themeRegKey, FALSE, REG_NOTIFY_CHANGE_LAST_SET, _themeRegEvent, TRUE) !=
+                ERROR_SUCCESS)
+            {
+                break;
+            }
 
-            const HWND ownerWindow = _msgWndHandle;
+            const HWND ownerWindow = _msgWndHandle.load(std::memory_order_acquire);
             if (ownerWindow && IsWindow(ownerWindow))
             {
                 PostMessage(ownerWindow, WM_RefreshLanguageBarTheme, 0, 0);
@@ -252,60 +261,88 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
             break;
         }
 
+        CCompositionProcessorEngine *engine = pIME->GetCompositionProcessorEngine();
+        ITfThreadMgr *threadMgr = pIME->_GetThreadMgr();
+        if (!engine || !threadMgr)
+        {
+            break;
+        }
+
+        bool deferredImeClose = false;
         if (request.messageType == Global::DataToTsfWorkerThreadMsgType::SwitchToEnglish)
         {
             if (pIME->_IsComposing() || pIME->_pCandidateListUIPresenter != nullptr)
             {
+                bool invoked = false;
+                HRESULT invokeHr = E_FAIL;
                 ITfDocumentMgr *documentMgr = nullptr;
                 ITfContext *context = nullptr;
-                if (SUCCEEDED(pIME->_GetThreadMgr()->GetFocus(&documentMgr)) && documentMgr)
+                if (SUCCEEDED(threadMgr->GetFocus(&documentMgr)) && documentMgr)
                 {
                     if (SUCCEEDED(documentMgr->GetTop(&context)) && context)
                     {
+                        engine->DeferImeModeAfterCompositionCommit(FALSE);
                         _KEYSTROKE_STATE keyState = {};
                         keyState.Category = CATEGORY_COMPOSING;
                         keyState.Function = FUNCTION_TOGGLE_IME_MODE;
-                        if (FAILED(pIME->_InvokeKeyHandler(context, 0, L'\0', 0, keyState, FANY_IME_NO_REQUEST_ID, {},
-                                                           0, request.compositionEpoch, request.focusToken)))
-                        {
-                            // The host refused the commit; the pipes are fine.
-                            pIME->_ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
-                        }
+                        invokeHr = pIME->_InvokeKeyHandler(context, 0, L'\0', 0, keyState, FANY_IME_NO_REQUEST_ID, {},
+                                                           0, request.compositionEpoch, request.focusToken);
+                        invoked = true;
                         context->Release();
                     }
                     documentMgr->Release();
                 }
+                if (invoked && SUCCEEDED(invokeHr))
+                {
+                    // Commit-before-close: either the synchronous edit session already
+                    // applied the deferred close, or TF_S_ASYNC will apply it after commit.
+                    deferredImeClose = true;
+                }
+                else
+                {
+                    engine->ClearPendingImeModeAfterCompositionCommit();
+                    if (invoked)
+                    {
+                        // The host refused the commit; the pipes are fine.
+                        pIME->_ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
+                    }
+                    engine->SetIMEMode(threadMgr, pIME->_GetClientId(), FALSE);
+                }
             }
-            pIME->GetCompositionProcessorEngine()->SetIMEMode(pIME->_GetThreadMgr(), pIME->_GetClientId(), FALSE);
+            else
+            {
+                engine->SetIMEMode(threadMgr, pIME->_GetClientId(), FALSE);
+            }
         }
         else if (request.messageType == Global::DataToTsfWorkerThreadMsgType::SwitchToChinese)
         {
-            pIME->GetCompositionProcessorEngine()->SetIMEMode(pIME->_GetThreadMgr(), pIME->_GetClientId(), TRUE);
+            engine->SetIMEMode(threadMgr, pIME->_GetClientId(), TRUE);
         }
         else if (request.messageType == Global::DataToTsfWorkerThreadMsgType::SwitchToPuncEn)
         {
-            pIME->GetCompositionProcessorEngine()->SetPunctuationMode(pIME->_GetThreadMgr(), pIME->_GetClientId(),
-                                                                      FALSE);
+            engine->SetPunctuationMode(threadMgr, pIME->_GetClientId(), FALSE);
         }
         else if (request.messageType == Global::DataToTsfWorkerThreadMsgType::SwitchToPuncCn)
         {
-            pIME->GetCompositionProcessorEngine()->SetPunctuationMode(pIME->_GetThreadMgr(), pIME->_GetClientId(),
-                                                                      TRUE);
+            engine->SetPunctuationMode(threadMgr, pIME->_GetClientId(), TRUE);
         }
         else if (request.messageType == Global::DataToTsfWorkerThreadMsgType::SwitchToFullwidth)
         {
-            pIME->GetCompositionProcessorEngine()->SetDoubleSingleByteMode(pIME->_GetThreadMgr(), pIME->_GetClientId(),
-                                                                           TRUE);
+            engine->SetDoubleSingleByteMode(threadMgr, pIME->_GetClientId(), TRUE);
         }
         else if (request.messageType == Global::DataToTsfWorkerThreadMsgType::SwitchToHalfwidth)
         {
-            pIME->GetCompositionProcessorEngine()->SetDoubleSingleByteMode(pIME->_GetThreadMgr(), pIME->_GetClientId(),
-                                                                           FALSE);
+            engine->SetDoubleSingleByteMode(threadMgr, pIME->_GetClientId(), FALSE);
         }
         // Read all three compartments after applying the exact worker command.
         // Sending a complete ordered snapshot prevents two queued status WMs
-        // from each observing/overwriting a different partial state.
-        SendCurrentImeStatusSnapshot(pIME);
+        // from each observing/overwriting a different partial state. Skip when
+        // an async SwitchToEnglish close is still waiting for composition commit
+        // so we do not echo the pre-close TRUE state back to the Server.
+        if (!deferredImeClose || !engine->GetIMEMode(threadMgr, pIME->_GetClientId()))
+        {
+            SendCurrentImeStatusSnapshot(pIME);
+        }
         break;
     }
     case WM_ConnectNamedpipe: {
@@ -951,16 +988,16 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
                 pIME->_CompleteDeferredKeyReplay(request.deferredReplayToken);
                 break;
             }
-            std::wstring commitText = receivedData->candidate_string;
-            if (code == VK_DECIMAL)
-            {
-                commitText.append(L".");
-            }
-            else if (pIME->_pCompositionProcessorEngine)
-            {
-                const WCHAR preceding = commitText.empty() ? 0 : commitText.back();
-                commitText.append(pIME->_ResolveSmartPunctuation(wch, preceding));
-            }
+            const std::wstring candidate(receivedData->candidate_string);
+            const BOOL punctuationOpen = pIME->_pCompositionProcessorEngine && pIME->_GetThreadMgr()
+                                             ? pIME->_pCompositionProcessorEngine->GetPunctuationMode(
+                                                   pIME->_GetThreadMgr(), pIME->_GetClientId())
+                                             : TRUE;
+            const WCHAR preceding = candidate.empty() ? 0 : candidate.back();
+            std::wstring commitText =
+                BuildHighlightedCandidatePunctuationCommit(candidate, code, wch, punctuationOpen != FALSE, [&]() {
+                    return pIME->_ResolveSmartPunctuation(wch, preceding);
+                });
             pIME->_PostAsyncKeyRequest(WM_AsyncPunctuationCommit, code, wch, request.requestId, std::move(commitText),
                                        request.focusToken, request.compositionEpoch, request.deferredReplayToken);
         }
@@ -1087,22 +1124,29 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
         const bool optimisticOutput = message == WM_SyncOutputLanguagePunctuation && lParam == 2;
         const bool authoritativeOutput = message == WM_SyncOutputLanguagePunctuation && lParam == 1;
         const bool hasExplicitOutput = optimisticOutput || authoritativeOutput;
-        const bool optimisticOutputPending = pIME->_optimisticOutputLanguagePending;
+        const bool hadPendingOptimisticOutput = pIME->_optimisticOutputLanguagePendingCount > 0;
+        if (authoritativeOutput && hadPendingOptimisticOutput)
+        {
+            --pIME->_optimisticOutputLanguagePendingCount;
+            if (pIME->_optimisticOutputLanguagePendingCount > 0)
+            {
+                // An earlier Shift echo arrived while a newer Shift is still in
+                // flight; ignore it so it cannot revert the newer toggle.
+                break;
+            }
+        }
+        const bool optimisticOutputPending = pIME->_optimisticOutputLanguagePendingCount > 0;
         const bool english = hasExplicitOutput         ? wParam != 0
                              : optimisticOutputPending ? pIME->_optimisticOutputLanguageEnglish
                                                        : Global::OutputLanguageEnglish.load(std::memory_order_relaxed);
-        if (authoritativeOutput && optimisticOutputPending)
-        {
-            pIME->_optimisticOutputLanguagePending = false;
-        }
         if (!enabled && !hasExplicitOutput)
         {
-            pIME->_optimisticOutputLanguagePending = false;
+            pIME->_optimisticOutputLanguagePendingCount = 0;
         }
         const bool sentenceStateChanged = !pIME->_sentencePunctuationKnown ||
                                           pIME->_sentencePunctuationEnabled != enabled ||
                                           (enabled && pIME->_sentencePunctuationEnglish != english);
-        const bool authoritativeReconciliation = authoritativeOutput && optimisticOutputPending;
+        const bool authoritativeReconciliation = authoritativeOutput && hadPendingOptimisticOutput;
         if (enabled && !engine->GetIMEMode(pIME->_GetThreadMgr(), pIME->_GetClientId()))
         {
             engine->SetIMEMode(pIME->_GetThreadMgr(), pIME->_GetClientId(), TRUE);
@@ -1113,7 +1157,11 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
         // State echoes must preserve Ctrl+. and must not cancel Enter. Keep
         // this latch per owner, after the focus check: a background snapshot
         // cannot consume the focused owner's first punctuation synchronization.
-        if (optimisticOutput || authoritativeReconciliation || sentenceStateChanged)
+        // Only update the deferred-queue tail projection when no queued keys
+        // sit ahead of this event; otherwise draining an earlier Shift would
+        // clobber a newer queued Shift's projected tail.
+        if ((optimisticOutput || authoritativeReconciliation || sentenceStateChanged) &&
+            pIME->_deferredKeyDowns.empty())
         {
             pIME->_deferredProjectedOutputLanguageEnglish = english;
             if (pIME->_deferredKeyProjectionValid)

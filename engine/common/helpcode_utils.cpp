@@ -5,7 +5,6 @@
 #include <stdexcept>
 #include "../shuangpin/shuangpin_utils.h"
 
-#include <utf8.h>
 #include <algorithm>
 #include <atomic>
 #include <boost/algorithm/string.hpp>
@@ -202,80 +201,127 @@ const Keymap &helpcode_keymap()
     return *table;
 }
 
+namespace
+{
+// Decodes one UTF-8 code point starting at `index` without throwing.
+// Invalid or truncated sequences advance by 1 byte and return U+FFFD.
+std::uint32_t next_utf8_code_point(const std::string &text, std::size_t &index)
+{
+    const std::size_t n = text.size();
+    const unsigned char lead = static_cast<unsigned char>(text[index]);
+    if (lead < 0x80)
+    {
+        ++index;
+        return lead;
+    }
+    std::size_t width = 0;
+    std::uint32_t cp = 0;
+    std::uint32_t min_cp = 0;
+    if ((lead & 0xE0) == 0xC0)
+    {
+        width = 2;
+        cp = lead & 0x1Fu;
+        min_cp = 0x80u;
+    }
+    else if ((lead & 0xF0) == 0xE0)
+    {
+        width = 3;
+        cp = lead & 0x0Fu;
+        min_cp = 0x800u;
+    }
+    else if ((lead & 0xF8) == 0xF0)
+    {
+        width = 4;
+        cp = lead & 0x07u;
+        min_cp = 0x10000u;
+    }
+    else
+    {
+        ++index;
+        return 0xFFFDu;
+    }
+    if (index + width > n)
+    {
+        ++index;
+        return 0xFFFDu;
+    }
+    for (std::size_t j = 1; j < width; ++j)
+    {
+        const unsigned char cont = static_cast<unsigned char>(text[index + j]);
+        if ((cont & 0xC0) != 0x80)
+        {
+            ++index;
+            return 0xFFFDu;
+        }
+        cp = (cp << 6) | (cont & 0x3Fu);
+    }
+    if (cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+    {
+        ++index;
+        return 0xFFFDu;
+    }
+    index += width;
+    return cp;
+}
+} // namespace
+
 std::string get_first_han_char(const std::string &words)
 {
-    auto it = words.begin();
-    const auto end = words.end();
-    while (it != end)
+    std::size_t index = 0;
+    while (index < words.size())
     {
-        const auto start = it;
-        const auto code_point = utf8::next(it, end);
+        const std::size_t start = index;
+        const std::uint32_t code_point = next_utf8_code_point(words, index);
         if (is_han_code_point(code_point))
         {
-            return std::string(start, it);
+            return words.substr(start, index - start);
         }
     }
     return "";
 }
 
-namespace
-{
-std::string::size_type get_first_char_size(const std::string &words)
-{
-    size_t cplen = 1;
-    if ((words[0] & 0xf8) == 0xf0)
-    {
-        cplen = 4;
-    }
-    else if ((words[0] & 0xf0) == 0xe0)
-    {
-        cplen = 3;
-    }
-    else if ((words[0] & 0xe0) == 0xc0)
-    {
-        cplen = 2;
-    }
-    if (cplen > words.length())
-    {
-        cplen = 1;
-    }
-    return cplen;
-}
-} // namespace
-
 std::string get_last_han_char(const std::string &words)
 {
-    auto it = words.begin();
-    const auto end = words.end();
-    std::string result;
-    while (it != end)
+    std::size_t index = 0;
+    std::size_t last_start = 0;
+    std::size_t last_len = 0;
+    while (index < words.size())
     {
-        const auto start = it;
-        const auto code_point = utf8::next(it, end);
+        const std::size_t start = index;
+        const std::uint32_t code_point = next_utf8_code_point(words, index);
         if (is_han_code_point(code_point))
         {
-            result.assign(start, it);
+            last_start = start;
+            last_len = index - start;
         }
     }
-    return result;
+    return last_len > 0 ? words.substr(last_start, last_len) : "";
 }
 
 std::string::size_type count_han_chars(const std::string &words)
 {
-    size_t index = 0;
-    size_t cnt = 0;
+    std::size_t index = 0;
+    std::size_t cnt = 0;
     while (index < words.size())
     {
-        size_t cplen = get_first_char_size(words.substr(index, words.size() - index));
-        index += cplen;
-        cnt += 1;
+        if (is_han_code_point(next_utf8_code_point(words, index)))
+        {
+            ++cnt;
+        }
     }
     return cnt;
 }
 
 std::string::size_type count_utf8_chars(const std::string &text)
 {
-    return utf8::distance(text.begin(), text.end());
+    std::size_t index = 0;
+    std::size_t cnt = 0;
+    while (index < text.size())
+    {
+        (void)next_utf8_code_point(text, index);
+        ++cnt;
+    }
+    return cnt;
 }
 
 std::string compute_helpcodes(const std::string &words, bool uppercase_all, const Keymap *configured_keymap)
@@ -285,7 +331,7 @@ std::string compute_helpcodes(const std::string &words, bool uppercase_all, cons
 
     if (count_han_chars(words) == 1)
     {
-        const auto found = keymap.find(words);
+        const auto found = keymap.find(get_first_han_char(words));
         if (found != keymap.end())
         {
             helpcodes += found->second;
@@ -372,7 +418,7 @@ SingleHelpcodeMatch match_single_helpcode(const std::string &word, const std::st
 
     if (count_han_chars(word) == 1)
     {
-        const auto found = keymap.find(word);
+        const auto found = keymap.find(get_first_han_char(word));
         if (found == keymap.end())
         {
             return SingleHelpcodeMatch::None;
@@ -406,7 +452,7 @@ bool matches_double_helpcodes(const std::string &word, const std::string &help_c
 
     if (count_han_chars(word) == 1)
     {
-        const auto found = keymap.find(word);
+        const auto found = keymap.find(get_first_han_char(word));
         return found != keymap.end() && found->second.size() > 1 && found->second[0] == help_codes[0] &&
                found->second[1] == help_codes[1];
     }

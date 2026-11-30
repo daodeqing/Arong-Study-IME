@@ -16,14 +16,22 @@ using namespace controls_detail;
 
 namespace
 {
+IWICImagingFactory *SharedThreadWicFactory()
+{
+    thread_local ComPtr<IWICImagingFactory> factory;
+    if (!factory)
+    {
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.GetAddressOf()));
+    }
+    return factory.Get();
+}
+
 SizeF ReadImageSize(const std::wstring &filePath)
 {
-    ComPtr<IWICImagingFactory> factory;
+    IWICImagingFactory *factory = SharedThreadWicFactory();
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
-    if (filePath.empty() ||
-        FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(factory.GetAddressOf()))) ||
+    if (filePath.empty() || !factory ||
         FAILED(factory->CreateDecoderFromFilename(filePath.c_str(), nullptr, GENERIC_READ,
                                                   WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf())) ||
         FAILED(decoder->GetFrame(0, frame.GetAddressOf())))

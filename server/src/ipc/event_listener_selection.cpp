@@ -34,13 +34,13 @@ std::wstring BuildCreateWordPipePayloadWithCaret(bool client_supports_restore,
                                                  const std::string &remaining_raw_input_with_cases,
                                                  const std::string &current_word)
 {
-    std::wstring payload = BuildCreateWordPipePayload(remaining_raw_input_with_cases, current_word);
+    std::wstring caret_suffix;
     if (FanyImeIpc::ShouldCreateWordFrameCarryCaret(client_supports_restore, GlobalIme::composition.caret_position,
                                                     remaining_raw_input_with_cases.size()))
     {
-        payload += L'\t' + std::to_wstring(GlobalIme::composition.caret_position);
+        caret_suffix = L'\t' + std::to_wstring(GlobalIme::composition.caret_position);
     }
-    return payload;
+    return BuildCreateWordPipePayload(remaining_raw_input_with_cases, current_word, caret_suffix);
 }
 
 // 快捷短语组的调频：选中组里的一条让组前移，越过整组选了排在后面的普通候选让组后退。

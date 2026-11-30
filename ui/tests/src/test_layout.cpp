@@ -611,3 +611,114 @@ TEST_CASE(repeated_candidate_pages_reuse_measurement_without_losing_changed_fiel
     list.MeasureInLayout({1000.0f, 1000.0f});
     REQUIRE(list.measureCount == 6);
 }
+
+namespace
+{
+class InteractiveTestVisual : public Visual
+{
+  public:
+    explicit InteractiveTestVisual(SizeF size) : size_(size)
+    {
+    }
+
+    SizeF Measure(const SizeF &) override
+    {
+        return size_;
+    }
+
+    void Arrange(const RectF &finalRect) override
+    {
+        bounds_ = finalRect;
+    }
+
+    void Render(DeviceResources &) override
+    {
+    }
+
+    bool IsFocusable() const override
+    {
+        return true;
+    }
+
+    bool OnMouseDown(const POINT &, WPARAM) override
+    {
+        return true;
+    }
+
+    void OnMouseEnter() override
+    {
+        ++enterCount;
+        InvalidateVisual();
+    }
+
+    void OnMouseLeave() override
+    {
+        ++leaveCount;
+        InvalidateVisual();
+    }
+
+    int enterCount = 0;
+    int leaveCount = 0;
+
+  private:
+    SizeF size_;
+};
+
+class RemovableContainer : public Container
+{
+  public:
+    void DetachChild()
+    {
+        if (child_)
+        {
+            ReleaseChild(child_);
+            child_.reset();
+        }
+    }
+};
+} // namespace
+
+TEST_CASE(detaching_visual_clears_window_targets_and_scene_dirty_pointers)
+{
+    Window window(L"MsimeUiDetachTestClass", L"detach", 200, 120);
+    auto scene = std::make_unique<Scene>();
+    auto root = std::make_shared<RemovableContainer>();
+    auto child = std::make_shared<InteractiveTestVisual>(SizeF{100.0f, 60.0f});
+    root->SetChild(child);
+    scene->SetRoot(root);
+    window.SetScene(std::move(scene));
+    window.GetScene()->EnsureLayout({200.0f, 120.0f});
+
+    // Hover, focus, capture, and mark dirty on the child visual.
+    window.ConsumeVisualDirty();
+    window.DispatchImportedMessage(WM_MOUSEMOVE, 0, MAKELPARAM(10, 10));
+    REQUIRE(child->enterCount == 1);
+    REQUIRE(window.ConsumeVisualDirty());
+    window.DispatchImportedMessage(WM_MOUSEMOVE, 0, MAKELPARAM(12, 12));
+    REQUIRE(!window.ConsumeVisualDirty());
+    window.DispatchImportedMessage(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+    child->InvalidateMeasure();
+
+    // Detach and destroy the child while hovered, focused, captured, and measure-dirty.
+    root->DetachChild();
+    child.reset();
+
+    // Subsequent events and layout must not dereference dangling Visual* pointers.
+    window.DispatchImportedMessage(WM_MOUSEMOVE, 0, MAKELPARAM(15, 15));
+    window.DispatchImportedMessage(WM_LBUTTONUP, 0, MAKELPARAM(15, 15));
+    window.DispatchImportedMessage(WM_KEYDOWN, VK_ESCAPE, 0);
+    window.DispatchImportedMessage(WM_MOUSELEAVE, 0, 0);
+    window.GetScene()->EnsureLayout({200.0f, 120.0f});
+
+    // Same for popups removed while hovered/focused.
+    auto popup = std::make_shared<InteractiveTestVisual>(SizeF{80.0f, 40.0f});
+    window.GetScene()->AddPopup(popup);
+    window.GetScene()->EnsureLayout({200.0f, 120.0f});
+    popup->ArrangeInLayout({0.0f, 0.0f, 80.0f, 40.0f});
+    window.DispatchImportedMessage(WM_MOUSEMOVE, 0, MAKELPARAM(10, 10));
+    window.FocusVisual(popup.get());
+    window.GetScene()->RemovePopup(popup.get(), false);
+    popup.reset();
+    window.DispatchImportedMessage(WM_MOUSEMOVE, 0, MAKELPARAM(20, 20));
+    window.DispatchImportedMessage(WM_CHAR, L'a', 0);
+}

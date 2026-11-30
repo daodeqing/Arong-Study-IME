@@ -47,5 +47,70 @@ int main()
         return 7;
     }
 
+    // P1-10: Highlighted-candidate punctuation commit must respect English
+    // punctuation mode and keep VK_DECIMAL / VK_DIVIDE / '-' / '+' and
+    // empty-resolution fallbacks unified across KeyHandler and WindowProc.
+    int smartCalls = 0;
+    const auto chineseResolver = [&smartCalls](wchar_t wch) {
+        return [&smartCalls, wch]() -> std::wstring {
+            ++smartCalls;
+            if (wch == L',')
+                return L"，";
+            if (wch == L'!')
+                return L"！";
+            return L"";
+        };
+    };
+
+    // English punctuation mode: append raw ASCII punctuation without invoking smart Chinese resolver.
+    if (BuildHighlightedCandidatePunctuationCommit(L"你好", 0xBC /*VK_OEM_COMMA*/, L',', false,
+                                                   chineseResolver(L',')) != L"你好," ||
+        smartCalls != 0)
+    {
+        return 8;
+    }
+    if (BuildHighlightedCandidatePunctuationCommit(L"你好", '1', L'!', false, chineseResolver(L'!')) != L"你好!" ||
+        smartCalls != 0)
+    {
+        return 9;
+    }
+    // Chinese punctuation mode: '-', '+', VK_DECIMAL, VK_DIVIDE emit raw ASCII fallback.
+    if (BuildHighlightedCandidatePunctuationCommit(L"你好", 0xBD /*VK_OEM_MINUS*/, L'-', true, chineseResolver(L'-')) !=
+            L"你好-" ||
+        smartCalls != 0)
+    {
+        return 10;
+    }
+    if (BuildHighlightedCandidatePunctuationCommit(L"你好", 0xBB /*VK_OEM_PLUS*/, L'+', true, chineseResolver(L'+')) !=
+            L"你好+" ||
+        smartCalls != 0)
+    {
+        return 11;
+    }
+    if (BuildHighlightedCandidatePunctuationCommit(L"你好", 0x6E /*VK_DECIMAL*/, L',', true, chineseResolver(L',')) !=
+            L"你好." ||
+        smartCalls != 0)
+    {
+        return 12;
+    }
+    if (BuildHighlightedCandidatePunctuationCommit(L"你好", 0x6F /*VK_DIVIDE*/, L'/', true, chineseResolver(L'/')) !=
+            L"你好/" ||
+        smartCalls != 0)
+    {
+        return 13;
+    }
+    // Chinese punctuation mode: normal punctuation resolves to Chinese form.
+    if (BuildHighlightedCandidatePunctuationCommit(L"你好", 0xBC, L',', true, chineseResolver(L',')) != L"你好，" ||
+        smartCalls != 1)
+    {
+        return 14;
+    }
+    // Chinese punctuation mode: unmapped punctuation falls back to raw wch instead of dropping it.
+    if (BuildHighlightedCandidatePunctuationCommit(L"你好", 0xBF, L'/', true, chineseResolver(L'/')) != L"你好/" ||
+        smartCalls != 2)
+    {
+        return 15;
+    }
+
     return 0;
 }

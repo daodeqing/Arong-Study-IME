@@ -75,10 +75,29 @@ bool RemeasureDirtyPath(Visual *source, Visual *root)
 
     return true;
 }
+bool IsSameOrDescendant(const Visual *candidate, const Visual *detached)
+{
+    for (const Visual *current = candidate; current; current = current->GetParentVisual())
+    {
+        if (current == detached)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 void Scene::SetRoot(std::shared_ptr<Visual> root)
 {
+    if (root_ && root_ != root)
+    {
+        if (window_)
+        {
+            window_->OnVisualDetached(root_.get());
+        }
+        root_->Attach(nullptr);
+    }
     root_ = std::move(root);
     if (root_ && window_)
     {
@@ -210,8 +229,18 @@ void Scene::RemovePopup(Visual *popup, bool notify)
         return;
     }
 
+    std::shared_ptr<Visual> removed = std::move(it->visual);
     std::function<void()> onClose = std::move(it->onClose);
     popups_.erase(it);
+    if (removed)
+    {
+        if (window_)
+        {
+            window_->OnVisualDetached(removed.get());
+        }
+        OnVisualDetached(removed.get());
+        removed->Attach(nullptr);
+    }
     if (notify && onClose)
     {
         onClose();
@@ -228,6 +257,18 @@ void Scene::ClearPopups(bool notify)
 
     auto popups = std::move(popups_);
     popups_.clear();
+    for (auto &entry : popups)
+    {
+        if (entry.visual)
+        {
+            if (window_)
+            {
+                window_->OnVisualDetached(entry.visual.get());
+            }
+            OnVisualDetached(entry.visual.get());
+            entry.visual->Attach(nullptr);
+        }
+    }
     if (notify)
     {
         for (auto &entry : popups)
@@ -344,6 +385,31 @@ void Scene::InvalidateVisual()
     if (window_)
     {
         window_->Invalidate();
+    }
+}
+
+void Scene::OnVisualDetached(Visual *visual)
+{
+    if (!visual)
+    {
+        return;
+    }
+    Visual *fallbackRoot = (root_.get() == visual) ? nullptr : root_.get();
+    if (IsSameOrDescendant(measureDirtySource_, visual))
+    {
+        measureDirtySource_ = fallbackRoot;
+        if (fallbackRoot)
+        {
+            measureDirty_ = true;
+        }
+    }
+    if (IsSameOrDescendant(arrangeDirtyRoot_, visual))
+    {
+        arrangeDirtyRoot_ = fallbackRoot;
+        if (fallbackRoot)
+        {
+            arrangeDirty_ = true;
+        }
     }
 }
 

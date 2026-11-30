@@ -852,7 +852,8 @@ bool InputSession::candidate_learning_enabled() const
 
 KeyResult InputSession::commit(std::size_t index)
 {
-    caret_.reset();
+    const bool had_prefix = prefix_candidates_active_;
+    const std::string suffix = had_prefix ? pending_suffix() : std::string{};
     std::optional<std::string> text;
     std::optional<WordItem> selected;
     if (index < candidates().size())
@@ -867,6 +868,7 @@ KeyResult InputSession::commit(std::size_t index)
         text = preedit();
     }
     std::optional<std::string> diagnostic = learn_candidate(index);
+    caret_.reset();
     if (selected && is_japanese())
     {
         const auto transition = advance_composition_after_selection(selected->pinyin, selected->word,
@@ -875,27 +877,57 @@ KeyResult InputSession::commit(std::size_t index)
             return {true, std::move(text), std::move(diagnostic)};
     }
     if (selected && local_input_mode_ == LocalInputMode::None && !dedicated_english_mode_ && !is_japanese() &&
-        !is_wubi_native_candidate(*selected) &&
-        (selected->source == CandidateSource::Database || selected->source == CandidateSource::UserDatabase))
+        !is_wubi_native_candidate(*selected))
     {
-        // Selecting a pinyin answer out of a wubi mixed composition hands its rest to pinyin: the tail
-        // may be a code the wubi table knows, but committing a spelling the user is still in the
-        // middle of must not drop it. A wubi-native candidate consumes the whole code instead and is
-        // handled below by reset_composition.
-        const auto transition = advance_composition_after_selection(selected->pinyin, selected->word,
-                                                                    selected->canonical_pinyin, selected->scheme);
-        auto progress = update_creating_word_progress(immediate_phrase_progress_.pinyin,
-                                                      immediate_phrase_progress_.word, selected->word, transition);
-        if (transition.continues_composition)
+        if (selected->source == CandidateSource::Database || selected->source == CandidateSource::UserDatabase)
         {
-            immediate_phrase_progress_ = std::move(progress);
-            discard_abandoned_phrase_progress();
-            return {true, std::move(text), std::move(diagnostic)};
+            // Selecting a pinyin answer out of a wubi mixed composition hands its rest to pinyin: the tail
+            // may be a code the wubi table knows, but committing a spelling the user is still in the
+            // middle of must not drop it. A wubi-native candidate consumes the whole code instead and is
+            // handled below by reset_composition.
+            const auto transition = advance_composition_after_selection(selected->pinyin, selected->word,
+                                                                        selected->canonical_pinyin, selected->scheme);
+            auto progress = update_creating_word_progress(immediate_phrase_progress_.pinyin,
+                                                          immediate_phrase_progress_.word, selected->word, transition);
+            if (transition.continues_composition)
+            {
+                immediate_phrase_progress_ = std::move(progress);
+                discard_abandoned_phrase_progress();
+                return {true, std::move(text), std::move(diagnostic)};
+            }
+            if (!immediate_phrase_progress_.word.empty() && progress.can_store && candidate_learning_enabled_ &&
+                store_user_phrase_from_canonical_pinyin(progress.pinyin, progress.word) != 0)
+            {
+                diagnostic = "Unable to persist the composed phrase.";
+            }
         }
-        if (!immediate_phrase_progress_.word.empty() && progress.can_store && candidate_learning_enabled_ &&
-            store_user_phrase_from_canonical_pinyin(progress.pinyin, progress.word) != 0)
+        else if (had_prefix && !suffix.empty())
         {
-            diagnostic = "Unable to persist the composed phrase.";
+            std::string cased_suffix = suffix;
+            const std::size_t leading_sep = cased_suffix.find_first_not_of('\'');
+            if (leading_sep != std::string::npos)
+            {
+                cased_suffix.erase(0, leading_sep);
+                std::string normalized_suffix;
+                normalized_suffix.reserve(cased_suffix.size());
+                std::transform(cased_suffix.begin(), cased_suffix.end(), std::back_inserter(normalized_suffix),
+                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                prefix_candidates_.clear();
+                prefix_query_input_.clear();
+                prefix_candidates_active_ = false;
+                immediate_phrase_progress_ = {};
+                if (is_shuangpin())
+                {
+                    engine_.replace_shuangpin_raw_input(normalized_suffix, cased_suffix);
+                }
+                else
+                {
+                    engine_.replace_active_raw_input(normalized_suffix, cased_suffix);
+                }
+                online_requests_.invalidate();
+                update_mixed_candidates();
+                return {true, std::move(text), std::move(diagnostic)};
+            }
         }
     }
     reset_composition();
@@ -1027,7 +1059,7 @@ bool InputSession::mixed_candidates_active() const
 {
     return fixed_positions_enabled_ ||
            ((english_input_options_.mixed_candidates || mixed_expressive_options_.emoji_candidates ||
-             mixed_expressive_options_.kaomoji_candidates) &&
+             mixed_expressive_options_.kaomoji_candidates || local_mode_options_.quick_phrase_candidates) &&
             (scheme() == SchemeType::Quanpin || scheme() == SchemeType::Shuangpin));
 }
 
@@ -1332,10 +1364,12 @@ std::optional<std::string> InputSession::adjust_candidate_frequency(std::size_t 
     const WordItem &selected = candidates()[index];
     if (selected.source == CandidateSource::EnglishDictionary)
     {
-        std::string context = dedicated_english_mode_ ? dedicated_english_preedit_
-                                                      : (local_input_mode_ == LocalInputMode::TemporaryEnglish
-                                                             ? local_preedit_.substr(1)
-                                                             : engine_.get_request().raw_input);
+        std::string context =
+            dedicated_english_mode_
+                ? dedicated_english_preedit_
+                : (local_input_mode_ == LocalInputMode::TemporaryEnglish
+                       ? local_preedit_.substr(1)
+                       : (prefix_candidates_active_ ? prefix_query_input_ : engine_.get_request().raw_input));
         std::transform(context.begin(), context.end(), context.begin(),
                        [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
         std::vector<WordItem> ranked_candidates;
@@ -1366,10 +1400,11 @@ std::optional<std::string> InputSession::adjust_pinyin_candidate_frequency(const
     const bool pinyin_candidate = is_wubi() && !wubi;
     std::string context_key =
         super_jianpin ? local_modes::jianpin_ranking_context(local_preedit_.substr(1), scheme(), shuangpin_profile_)
-        : wubi        ? engine_.get_request().raw_input
-        : pinyin_candidate ? position_context(false, false)
-                           : engine_.get_request().normalized_segmentation;
-    if (!super_jianpin && context_key.empty())
+        : prefix_candidates_active_ ? position_context(false, wubi)
+        : wubi                      ? engine_.get_request().raw_input
+        : pinyin_candidate          ? position_context(false, false)
+                                    : engine_.get_request().normalized_segmentation;
+    if (!super_jianpin && !prefix_candidates_active_ && context_key.empty())
     {
         context_key = engine_.get_request().segmentation;
     }

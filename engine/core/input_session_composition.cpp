@@ -564,7 +564,12 @@ bool InputSession::can_expand_initial_candidates() const
 
 bool InputSession::expand_initial_candidates()
 {
-    return engine_.expand_initial_candidates();
+    if (!engine_.expand_initial_candidates())
+    {
+        return false;
+    }
+    update_mixed_candidates();
+    return true;
 }
 
 std::optional<WordItem> InputSession::find_candidate(const std::string &key, const std::string &value)

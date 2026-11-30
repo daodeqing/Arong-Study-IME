@@ -511,8 +511,11 @@ BOOL CMetasequoiaIME::_IsKeyEaten(         //
     //
     // Get composition engine
     //
-    CCompositionProcessorEngine *pCompositionProcessorEngine;
-    pCompositionProcessorEngine = _pCompositionProcessorEngine;
+    CCompositionProcessorEngine *pCompositionProcessorEngine = _pCompositionProcessorEngine;
+    if (pCompositionProcessorEngine == nullptr)
+    {
+        return isTouchKeyboardSpecialKeys;
+    }
 
     if (isOpen) // Chinese mode
     {
@@ -780,30 +783,36 @@ BOOL CMetasequoiaIME::_IsKeyboardDisabled()
 
     if (pContext->QueryInterface(IID_ITfCompartmentMgr, (void **)&pCompMgr) == S_OK)
     {
-        ITfCompartment *pCompartmentDisabled;
-        ITfCompartment *pCompartmentEmptyContext;
+        ITfCompartment *pCompartmentDisabled = nullptr;
+        ITfCompartment *pCompartmentEmptyContext = nullptr;
 
         /* Check GUID_COMPARTMENT_KEYBOARD_DISABLED */
-        if (pCompMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_DISABLED, &pCompartmentDisabled) == S_OK)
+        if (pCompMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_DISABLED, &pCompartmentDisabled) == S_OK &&
+            pCompartmentDisabled != nullptr)
         {
             VARIANT var;
+            VariantInit(&var);
             if (pCompartmentDisabled->GetValue(&var) == S_OK)
             {
-                if (var.vt == VT_I4) // Even VT_EMPTY, GetValue() can succeed
-                    fDisabled = (BOOL)var.lVal;
+                if (var.vt == VT_I4 && var.lVal != 0) // Even VT_EMPTY, GetValue() can succeed
+                    fDisabled = TRUE;
             }
+            VariantClear(&var);
             pCompartmentDisabled->Release();
         }
 
         /* Check GUID_COMPARTMENT_EMPTYCONTEXT */
-        if (pCompMgr->GetCompartment(GUID_COMPARTMENT_EMPTYCONTEXT, &pCompartmentEmptyContext) == S_OK)
+        if (!fDisabled && pCompMgr->GetCompartment(GUID_COMPARTMENT_EMPTYCONTEXT, &pCompartmentEmptyContext) == S_OK &&
+            pCompartmentEmptyContext != nullptr)
         {
             VARIANT var;
+            VariantInit(&var);
             if (pCompartmentEmptyContext->GetValue(&var) == S_OK)
             {
-                if (var.vt == VT_I4) // Even VT_EMPTY, GetValue() can succeed
-                    fDisabled = (BOOL)var.lVal;
+                if (var.vt == VT_I4 && var.lVal != 0) // Even VT_EMPTY, GetValue() can succeed
+                    fDisabled = TRUE;
             }
+            VariantClear(&var);
             pCompartmentEmptyContext->Release();
         }
         pCompMgr->Release();
@@ -1478,7 +1487,11 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         // Password fields keep their text away from the AI assistant. The field
         // is read only while the assistant uploads context, and only on the key
         // that starts a composition; the answer holds until the next one.
-        if (!_IsComposing())
+        if (!Global::AiContextUploadEnabled.load(std::memory_order_relaxed))
+        {
+            Global::SensitiveInputField = false;
+        }
+        else if (!_IsComposing())
         {
             Global::SensitiveInputField = ResolveSensitiveInputField(this, pContext, _tfClientId);
         }
@@ -1524,7 +1537,7 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
             }
             if (IsSentenceTranslationEnabled())
             {
-                _optimisticOutputLanguagePending = true;
+                ++_optimisticOutputLanguagePendingCount;
                 _optimisticOutputLanguageEnglish = requestedEnglish;
             }
             // Apply the punctuation side of Shift immediately on the TSF

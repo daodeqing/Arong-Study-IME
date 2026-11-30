@@ -28,7 +28,11 @@ HINTERNET OpenWinHttpSession(const wchar_t *user_agent);
 void ApplyToCurl(CURL *curl);
 
 // 从 Windows 代理字符串（"host:port" 或 "http=a:1;https=b:2;socks=c:3"）里挑出给 HTTPS
-// 请求用的 HTTP 代理，返回 host:port；没有可用项时返回空串。暴露出来供测试。
+// 请求用的代理：优先 https=，其次 http=（返回 host:port），最后回退 socks=（返回
+// socks5h://host:port）；没有可用项时返回空串。暴露出来供测试。
 std::string PickHttpsProxyFromWindowsList(const std::wstring &proxy_list);
+
+// 将代理目标字符串转成 libcurl 的 CURLOPT_PROXY URL（已带 scheme 时原样保留，裸 host:port 补 http://）。
+std::string FormatCurlProxyUrl(const std::string &server);
 
 } // namespace NetworkProxy

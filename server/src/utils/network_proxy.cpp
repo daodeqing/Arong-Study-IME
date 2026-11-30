@@ -70,6 +70,7 @@ std::string PickHttpsProxyFromWindowsList(const std::wstring &proxy_list)
     std::string plain;
     std::string https;
     std::string http;
+    std::string socks;
     size_t pos = 0;
     while (pos < proxy_list.size())
     {
@@ -90,7 +91,18 @@ std::string PickHttpsProxyFromWindowsList(const std::wstring &proxy_list)
         std::wstring scheme = entry.substr(0, equals);
         for (wchar_t &ch : scheme)
             ch = static_cast<wchar_t>(std::towlower(ch));
-        const std::string server = NormalizeNetworkProxyServer(Narrow(entry.substr(equals + 1)));
+        const std::string raw_server = Narrow(entry.substr(equals + 1));
+        if (scheme == L"socks")
+        {
+            if (socks.empty() && raw_server.find("://") == std::string::npos)
+            {
+                const std::string normalized = NormalizeNetworkProxyServer(raw_server);
+                if (!normalized.empty())
+                    socks = "socks5h://" + normalized;
+            }
+            continue;
+        }
+        const std::string server = NormalizeNetworkProxyServer(raw_server);
         if (scheme == L"https" && https.empty())
             https = server;
         else if (scheme == L"http" && http.empty())
@@ -98,7 +110,18 @@ std::string PickHttpsProxyFromWindowsList(const std::wstring &proxy_list)
     }
     if (!plain.empty())
         return plain;
-    return https.empty() ? http : https;
+    if (!https.empty())
+        return https;
+    if (!http.empty())
+        return http;
+    return socks;
+}
+
+std::string FormatCurlProxyUrl(const std::string &server)
+{
+    if (server.empty())
+        return {};
+    return server.find("://") == std::string::npos ? ("http://" + server) : server;
 }
 
 HINTERNET OpenWinHttpSession(const wchar_t *user_agent)
@@ -120,6 +143,8 @@ void ApplyToCurl(CURL *curl)
 {
     if (curl == nullptr)
         return;
+    // 无论直连、环境变量代理还是静态代理，都始终跳过本机地址。
+    curl_easy_setopt(curl, CURLOPT_NOPROXY, kCurlNoProxy);
     const NetworkProxyConfig config = GetConfiguredNetworkProxy();
     std::string server = CustomServer(config);
     if (server.empty() && config.mode == "none")
@@ -132,9 +157,8 @@ void ApplyToCurl(CURL *curl)
         server = SystemStaticProxy();
     if (server.empty())
         return; // 系统没设静态代理：保持 libcurl 默认（直连，或沿用环境变量）。
-    const std::string url = "http://" + server;
+    const std::string url = FormatCurlProxyUrl(server);
     curl_easy_setopt(curl, CURLOPT_PROXY, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_NOPROXY, kCurlNoProxy);
 }
 
 } // namespace NetworkProxy

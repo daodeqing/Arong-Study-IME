@@ -131,7 +131,7 @@ class ShuangpinDictionary
     HelpcodeUtils::SharedKeymap helpcodes_;
     SyllableHelpcodes syllable_helpcodes_;
     std::string syllable_helpcodes_signature_;
-    std::unordered_map<std::string, sqlite3_stmt *> quanpin_statement_cache_;
+    quanpin::StatementCache quanpin_statement_cache_;
     // 直接辅助码开着时才建。
     std::unique_ptr<direct_helpcode::Resolver> direct_resolver_;
     // 解析器上一次解出的最优整句及它对应的 generateSeries 缓存键，词格合并时直接用它而不重解。
@@ -175,6 +175,11 @@ class ShuangpinDictionary
     std::vector<WordItem> query_initial_from_quanpin_database(const std::string &code, int limit);
     std::string normalize_shuangpin_to_quanpin_segmentation(const std::string &pinyin) const;
     std::string normalize_shuangpin_to_quanpin_input(const std::string &pinyin) const;
+    bool check_quanpin_word_exists(const std::string &table, const std::string &key, const std::string &value);
+    int insert_quanpin_word_row(const std::string &table, const std::string &key, const std::string &jp,
+                                const std::string &value);
+    int bump_quanpin_word_weight(const std::string &table, const std::string &key, const std::string &value);
+
     std::string build_quanpin_sql_for_creating_word(const std::string &pinyin) const;
     std::string build_quanpin_sql_for_checking_word(const std::string &key, const std::string &value) const;
     std::string build_quanpin_sql_for_inserting_word(const std::string &key, const std::string &jp,

@@ -154,7 +154,6 @@ class CCandidateListUIPresenter : public CTfTextLayoutSink,
     DWORD _updatedFlags;
     DWORD _uiElementId;
     CMetasequoiaIME *_pTextService;
-    LONG _refCount;
     BOOL _candidateUiSessionActive;
     // Caret last delivered to Server by Show/Move. Some hosts (WeChat) raise a
     // dozen identical layout changes per key; resending each one floods Main.

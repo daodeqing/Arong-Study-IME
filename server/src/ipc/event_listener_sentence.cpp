@@ -1,5 +1,6 @@
 // 中文选词只维护组合；整句译文由 Enter 确认，与空格选词分开。
 #include "ipc/event_listener_internal.h"
+#include "ipc/input_key_policy.h"
 #include "cloud/sentence_translation.h"
 #include "config/ime_config.h"
 #include "global/globals.h"
@@ -34,7 +35,8 @@ void HoldSentence()
 {
     const auto raw = string_to_wstring(g_inputSession->get_pinyin_sequence_with_cases());
     const auto word = string_to_wstring(GlobalIme::composition.creating_word.word);
-    const auto payload = raw + L'\t' + word + L'\t' + word + raw;
+    const auto payload =
+        FanyImeIpc::FitCreateWordPipePayload(raw, word, word + raw, FanyImePipeLimits::CandidateTextCapacity - 1);
     Global::MsgTypeToTsf = payload.size() < FanyImePipeLimits::CandidateTextCapacity
                                ? Global::DataFromServerMsgType::NeedToCreateWord
                                : Global::DataFromServerMsgType::NavigationIgnored;
@@ -129,7 +131,7 @@ void SendSentenceTranslationState(uint64_t client_id, uint64_t activation_epoch)
 }
 void UpdateSentenceTranslationPreview()
 {
-    if (!HasSentenceText())
+    if (!HasSentenceText() || !IsEnglishOutputEnabled())
     {
         SentenceTranslation::Cancel();
         return;
@@ -257,10 +259,10 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
                        snapshot.revision,
                        GetTickCount64() + FanyImeSentenceTranslation::WaitMs,
                        chinese};
-            Global::MsgTypeToTsf = FanyImeReplyType::SentenceTranslationPending;
             RefreshSentenceTranslationPreview();
             HoldSentence();
-            DeliverSentenceTranslationIfReady();
+            Global::MsgTypeToTsf = FanyImeReplyType::SentenceTranslationPending;
+            EnqueueSentenceTranslationResultTask();
             return;
         }
         SentenceNotice(L"英文译文过长，请分句输入");
@@ -320,10 +322,14 @@ void DeliverSentenceTranslationIfReady()
         SentenceNotice(L"本次未提交：Enter 重试，Ctrl+Enter 提交中文");
         return;
     }
-    for (const auto &frame : frames)
-        if (!SendToTsfWorkerThreadClientViaNamedpipe(confirmation.client, confirmation.activation,
-                                                     FanyImeWorkerReplyType::SentenceTranslationReady, frame))
-            break;
+    if (!SendToTsfWorkerThreadBatchViaNamedpipe(confirmation.client, confirmation.activation,
+                                                FanyImeWorkerReplyType::SentenceTranslationReady, frames))
+    {
+        SendToTsfWorkerThreadClientViaNamedpipe(confirmation.client, confirmation.activation,
+                                                FanyImeWorkerReplyType::SentenceTranslationFailed,
+                                                std::to_wstring(confirmation.request));
+        SentenceNotice(L"本次未提交：Enter 重试，Ctrl+Enter 提交中文");
+    }
     // Retain the source until the TSF edit session actually commits. Its ordinary
     // candidate teardown clears it; editing first instead cancels both sides.
 }

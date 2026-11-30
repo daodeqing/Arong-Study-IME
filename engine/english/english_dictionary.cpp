@@ -140,7 +140,7 @@ bool EnglishDictionary::upsert_gloss(const std::string &db_path, bool chinese_to
             sqlite3_close(database);
         return false;
     }
-    sqlite3_busy_timeout(database, 250);
+    sqlite3_busy_timeout(database, 5000);
     sqlite3_stmt *statement = nullptr;
     const char *sql = chinese_to_english ? "INSERT OR REPLACE INTO zh_en_glosses(chinese,english_gloss) VALUES(?1,?2)"
                                          : "INSERT OR REPLACE INTO en_zh_glosses(english,chinese_gloss) VALUES(?1,?2)";
@@ -226,6 +226,7 @@ bool EnglishDictionary::ensure_schema(const std::string &db_path)
             sqlite3_close(database);
         return false;
     }
+    sqlite3_busy_timeout(database, 5000);
 
     bool has_weight = false;
     bool composite_primary_key = false;
@@ -299,12 +300,15 @@ bool EnglishDictionary::ensure_query_statement()
         return true;
     }
 
-    if (db_ == nullptr &&
-        sqlite3_open_v2(db_path_.c_str(), &db_, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK)
+    if (db_ == nullptr)
     {
-        (void)0;
-        close_database();
-        return false;
+        if (sqlite3_open_v2(db_path_.c_str(), &db_, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK)
+        {
+            (void)0;
+            close_database();
+            return false;
+        }
+        sqlite3_busy_timeout(db_, 5000);
     }
 
     constexpr const char *query_sql =
@@ -350,7 +354,11 @@ bool EnglishDictionary::ensure_mixed_query_statement()
         "ORDER BY CASE WHEN word = ?1 THEN 0 ELSE 1 END, weight DESC, length(word), word, display";
     if (sqlite3_prepare_v2(db_, query_sql, -1, &mixed_query_statement_, nullptr) != SQLITE_OK)
     {
-        close_database();
+        if (mixed_query_statement_ != nullptr)
+        {
+            sqlite3_finalize(mixed_query_statement_);
+            mixed_query_statement_ = nullptr;
+        }
         return false;
     }
     return true;
@@ -362,12 +370,28 @@ bool EnglishDictionary::ensure_gloss_statements()
         return true;
     if (!ensure_query_statement())
         return false;
-    if (sqlite3_prepare_v2(db_, "SELECT chinese_gloss FROM en_zh_glosses WHERE english=?1", -1, &en_zh_statement_,
-                           nullptr) != SQLITE_OK ||
+    if (en_zh_statement_ == nullptr &&
+        sqlite3_prepare_v2(db_, "SELECT chinese_gloss FROM en_zh_glosses WHERE english=?1", -1, &en_zh_statement_,
+                           nullptr) != SQLITE_OK)
+    {
+        if (en_zh_statement_ != nullptr)
+        {
+            sqlite3_finalize(en_zh_statement_);
+            en_zh_statement_ = nullptr;
+        }
+        return false;
+    }
+    if (zh_en_statement_ == nullptr &&
         sqlite3_prepare_v2(db_, "SELECT english_gloss FROM zh_en_glosses WHERE chinese=?1", -1, &zh_en_statement_,
                            nullptr) != SQLITE_OK)
     {
-        close_database();
+        sqlite3_finalize(en_zh_statement_);
+        en_zh_statement_ = nullptr;
+        if (zh_en_statement_ != nullptr)
+        {
+            sqlite3_finalize(zh_en_statement_);
+            zh_en_statement_ = nullptr;
+        }
         return false;
     }
     return true;

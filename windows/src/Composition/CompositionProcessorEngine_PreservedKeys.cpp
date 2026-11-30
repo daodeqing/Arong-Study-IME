@@ -154,13 +154,18 @@ void CCompositionProcessorEngine::SetPreservedKey(const CLSID clsid, TF_PRESERVE
     {
         return;
     }
+    if (pXPreservedKey->Description)
+    {
+        delete[] pXPreservedKey->Description;
+        pXPreservedKey->Description = nullptr;
+    }
     pXPreservedKey->Description = new (std::nothrow) WCHAR[srgKeystrokeBufLen + 1];
     if (!pXPreservedKey->Description)
     {
         return;
     }
 
-    StringCchCopy((LPWSTR)pXPreservedKey->Description, srgKeystrokeBufLen, pwszDescription);
+    StringCchCopy((LPWSTR)pXPreservedKey->Description, srgKeystrokeBufLen + 1, pwszDescription);
 
     return;
 }
@@ -397,7 +402,6 @@ void CCompositionProcessorEngine::OnPreservedKey( //
     {
         *pIsEaten = FALSE;
     }
-    *pIsEaten = TRUE;
 }
 
 //////////////////////////////////////////////////////////////////////
@@ -447,20 +451,24 @@ CCompositionProcessorEngine::XPreservedKey::XPreservedKey()
 
 CCompositionProcessorEngine::XPreservedKey::~XPreservedKey()
 {
-    ITfThreadMgr *pThreadMgr = nullptr;
-
-    HRESULT hr =
-        CoCreateInstance(CLSID_TF_ThreadMgr, NULL, CLSCTX_INPROC_SERVER, IID_ITfThreadMgr, (void **)&pThreadMgr);
-    if (SUCCEEDED(hr))
+    if (!IsEqualGUID(Guid, GUID_NULL))
     {
-        UninitPreservedKey(pThreadMgr);
-        pThreadMgr->Release();
-        pThreadMgr = nullptr;
+        ITfThreadMgr *pThreadMgr = nullptr;
+
+        HRESULT hr =
+            CoCreateInstance(CLSID_TF_ThreadMgr, NULL, CLSCTX_INPROC_SERVER, IID_ITfThreadMgr, (void **)&pThreadMgr);
+        if (SUCCEEDED(hr) && pThreadMgr)
+        {
+            UninitPreservedKey(pThreadMgr);
+            pThreadMgr->Release();
+            pThreadMgr = nullptr;
+        }
     }
 
     if (Description)
     {
         delete[] Description;
+        Description = nullptr;
     }
 }
 

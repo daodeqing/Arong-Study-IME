@@ -8,7 +8,7 @@ using namespace ime_config_detail;
 
 bool GetConfiguredFloatingToolbarEnabled()
 {
-    return g_floating_toolbar_enabled;
+    return CurrentConfigSnapshot()->floating_toolbar_enabled;
 }
 
 bool SetConfiguredFloatingToolbarEnabled(bool enabled)
@@ -17,13 +17,13 @@ bool SetConfiguredFloatingToolbarEnabled(bool enabled)
     {
         return false;
     }
-    g_floating_toolbar_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.floating_toolbar_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredCaretStateIndicatorEnabled()
 {
-    return g_caret_state_indicator_enabled;
+    return CurrentConfigSnapshot()->caret_state_indicator_enabled;
 }
 
 bool SetConfiguredCaretStateIndicatorEnabled(bool enabled)
@@ -32,13 +32,13 @@ bool SetConfiguredCaretStateIndicatorEnabled(bool enabled)
     {
         return false;
     }
-    g_caret_state_indicator_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.caret_state_indicator_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredCaretStateIndicatorOnFocus()
 {
-    return g_caret_state_indicator_on_focus;
+    return CurrentConfigSnapshot()->caret_state_indicator_on_focus;
 }
 
 bool SetConfiguredCaretStateIndicatorOnFocus(bool enabled)
@@ -47,13 +47,13 @@ bool SetConfiguredCaretStateIndicatorOnFocus(bool enabled)
     {
         return false;
     }
-    g_caret_state_indicator_on_focus = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.caret_state_indicator_on_focus = enabled; });
     return true;
 }
 
-const std::string &GetConfiguredCaretStateIndicatorPosition()
+std::string GetConfiguredCaretStateIndicatorPosition()
 {
-    return g_caret_state_indicator_position;
+    return CurrentConfigSnapshot()->caret_state_indicator_position;
 }
 
 bool SetConfiguredCaretStateIndicatorPosition(const std::string &position)
@@ -62,36 +62,36 @@ bool SetConfiguredCaretStateIndicatorPosition(const std::string &position)
         return false;
     if (!WriteConfiguredValue("general", "caret_state_indicator_position", EscapeTomlBasicString(position)))
         return false;
-    g_caret_state_indicator_position = position;
+    UpdateConfigSnapshot([&position](ImeConfigSnapshot &s) { s.caret_state_indicator_position = position; });
     return true;
 }
 
-const FloatingToolbarItemsConfig &GetConfiguredFloatingToolbarItems()
+FloatingToolbarItemsConfig GetConfiguredFloatingToolbarItems()
 {
-    return g_floating_toolbar_items;
+    return CurrentConfigSnapshot()->floating_toolbar_items;
 }
 
 bool SetConfiguredFloatingToolbarItemEnabled(const std::string &item, bool enabled)
 {
-    bool *target = nullptr;
+    bool FloatingToolbarItemsConfig::*target = nullptr;
     if (item == "fullwidth")
-        target = &g_floating_toolbar_items.fullwidth;
+        target = &FloatingToolbarItemsConfig::fullwidth;
     else if (item == "punctuation")
-        target = &g_floating_toolbar_items.punctuation;
+        target = &FloatingToolbarItemsConfig::punctuation;
     else if (item == "character_set")
-        target = &g_floating_toolbar_items.character_set;
+        target = &FloatingToolbarItemsConfig::character_set;
     else if (item == "emoji")
-        target = &g_floating_toolbar_items.emoji;
+        target = &FloatingToolbarItemsConfig::emoji;
     else if (item == "screen_keyboard")
-        target = &g_floating_toolbar_items.screen_keyboard;
+        target = &FloatingToolbarItemsConfig::screen_keyboard;
     else if (item == "settings")
-        target = &g_floating_toolbar_items.settings;
+        target = &FloatingToolbarItemsConfig::settings;
     else
         return false;
 
     if (!WriteConfiguredValue("general", "floating_toolbar_" + item, enabled ? "true" : "false"))
         return false;
-    *target = enabled;
+    UpdateConfigSnapshot([target, enabled](ImeConfigSnapshot &s) { s.floating_toolbar_items.*target = enabled; });
     return true;
 }
 
@@ -128,7 +128,7 @@ std::string FormatFloatingToolbarScale(double scale)
 
 double GetConfiguredFloatingToolbarScale()
 {
-    return g_floating_toolbar_scale;
+    return CurrentConfigSnapshot()->floating_toolbar_scale;
 }
 
 bool SetConfiguredFloatingToolbarScale(double scale)
@@ -138,13 +138,13 @@ bool SetConfiguredFloatingToolbarScale(double scale)
     scale = SnapFloatingToolbarScale(scale);
     if (!WriteConfiguredValue("general", "floating_toolbar_scale", FormatFloatingToolbarScale(scale)))
         return false;
-    g_floating_toolbar_scale = scale;
+    UpdateConfigSnapshot([scale](ImeConfigSnapshot &s) { s.floating_toolbar_scale = scale; });
     return true;
 }
 
 int GetConfiguredFloatingToolbarFontSize()
 {
-    return g_floating_toolbar_font_size;
+    return CurrentConfigSnapshot()->floating_toolbar_font_size;
 }
 
 bool SetConfiguredFloatingToolbarFontSize(int font_size)
@@ -153,26 +153,26 @@ bool SetConfiguredFloatingToolbarFontSize(int font_size)
         return false;
     if (!WriteConfiguredValue("general", "floating_toolbar_font_size", std::to_string(font_size)))
         return false;
-    g_floating_toolbar_font_size = font_size;
+    UpdateConfigSnapshot([font_size](ImeConfigSnapshot &s) { s.floating_toolbar_font_size = font_size; });
     return true;
 }
 
 bool GetConfiguredFloatingToolbarAutoHide()
 {
-    return g_floating_toolbar_auto_hide;
+    return CurrentConfigSnapshot()->floating_toolbar_auto_hide;
 }
 
 bool SetConfiguredFloatingToolbarAutoHide(bool enabled)
 {
     if (!WriteConfiguredValue("general", "floating_toolbar_auto_hide", enabled ? "true" : "false"))
         return false;
-    g_floating_toolbar_auto_hide = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.floating_toolbar_auto_hide = enabled; });
     return true;
 }
 
 int GetConfiguredFloatingToolbarAutoHideDelay()
 {
-    return g_floating_toolbar_auto_hide_delay;
+    return CurrentConfigSnapshot()->floating_toolbar_auto_hide_delay;
 }
 
 bool SetConfiguredFloatingToolbarAutoHideDelay(int seconds)
@@ -181,19 +181,19 @@ bool SetConfiguredFloatingToolbarAutoHideDelay(int seconds)
         return false;
     if (!WriteConfiguredValue("general", "floating_toolbar_auto_hide_delay", std::to_string(seconds)))
         return false;
-    g_floating_toolbar_auto_hide_delay = seconds;
+    UpdateConfigSnapshot([seconds](ImeConfigSnapshot &s) { s.floating_toolbar_auto_hide_delay = seconds; });
     return true;
 }
 
 bool GetConfiguredFloatingToolbarShadow()
 {
-    return g_floating_toolbar_shadow;
+    return CurrentConfigSnapshot()->floating_toolbar_shadow;
 }
 
 bool SetConfiguredFloatingToolbarShadow(bool enabled)
 {
     if (!WriteConfiguredValue("general", "floating_toolbar_shadow", enabled ? "true" : "false"))
         return false;
-    g_floating_toolbar_shadow = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.floating_toolbar_shadow = enabled; });
     return true;
 }

@@ -25,14 +25,7 @@ namespace
 {
 IDWriteFactory *GetSharedDWriteFactory()
 {
-    static ComPtr<IDWriteFactory> factory;
-    if (!factory)
-    {
-        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                            reinterpret_cast<IUnknown **>(factory.GetAddressOf()));
-    }
-
-    return factory.Get();
+    return SharedDWriteFactory();
 }
 
 constexpr float kPreeditCaretBarWidth = 1.25f;
@@ -383,8 +376,22 @@ ShadowAxisSlices SliceShadowAxis(float bitmapExtent, float destExtent, float cut
 }
 } // namespace
 
+Visual::~Visual()
+{
+    if (window_)
+    {
+        window_->OnVisualDetached(this);
+        window_ = nullptr;
+    }
+    parent_ = nullptr;
+}
+
 void Visual::Attach(Window *window)
 {
+    if (window_ && window_ != window)
+    {
+        window_->OnVisualDetached(this);
+    }
     window_ = window;
 }
 
@@ -844,6 +851,11 @@ void Visual::ReleaseChild(const std::shared_ptr<Visual> &child)
 {
     if (child && child->GetParent() == this)
     {
+        if (window_)
+        {
+            window_->OnVisualDetached(child.get());
+        }
+        child->Attach(nullptr);
         child->SetParent(nullptr);
     }
 }

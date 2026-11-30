@@ -36,13 +36,22 @@ TEST_CASE(network_proxy_setter_rejects_invalid_values_before_writing)
 
 TEST_CASE(network_proxy_picks_https_entry_from_windows_proxy_list)
 {
+    using NetworkProxy::FormatCurlProxyUrl;
     using NetworkProxy::PickHttpsProxyFromWindowsList;
     // 不分协议的单项最常见（系统设置里只填一个地址）。
     REQUIRE_EQ(PickHttpsProxyFromWindowsList(L"127.0.0.1:7890"), std::string("127.0.0.1:7890"));
-    // 分协议列表：请求都是 HTTPS，优先 https=，没有再退回 http=；socks 项不可用。
+    // 分协议列表：请求都是 HTTPS，优先 https=，其次 http=，最后回退 socks=（socks5h://）。
     REQUIRE_EQ(PickHttpsProxyFromWindowsList(L"http=10.0.0.1:80;https=10.0.0.2:443;socks=10.0.0.3:1080"),
                std::string("10.0.0.2:443"));
     REQUIRE_EQ(PickHttpsProxyFromWindowsList(L"http=10.0.0.1:80 socks=10.0.0.3:1080"), std::string("10.0.0.1:80"));
-    REQUIRE(PickHttpsProxyFromWindowsList(L"socks=10.0.0.3:1080").empty());
+    REQUIRE_EQ(PickHttpsProxyFromWindowsList(L"socks=10.0.0.3:1080"), std::string("socks5h://10.0.0.3:1080"));
+    REQUIRE_EQ(PickHttpsProxyFromWindowsList(L"SOCKS=[::1]:1080"), std::string("socks5h://[::1]:1080"));
+    REQUIRE(PickHttpsProxyFromWindowsList(L"socks=invalid").empty());
+    REQUIRE(PickHttpsProxyFromWindowsList(L"socks=http://10.0.0.3:1080").empty());
     REQUIRE(PickHttpsProxyFromWindowsList(L"").empty());
+
+    REQUIRE_EQ(FormatCurlProxyUrl("127.0.0.1:7890"), std::string("http://127.0.0.1:7890"));
+    REQUIRE_EQ(FormatCurlProxyUrl("socks5h://10.0.0.3:1080"), std::string("socks5h://10.0.0.3:1080"));
+    REQUIRE(FormatCurlProxyUrl("").empty());
+    NetworkProxy::ApplyToCurl(nullptr);
 }

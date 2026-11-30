@@ -1,0 +1,16 @@
+[Addon]
+Name=Arong Study IME
+Name[zh_CN]=阿龍学习输入法
+Comment=Pinyin input with full-sentence English translation and CET-4/6 vocabulary glosses
+Category=InputMethod
+Version=@PROJECT_VERSION@
+Library=libarongstudy
+Type=SharedLibrary
+OnDemand=False
+Configurable=False
+
+[Addon/Dependencies]
+0=core
+
+[Addon/OptionalDependencies]
+0=dbus

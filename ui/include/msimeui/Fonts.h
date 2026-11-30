@@ -6,6 +6,7 @@
 
 namespace msimeui
 {
+IDWriteFactory *SharedDWriteFactory();
 const wchar_t *UiFontFamily();
 const wchar_t *UiFontFallbackFamily();
 void ApplyUiFontFallback(IDWriteFactory *factory, IDWriteTextFormat *format);

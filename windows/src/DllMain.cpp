@@ -37,6 +37,10 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID pvReserved)
 
     case DLL_PROCESS_DETACH:
 
+        if (pvReserved == nullptr && Global::dllInstanceHandle != nullptr)
+        {
+            UnregisterClassW(L"ArongStudyImeWorkerWnd", Global::dllInstanceHandle);
+        }
         DeleteCriticalSection(&Global::CS);
 
         break;

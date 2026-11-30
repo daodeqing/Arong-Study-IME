@@ -27,13 +27,14 @@ struct ResponseBuffer
 
 size_t WriteResponse(char *data, size_t size, size_t count, void *user)
 {
-    const size_t bytes = size * count;
     auto *buffer = static_cast<ResponseBuffer *>(user);
-    if (bytes > kMaxResponseBytes - (std::min)(buffer->text.size(), kMaxResponseBytes))
+    const size_t remaining = kMaxResponseBytes - (std::min)(buffer->text.size(), kMaxResponseBytes);
+    if (size != 0 && count > remaining / size)
     {
         buffer->overflow = true;
         return 0;
     }
+    const size_t bytes = size * count;
     buffer->text.append(data, bytes);
     return bytes;
 }
@@ -122,10 +123,11 @@ std::string ParseTranslationResponse(const std::string &response)
 }
 
 std::vector<std::string> TextTranslateBatch(const Config &config, const std::vector<std::string> &texts,
-                                            const std::string &source, const std::string &target)
+                                            const std::string &source, const std::string &target,
+                                            const std::function<bool()> &cancelled)
 {
     std::vector<std::string> results(texts.size());
-    if (texts.empty() || !IsUsableConfig(config) || source.empty() || target.empty())
+    if (texts.empty() || !IsUsableConfig(config) || source.empty() || target.empty() || (cancelled && cancelled()))
         return results;
 
     CURL *curl = curl_easy_init();
@@ -142,11 +144,20 @@ std::vector<std::string> TextTranslateBatch(const Config &config, const std::vec
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, kTimeoutMs);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, kTimeoutMs);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (cancelled)
+    {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancelled);
+        curl_easy_setopt(
+            curl, CURLOPT_XFERINFOFUNCTION, +[](void *context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+                return (*static_cast<const std::function<bool()> *>(context))() ? 1 : 0;
+            });
+    }
 
     const auto started = std::chrono::steady_clock::now();
     for (size_t i = 0; i < texts.size(); ++i)
     {
-        if (std::chrono::steady_clock::now() - started >= kBatchBudget)
+        if ((cancelled && cancelled()) || std::chrono::steady_clock::now() - started >= kBatchBudget)
         {
             results.resize(i);
             break;

@@ -205,6 +205,15 @@ bool ConsumeTopCommitPendingHide(uint64_t client_id, uint64_t activation_epoch)
     return GetTickCount64() - g_topCommitLastPushMs <= kTopCommitHideSuppressMs;
 }
 
+void StopWorkerThread()
+{
+    {
+        std::lock_guard lock(queueMutex);
+        pipe_running.store(false, std::memory_order_release);
+    }
+    pipe_queueCv.notify_all();
+}
+
 void WorkerThread()
 {
     while (pipe_running)
@@ -280,7 +289,8 @@ void WorkerThread()
             CAND_DIAG_LOGF(L"task ShowCandidate client={} epoch={} request={} caret=({},{}) input_units={}",
                            task.client_id, task.activation_epoch, task.pipe_data.request_id, Global::Point[0],
                            Global::Point[1], GlobalIme::composition.raw_input_with_cases.size());
-            if (FanyImeIpc::IsCaretPrefixEmpty(g_inputSession->prefix_end(),
+            if (!g_inputSession ||
+                FanyImeIpc::IsCaretPrefixEmpty(g_inputSession->prefix_end(),
                                                g_inputSession->get_pinyin_sequence_with_cases().size()))
             {
                 // R4：光标前缀为空时 DLL 的 Show 事件不得唤醒一个空候选窗。
@@ -301,7 +311,8 @@ void WorkerThread()
             // 否则用户刚敲下的那个字母就从服务端组合里消失了。无论组合是否为空都消费一笔记账，
             // 组合为空（用户没有抢敲）时照常走下面的清理。
             const bool pushed_hide = ConsumeTopCommitPendingHide(task.client_id, task.activation_epoch);
-            const bool top_commit_remainder_alive = pushed_hide && !g_inputSession->get_pinyin_sequence().empty();
+            const bool top_commit_remainder_alive =
+                pushed_hide && g_inputSession && !g_inputSession->get_pinyin_sequence().empty();
             if (top_commit_remainder_alive)
             {
                 CAND_DIAG_LOGF(L"task HideCandidate suppressed (top-commit remainder alive) client={} epoch={}",
@@ -315,7 +326,7 @@ void WorkerThread()
             // delivered on time is a real commit or focus loss and must take effect
             // now; delaying it leaves the candidate window hanging after the word is
             // already on screen, which is exactly the snap that typing loses.
-            PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, queue_elapsed_ms >= kCandidateHideBacklogMs ? 1 : 0, 0);
+            PostToMainWindow(WM_HIDE_MAIN_WINDOW, queue_elapsed_ms >= kCandidateHideBacklogMs ? 1 : 0, 0);
             /* 清理状态 */
             ClearState();
             break;
@@ -337,7 +348,7 @@ void WorkerThread()
                 CAND_DIAG_LOGF(L"move request coalesced caret=({},{})", Global::Point[0], Global::Point[1]);
                 break;
             }
-            if (!PostMessage(::global_hwnd, WM_MOVE_CANDIDATE_WINDOW, 0, 0))
+            if (!PostToMainWindow(WM_MOVE_CANDIDATE_WINDOW, 0, 0))
             {
                 g_candidate_move_msg_pending.store(false);
             }
@@ -362,11 +373,14 @@ void WorkerThread()
 
         case TaskType::LangbarRightClick: {
             ::ReadDataFromNamedPipe(0b001101);
+            const HWND menu_hwnd = ::global_hwnd_menu;
+            if (!menu_hwnd || !IsWindow(menu_hwnd))
+                break;
             // Snapshot the icon rect here: later key and candidate tasks reuse
             // these globals before a deferred menu show gets replayed.
             auto *icon = new (std::nothrow) RECT{Global::Point[0], Global::Point[1], static_cast<LONG>(Global::Keycode),
                                                  static_cast<LONG>(Global::ModifiersDown)};
-            if (icon && !PostMessage(::global_hwnd_menu, WM_LANGBAR_RIGHTCLICK, 0, reinterpret_cast<LPARAM>(icon)))
+            if (icon && !PostMessage(menu_hwnd, WM_LANGBAR_RIGHTCLICK, 0, reinterpret_cast<LPARAM>(icon)))
                 delete icon;
             break;
         }
@@ -516,7 +530,7 @@ void WorkerThread()
             // A suspension rotates the IPC focus session while the TIP may
             // still own thread focus. It clears candidates just like terminal
             // deactivation, but never changes floating-toolbar visibility.
-            PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+            PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
             ClearState();
             break;
         }
@@ -581,7 +595,7 @@ void WorkerThread()
             {
                 if (effective_cn == 0)
                     SetEnglishInputMode(false);
-                PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+                PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
                 ClearState();
             }
             RememberClientStatusSnapshot(task.client_id, packed_state);
@@ -593,7 +607,7 @@ void WorkerThread()
             if (g_english_input_mode)
             {
                 SetEnglishInputMode(false);
-                PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+                PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
                 ClearState();
             }
             break;
@@ -645,6 +659,10 @@ void WorkerThread()
         case TaskType::UiDeleteCandidate:
         case TaskType::UiFixCandidatePosition:
         case TaskType::UiClearCandidatePosition: {
+            if (!g_inputSession)
+            {
+                break;
+            }
             WordItem item;
             if (!ResolveCandidateItem(task.candidate_one_based_index, item))
             {
@@ -787,7 +805,7 @@ void WorkerThread()
             g_language_cycle_parked_session.reset();
             g_inputSession = CreateInputSessionFromConfig();
             Global::candidate_ui.set_items({});
-            PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+            PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
             break;
         }
 
@@ -807,7 +825,7 @@ void WorkerThread()
             g_language_cycle_parked_session.reset();
             g_inputSession = CreateInputSessionFromConfig();
             Global::candidate_ui.set_items({});
-            PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+            PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
             break;
         }
 
@@ -828,22 +846,21 @@ void WorkerThread()
         }
 
         case TaskType::SentenceTranslationResult:
+        case TaskType::SentenceVocabReady:
         case TaskType::RefreshCandidatePage: {
-            DeliverSentenceTranslationIfReady();
+            if (task.type != TaskType::SentenceVocabReady)
+                DeliverSentenceTranslationIfReady();
             if (task.type == TaskType::RefreshCandidatePage)
                 BroadcastSentenceTranslationState();
             const auto owner = SnapshotCandidateUiOwner();
             if (owner && IsPipeActivationCurrent(owner.client_id, owner.activation_epoch))
             {
-                if (task.type == TaskType::RefreshCandidatePage)
-                    SendSentenceTranslationState(owner.client_id, owner.activation_epoch);
                 if (RefreshSentenceTranslationPreview())
                     break;
             }
             if (!Global::candidate_ui.items.empty())
             {
                 Global::candidate_ui.clear_page();
-                const FanyImeIpc::CandidateUiOwner owner = SnapshotCandidateUiOwner();
                 if (owner && IsPipeActivationCurrent(owner.client_id, owner.activation_epoch))
                 {
                     RefreshCandidatePageUi(true);
@@ -869,6 +886,7 @@ void WorkerThread()
     }
 
     ShutdownPipeClients();
+    NotifyReversePipeMonitor();
     WakeNamedPipeListenersForShutdown();
 }
 
@@ -890,6 +908,8 @@ void EnqueueTask(TaskType type, const FanyImeNamedpipeData &pipeData, uint64_t a
 
 void EnqueueCloudCandidate(const std::string &candidate, const std::string &pinyin, uint64_t generation)
 {
+    if (!pipe_running)
+        return;
     const AsyncRequestOrigin origin = FindCloudRequestOrigin(pinyin, generation);
     if (origin.client_id == 0 || origin.activation_epoch == 0)
     {
@@ -914,6 +934,8 @@ void EnqueueCloudCandidate(const std::string &candidate, const std::string &piny
 // g_inputSession 才判断得了——所以这里只负责把「去看一眼」排进队列，判断留给 ApplyRescoredOrder。
 void EnqueueRescoredCandidates()
 {
+    if (!pipe_running)
+        return;
     {
         std::lock_guard lock(queueMutex);
         if (rescoreApplyQueued)
@@ -928,6 +950,8 @@ void EnqueueRescoredCandidates()
 
 void EnqueueAiCandidate(const std::string &candidate, const std::string &identity, uint64_t generation)
 {
+    if (!pipe_running)
+        return;
     const AsyncRequestOrigin origin = FindAiRequestOrigin(identity, generation);
     if (origin.client_id == 0 || origin.activation_epoch == 0)
         return;
@@ -948,6 +972,8 @@ void EnqueueAiCandidate(const std::string &candidate, const std::string &identit
 
 void EnqueueEnglishCandidates(std::vector<WordItem> candidates, const std::string &input, uint64_t generation)
 {
+    if (!pipe_running)
+        return;
     const AsyncRequestOrigin origin = FindEnglishRequestOrigin(input, generation);
     if (origin.client_id == 0 || origin.activation_epoch == 0)
     {
@@ -969,6 +995,8 @@ void EnqueueEnglishCandidates(std::vector<WordItem> candidates, const std::strin
 
 void EnqueueCandidateTranslations(std::vector<EnglishIme::TranslationResult> results, uint64_t generation, bool merge)
 {
+    if (!pipe_running)
+        return;
     {
         std::lock_guard lock(queueMutex);
         Task task;
@@ -983,6 +1011,8 @@ void EnqueueCandidateTranslations(std::vector<EnglishIme::TranslationResult> res
 
 void EnqueueMixedCandidates(MixedCandidates::Result result, const std::string &input, uint64_t generation)
 {
+    if (!pipe_running)
+        return;
     const AsyncRequestOrigin origin = FindMixedRequestOrigin(input, generation);
     if (origin.client_id == 0 || origin.activation_epoch == 0)
     {
@@ -1381,6 +1411,19 @@ void EnqueueSentenceTranslationResultTask()
         std::lock_guard lock(queueMutex);
         Task task;
         task.type = TaskType::SentenceTranslationResult;
+        taskQueue.push(std::move(task));
+    }
+    pipe_queueCv.notify_one();
+}
+
+void EnqueueSentenceVocabReadyTask()
+{
+    if (!pipe_running)
+        return;
+    {
+        std::lock_guard lock(queueMutex);
+        Task task;
+        task.type = TaskType::SentenceVocabReady;
         taskQueue.push(std::move(task));
     }
     pipe_queueCv.notify_one();

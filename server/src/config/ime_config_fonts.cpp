@@ -129,51 +129,49 @@ std::string ResolveSystemFontFamilyForCss(const std::string &font)
 const std::vector<std::string> &GetSystemFontFamilies()
 {
     static std::vector<std::string> cached;
-    static bool loaded = false;
-    if (loaded)
-        return cached;
-
-    std::set<std::wstring> families;
-    const ComPtr<IDWriteFactory> factory = GetSharedFontFactory();
-    ComPtr<IDWriteFontCollection> collection;
-    if (factory && SUCCEEDED(factory->GetSystemFontCollection(&collection)) && collection)
-    {
-        const UINT32 count = collection->GetFontFamilyCount();
-        for (UINT32 index = 0; index < count; ++index)
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::set<std::wstring> families;
+        const ComPtr<IDWriteFactory> factory = GetSharedFontFactory();
+        ComPtr<IDWriteFontCollection> collection;
+        if (factory && SUCCEEDED(factory->GetSystemFontCollection(&collection)) && collection)
         {
-            ComPtr<IDWriteFontFamily> family;
-            ComPtr<IDWriteLocalizedStrings> names;
-            if (SUCCEEDED(collection->GetFontFamily(index, &family)) && family &&
-                SUCCEEDED(family->GetFamilyNames(&names)))
+            const UINT32 count = collection->GetFontFamilyCount();
+            for (UINT32 index = 0; index < count; ++index)
             {
-                const std::wstring name = GetPreferredLocalizedFontName(names.Get());
-                if (!name.empty() && name[0] != L'@')
-                    families.insert(name);
+                ComPtr<IDWriteFontFamily> family;
+                ComPtr<IDWriteLocalizedStrings> names;
+                if (SUCCEEDED(collection->GetFontFamily(index, &family)) && family &&
+                    SUCCEEDED(family->GetFamilyNames(&names)))
+                {
+                    const std::wstring name = GetPreferredLocalizedFontName(names.Get());
+                    if (!name.empty() && name[0] != L'@')
+                        families.insert(name);
+                }
             }
         }
-    }
 
-    // Older systems can fail DirectWrite collection creation. Keep the old GDI
-    // enumeration as a fallback, but do not mix it into the normal list: GDI
-    // face names often contain a weight suffix that Chromium cannot match as a
-    // CSS font family.
-    if (families.empty())
-    {
-        HDC hdc = GetDC(nullptr);
-        if (hdc)
+        // Older systems can fail DirectWrite collection creation. Keep the old GDI
+        // enumeration as a fallback, but do not mix it into the normal list: GDI
+        // face names often contain a weight suffix that Chromium cannot match as a
+        // CSS font family.
+        if (families.empty())
         {
-            LOGFONTW probe{};
-            probe.lfCharSet = DEFAULT_CHARSET;
-            EnumFontFamiliesExW(hdc, &probe, EnumSystemFontFamExProc, reinterpret_cast<LPARAM>(&families), 0);
-            ReleaseDC(nullptr, hdc);
+            HDC hdc = GetDC(nullptr);
+            if (hdc)
+            {
+                LOGFONTW probe{};
+                probe.lfCharSet = DEFAULT_CHARSET;
+                EnumFontFamiliesExW(hdc, &probe, EnumSystemFontFamExProc, reinterpret_cast<LPARAM>(&families), 0);
+                ReleaseDC(nullptr, hdc);
+            }
         }
-    }
 
-    cached.reserve(families.size());
-    for (const std::wstring &face : families)
-    {
-        cached.push_back(wstring_to_string(face));
-    }
-    loaded = true;
+        cached.reserve(families.size());
+        for (const std::wstring &face : families)
+        {
+            cached.push_back(wstring_to_string(face));
+        }
+    });
     return cached;
 }

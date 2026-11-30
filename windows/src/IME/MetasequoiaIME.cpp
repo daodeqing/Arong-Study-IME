@@ -248,7 +248,7 @@ CMetasequoiaIME::CMetasequoiaIME()
 
     _pSIPIMEOnOffCompartment = nullptr;
     _dwSIPIMEOnOffCompartmentSinkCookie = 0;
-    _msgWndHandle = nullptr;
+    _msgWndHandle.store(nullptr, std::memory_order_relaxed);
     _themeRegKey = nullptr;
     _themeRegEvent = nullptr;
     _pThemeWatcherThread = nullptr;
@@ -259,7 +259,6 @@ CMetasequoiaIME::CMetasequoiaIME()
     _refCount = 1;
     _pITfFnSearchCandidateProvider = nullptr;
 
-    _msgWndHandle = nullptr;
     _pIpcThread = nullptr;
     _hToTsfWorkerThreadPipe.store(nullptr);
     _workerPipeGeneration.store(0);
@@ -342,8 +341,10 @@ CMetasequoiaIME::~CMetasequoiaIME()
     UnbindNamedpipeFocusState(this);
     if (_pCandidateListUIPresenter)
     {
-        delete _pCandidateListUIPresenter;
+        CCandidateListUIPresenter *pPresenter = _pCandidateListUIPresenter;
         _pCandidateListUIPresenter = nullptr;
+        pPresenter->_EndCandidateList();
+        pPresenter->Release();
     }
     _DrainPendingCandidatePresenterCleanup();
 
@@ -651,7 +652,8 @@ void CMetasequoiaIME::_DrainPendingCandidatePresenterCleanup()
         if (pPresenter)
         {
             PerfTimer deleteTimer;
-            delete pPresenter;
+            pPresenter->_EndCandidateList();
+            pPresenter->Release();
             ++cleanedCount;
         }
     }
@@ -770,7 +772,7 @@ STDAPI_(ULONG) CMetasequoiaIME::Release()
 STDAPI CMetasequoiaIME::ActivateEx(ITfThreadMgr *pThreadMgr, TfClientId tfClientId, DWORD dwFlags)
 {
     _sentencePunctuationKnown = false;
-    _optimisticOutputLanguagePending = false;
+    _optimisticOutputLanguagePendingCount = 0;
     _optimisticOutputLanguageEnglish = false;
     _pThreadMgr = pThreadMgr;
     _pThreadMgr->AddRef();
@@ -821,32 +823,41 @@ STDAPI CMetasequoiaIME::ActivateEx(ITfThreadMgr *pThreadMgr, TfClientId tfClient
         goto ExitError;
     }
 
-    // Register generic window class for message-only window
+    // Register generic window class for message-only window once per DLL lifetime
+    // (unregistered in DllMain DLL_PROCESS_DETACH) so concurrent TSF threads never
+    // race UnregisterClass against CreateWindowEx.
     {
+        EnterCriticalSection(&Global::CS);
         WNDCLASSEX wcex = {};
-        wcex.cbSize = sizeof(WNDCLASSEX);
-        wcex.lpfnWndProc = CMetasequoiaIME_WindowProc;
-        wcex.hInstance = Global::dllInstanceHandle;
-        wcex.lpszClassName = L"ArongStudyImeWorkerWnd";
-        wcex.cbWndExtra = sizeof(LONG_PTR);
-        RegisterClassEx(&wcex);
+        if (!GetClassInfoExW(Global::dllInstanceHandle, L"ArongStudyImeWorkerWnd", &wcex))
+        {
+            wcex = {};
+            wcex.cbSize = sizeof(WNDCLASSEX);
+            wcex.lpfnWndProc = CMetasequoiaIME_WindowProc;
+            wcex.hInstance = Global::dllInstanceHandle;
+            wcex.lpszClassName = L"ArongStudyImeWorkerWnd";
+            wcex.cbWndExtra = sizeof(LONG_PTR);
+            RegisterClassEx(&wcex);
+        }
+        LeaveCriticalSection(&Global::CS);
     }
 
-    _msgWndHandle = CreateWindowEx( //
-        0,                          //
-        L"ArongStudyImeWorkerWnd",  //
-        L"ArongStudyImeWorkerWnd",  //
-        0, 0, 0, 0, 0,              //
-        HWND_MESSAGE,               //
-        nullptr,                    //
-        Global::dllInstanceHandle,  //
+    HWND createdMsgWnd = CreateWindowEx( //
+        0,                               //
+        L"ArongStudyImeWorkerWnd",       //
+        L"ArongStudyImeWorkerWnd",       //
+        0, 0, 0, 0, 0,                   //
+        HWND_MESSAGE,                    //
+        nullptr,                         //
+        Global::dllInstanceHandle,       //
         this);
-    if (!_msgWndHandle)
+    _msgWndHandle.store(createdMsgWnd, std::memory_order_release);
+    if (!createdMsgWnd)
     {
         goto ExitError;
     }
-    SetWindowLongPtr(_msgWndHandle, GWLP_USERDATA, (LONG_PTR)this);
-    Global::msgWndHandle = _msgWndHandle;
+    SetWindowLongPtr(createdMsgWnd, GWLP_USERDATA, (LONG_PTR)this);
+    Global::msgWndHandle = createdMsgWnd;
     _StartThemeRegistryWatcher();
 
     BOOL hasThreadFocus = FALSE;
@@ -1007,12 +1018,47 @@ STDAPI CMetasequoiaIME::Deactivate()
     // closed (or recycled) handle.
     BindNamedpipeWakeEvents(this, nullptr, nullptr);
     _CloseIpcWakeEvents();
-    // Stop callbacks from the previously focused top context before tearing
-    // down the engine and thread manager. Context stack changes can otherwise
-    // re-enter a half-deactivated service.
+    // Unbind TLS focus state and destroy the hidden message window BEFORE
+    // uninitializing TSF sinks and deleting the engine, so no queued worker or
+    // theme window message can dereference a torn-down engine.
+    UnbindNamedpipeFocusState(this);
+    _focusResetPending = false;
+    _activationRequired = false;
+    _focusLossDeferPending = false;
+
+    /* 清理消息窗口 */
+    _StopThemeRegistryWatcher();
+    const HWND msgWnd = _msgWndHandle.exchange(nullptr, std::memory_order_acq_rel);
+    if (msgWnd)
+    {
+        KillTimer(msgWnd, TIMER_CONNECT_ALL_NAMEDPIPE);
+        KillTimer(msgWnd, TIMER_CONNECT_TO_TSF_NAMEDPIPE);
+        KillTimer(msgWnd, TIMER_REFRESH_LANG_BAR_THEME);
+        KillTimer(msgWnd, TIMER_DEFERRED_FOCUS_LOSS);
+        KillTimer(msgWnd, TIMER_FOCUS_STATUS_RESEND);
+        KillTimer(msgWnd, TIMER_FOCUS_CARET_STATE);
+        KillTimer(msgWnd, TIMER_COMMIT_REPLY_POLL);
+        KillTimer(msgWnd, TIMER_SENTENCE_TRANSLATION);
+        // 不同于上面几个：成对标点的重试定时器还带着 _pairedCaretRetryTimerActive
+        // 这一份状态，只 KillTimer 会让标志停在 true，消息窗口重建后就再也装不上
+        // 定时器了，所以走完整的取消路径。
+        KillTimer(msgWnd, TIMER_PAIRED_PUNCTUATION_CARET);
+        _CancelPairedPunctuationCaretMove();
+        SetWindowLongPtr(msgWnd, GWLP_USERDATA, 0);
+        DestroyWindow(msgWnd);
+        if (Global::msgWndHandle == msgWnd)
+        {
+            Global::msgWndHandle = nullptr;
+        }
+    }
+
+    // Stop all TSF callbacks before ending composition and deleting the engine.
     _InitTextEditSink(nullptr);
-    // TODO: 去掉共享内存，只保留命名管道
-    // CloseNamedpipe();
+    _UninitFunctionProviderSink();
+    _UninitThreadFocusSink();
+    _UninitActiveLanguageProfileNotifySink();
+    _UninitKeyEventSink();
+    _UninitThreadMgrEventSink();
 
     ITfContext *pContext = _pContext;
     if (_pContext)
@@ -1023,8 +1069,10 @@ STDAPI CMetasequoiaIME::Deactivate()
 
     if (_pCandidateListUIPresenter)
     {
-        delete _pCandidateListUIPresenter;
+        CCandidateListUIPresenter *pPresenter = _pCandidateListUIPresenter;
         _pCandidateListUIPresenter = nullptr;
+        pPresenter->_EndCandidateList();
+        pPresenter->Release();
 
         _candidateMode = CANDIDATE_NONE;
         _isCandidateWithWildcard = FALSE;
@@ -1035,33 +1083,39 @@ STDAPI CMetasequoiaIME::Deactivate()
         pContext->Release();
     }
 
+    // If _EndComposition was deferred or refused by the host, release any
+    // remaining composition/context references so we never leak COM objects.
+    if (_pComposition)
+    {
+        _pComposition->Release();
+        _pComposition = nullptr;
+    }
+    if (_pContext)
+    {
+        _pContext->Release();
+        _pContext = nullptr;
+    }
+
     _DrainPendingCandidatePresenterCleanup();
+
+    if (_pThreadMgr != nullptr)
+    {
+        CCompartment CompartmentKeyboardOpen(_pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+        CompartmentKeyboardOpen._ClearCompartment();
+
+        CCompartment CompartmentDoubleSingleByte(_pThreadMgr, _tfClientId,
+                                                 Global::MetasequoiaIMEGuidCompartmentDoubleSingleByte);
+        CompartmentDoubleSingleByte._ClearCompartment();
+
+        CCompartment CompartmentPunctuation(_pThreadMgr, _tfClientId, Global::MetasequoiaIMEGuidCompartmentPunctuation);
+        CompartmentPunctuation._ClearCompartment();
+    }
 
     if (_pCompositionProcessorEngine)
     {
         delete _pCompositionProcessorEngine;
         _pCompositionProcessorEngine = nullptr;
     }
-
-    _UninitFunctionProviderSink();
-
-    _UninitThreadFocusSink();
-
-    _UninitActiveLanguageProfileNotifySink();
-
-    _UninitKeyEventSink();
-
-    _UninitThreadMgrEventSink();
-
-    CCompartment CompartmentKeyboardOpen(_pThreadMgr, _tfClientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    CompartmentKeyboardOpen._ClearCompartment();
-
-    CCompartment CompartmentDoubleSingleByte(_pThreadMgr, _tfClientId,
-                                             Global::MetasequoiaIMEGuidCompartmentDoubleSingleByte);
-    CompartmentDoubleSingleByte._ClearCompartment();
-
-    CCompartment CompartmentPunctuation(_pThreadMgr, _tfClientId, Global::MetasequoiaIMEGuidCompartmentPunctuation);
-    CompartmentPunctuation._ClearCompartment();
 
     if (_pThreadMgr != nullptr)
     {
@@ -1076,35 +1130,6 @@ STDAPI CMetasequoiaIME::Deactivate()
         _pDocMgrLastFocused->Release();
         _pDocMgrLastFocused = nullptr;
     }
-
-    /* 清理消息窗口 */
-    _StopThemeRegistryWatcher();
-    if (_msgWndHandle)
-    {
-        KillTimer(_msgWndHandle, TIMER_CONNECT_ALL_NAMEDPIPE);
-        KillTimer(_msgWndHandle, TIMER_CONNECT_TO_TSF_NAMEDPIPE);
-        KillTimer(_msgWndHandle, TIMER_REFRESH_LANG_BAR_THEME);
-        KillTimer(_msgWndHandle, TIMER_DEFERRED_FOCUS_LOSS);
-        KillTimer(_msgWndHandle, TIMER_FOCUS_STATUS_RESEND);
-        KillTimer(_msgWndHandle, TIMER_FOCUS_CARET_STATE);
-        KillTimer(_msgWndHandle, TIMER_COMMIT_REPLY_POLL);
-        // 不同于上面几个：成对标点的重试定时器还带着 _pairedCaretRetryTimerActive
-        // 这一份状态，只 KillTimer 会让标志停在 true，消息窗口重建后就再也装不上
-        // 定时器了，所以走完整的取消路径。
-        _CancelPairedPunctuationCaretMove();
-        DestroyWindow(_msgWndHandle);
-        if (Global::msgWndHandle == _msgWndHandle)
-        {
-            Global::msgWndHandle = nullptr;
-        }
-        _msgWndHandle = nullptr;
-    }
-    UnregisterClass(L"ArongStudyImeWorkerWnd", Global::dllInstanceHandle);
-
-    UnbindNamedpipeFocusState(this);
-    _focusResetPending = false;
-    _activationRequired = false;
-    _focusLossDeferPending = false;
 
     return S_OK;
 }

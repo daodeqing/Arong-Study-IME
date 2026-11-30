@@ -13,6 +13,7 @@
 #include "ipc/ai_context_policy.h"
 #include "ipc/async_request_origin.h"
 #include "ipc/candidate_ui_owner.h"
+#include "ipc/input_key_policy.h"
 #include "defines/defines.h"
 #include "ipc.h"
 #include "defines/globals.h"
@@ -728,16 +729,30 @@ void SyncShuangpinPreeditForms()
     composition.shuangpin_forms_source = composition.segmented_pinyin;
 }
 
-std::wstring BuildCreateWordPipePayload(const std::string &remaining_raw_input_with_cases,
-                                        const std::string &current_word)
+bool PostToMainWindow(UINT msg, WPARAM wparam, LPARAM lparam)
 {
-    // remaining_raw \t committed_word \t display_preedit
+    const HWND hwnd = ::global_hwnd;
+    return hwnd != nullptr && IsWindow(hwnd) && PostMessage(hwnd, msg, wparam, lparam) != FALSE;
+}
+
+bool PostToFtbWindow(UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    const HWND hwnd = ::global_hwnd_ftb;
+    return hwnd != nullptr && IsWindow(hwnd) && PostMessage(hwnd, msg, wparam, lparam) != FALSE;
+}
+
+std::wstring BuildCreateWordPipePayload(const std::string &remaining_raw_input_with_cases,
+                                        const std::string &current_word, const std::wstring &caret_suffix)
+{
+    // remaining_raw \t committed_word \t display_preedit [\t caret]
     // display_preedit matches the candidate-window preedit (汉字 + 剩余分词).
-    // Legacy TSF only reads the first two fields.
+    // Legacy TSF only reads the first two fields. FitCreateWordPipePayload
+    // guarantees the full frame never exceeds CandidateTextCapacity - 1.
     const std::wstring remaining = string_to_wstring(remaining_raw_input_with_cases);
     const std::wstring word = string_to_wstring(CandidateTextForOutput(current_word));
     const std::wstring preedit = BuildTsfPreedit(word, remaining_raw_input_with_cases);
-    return remaining + L'\t' + word + L'\t' + preedit;
+    return FanyImeIpc::FitCreateWordPipePayload(remaining, word, preedit, FanyImePipeLimits::CandidateTextCapacity - 1,
+                                                caret_suffix);
 }
 } // namespace event_listener_detail
 
@@ -827,7 +842,7 @@ std::wstring BuildUiLessPagePayload(const std::wstring &preedit)
 bool SendUiLessCompositionToClient(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id)
 {
     std::wstring preedit;
-    if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
+    if (GlobalSettings::getTsfPreeditStyleCode() == GlobalSettings::TsfPreeditStyleCode::Pinyin)
     {
         preedit = GetTsfPreedit();
     }

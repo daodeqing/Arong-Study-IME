@@ -2,6 +2,7 @@
 #include "log/fanylog.h"
 #include "window/ime_windows.h"
 #include <commctrl.h>
+#include <curl/curl.h>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -135,6 +136,9 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
     InitializeSpdLog();
     // #endif
 
+    // Initialize libcurl once on the main thread before any worker threads start.
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+
     // Initialize config
     InitImeConfig();
     VoiceInput::Initialize();
@@ -230,13 +234,37 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
             (void)HanziPinyin::Engine();
         });
     }
+    if (GetConfiguredSentenceVocabularyEnabled())
+    {
+        FanyNamedPipe::WarmupSentenceVocabularyAsync();
+    }
 
     int ret = CreateCandidateWindow(hInstance);
     if (radical_warmup.joinable())
         radical_warmup.join();
+    FanyNamedPipe::JoinSentenceVocabularyWarmup();
 
     FanyNamedPipe::RegisterStatusSnapshotWindow(nullptr);
 
+    // Stop pipe_worker FIRST (holding queueMutex before setting pipe_running = false)
+    // so it stops dispatching to downstream async services, disconnects pipe clients,
+    // and wakes all ConnectNamedPipe listeners.
+    FanyNamedPipe::StopWorkerThread();
+    pipe_worker.join();
+
+    pipe_listener.join();
+    // To Tsf Pipe
+    to_tsf_pipe_listener.join();
+    to_tsf_worker_thread_pipe_listener.join();
+    aux_pipe_listener.join();
+    tsf_diagnostic_pipe_listener.join();
+    stats_pipe_listener.join();
+    FanyNamedPipe::StopReversePipeMonitor();
+
+    // Shut down neural RescoreWorker and downstream async workers before static
+    // destruction and curl_global_cleanup().
+    neural::RescoreWorker::instance().set_ready_callback({});
+    neural::RescoreWorker::instance().shutdown();
     SentenceTranslation::Stop();
     OutputTranslation::Stop();
     EnglishIme::Stop();
@@ -247,20 +275,15 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
     ClipboardMonitor::Stop();
     VoiceInput::Shutdown();
 
-    pipe_running = false;
-    pipe_queueCv.notify_one();
-    pipe_worker.join();
     FanyNamedPipe::ShutdownDictionaryWriter();
-    pipe_listener.join();
-    // To Tsf Pipe
-    to_tsf_pipe_listener.join();
-    to_tsf_worker_thread_pipe_listener.join();
-    aux_pipe_listener.join();
-    tsf_diagnostic_pipe_listener.join();
-    stats_pipe_listener.join();
     MsimeStats::ShutdownStatsPipe();
 
+    ::CloseNamedPipe();
+    ::CloseToTsfNamedPipe();
+    ::CloseToTsfWorkerThreadNamedPipe();
+    ::CloseAuxNamedPipe();
     ::CloseIpc();
+    curl_global_cleanup();
     CoUninitialize();
     return ret;
 }

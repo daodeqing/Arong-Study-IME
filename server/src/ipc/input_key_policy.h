@@ -420,4 +420,112 @@ inline void DropDanglingSegmentDelimiter(std::string &raw, std::size_t start)
         raw.erase(start - 1, 1);
     }
 }
+
+// Sentence punctuation must never hijack active candidate paging, manual pinyin
+// separators, Shuangpin `;` / helpcode markers, T/V-mode input keys, V-mode
+// Shift+digit selection, or word-to-character extraction.
+constexpr bool IsSentencePunctuationAllowed(bool sentence_mode, bool is_unshifted_paging_key,
+                                            bool is_manual_pinyin_separator, bool is_microsoft_shuangpin_ing_key,
+                                            bool is_mid_sentence_helpcode_marker, bool is_direct_helpcode_slash,
+                                            bool is_date_time_input_key, bool is_v_mode_input_key,
+                                            bool is_v_mode_shift_digit_selection, int word_character_direction)
+{
+    return sentence_mode && !is_unshifted_paging_key && !is_manual_pinyin_separator &&
+           !is_microsoft_shuangpin_ing_key && !is_mid_sentence_helpcode_marker && !is_direct_helpcode_slash &&
+           !is_date_time_input_key && !is_v_mode_input_key && !is_v_mode_shift_digit_selection &&
+           word_character_direction == 0;
+}
+
+// Only append Shift+A..Z / CapsLock+A..Z as uppercase abbreviations in sentence
+// mode when no raw pinyin/English spelling is active (explicit sentence-buffer
+// state). Leaving raw-active uppercase letters to composition edit preserves
+// Shuangpin uppercase helpcodes and mixed-case English (e.g. iPhone).
+constexpr bool ShouldRouteSentenceUppercaseAbbreviation(bool sentence_mode, bool has_selected_word, bool has_raw_input,
+                                                        uint32_t keycode, uint32_t modifiers_down, uint32_t wch)
+{
+    if (!sentence_mode || !has_selected_word || has_raw_input || keycode < static_cast<uint32_t>('A') ||
+        keycode > static_cast<uint32_t>('Z'))
+    {
+        return false;
+    }
+    const uint32_t mods = modifiers_down & kKeyModifierMask;
+    return mods == kModifierShift ||
+           (mods == 0u && wch >= static_cast<uint32_t>('A') && wch <= static_cast<uint32_t>('Z'));
+}
+
+// Guarantees a NeedToCreateWord / CompositionRestored pipe payload never exceeds
+// max_chars (CandidateTextCapacity - 1). Authoritative remaining_raw and word
+// fields are preserved; only the display-only preedit is clipped from the left
+// (keeping the tail near the caret and avoiding split UTF-16 surrogate pairs).
+inline std::wstring FitCreateWordPipePayload(const std::wstring &remaining, const std::wstring &word,
+                                             const std::wstring &preedit, std::size_t max_chars,
+                                             const std::wstring &caret_suffix = {})
+{
+    const std::size_t fixed_size = remaining.size() + 1u + word.size() + 1u + caret_suffix.size();
+    if (fixed_size + preedit.size() <= max_chars)
+    {
+        std::wstring result;
+        result.reserve(fixed_size + preedit.size());
+        result += remaining;
+        result.push_back(L'\t');
+        result += word;
+        result.push_back(L'\t');
+        result += preedit;
+        result += caret_suffix;
+        return result;
+    }
+
+    if (fixed_size <= max_chars)
+    {
+        const std::size_t avail = max_chars - fixed_size;
+        std::wstring clipped_preedit;
+        if (avail > 0u)
+        {
+            const bool add_ellipsis = avail >= 2u;
+            const std::size_t tail_budget = add_ellipsis ? (avail - 1u) : avail;
+            std::size_t start = preedit.size() > tail_budget ? (preedit.size() - tail_budget) : 0u;
+            if (start < preedit.size())
+            {
+                const uint32_t first_unit = static_cast<uint32_t>(preedit[start]);
+                if (first_unit >= 0xDC00u && first_unit <= 0xDFFFu)
+                {
+                    ++start;
+                }
+            }
+            clipped_preedit.reserve(avail);
+            if (add_ellipsis)
+            {
+                clipped_preedit.push_back(static_cast<wchar_t>(0x2026));
+            }
+            clipped_preedit.append(preedit, start, preedit.size() - start);
+        }
+        std::wstring result;
+        result.reserve(fixed_size + clipped_preedit.size());
+        result += remaining;
+        result.push_back(L'\t');
+        result += word;
+        result.push_back(L'\t');
+        result += clipped_preedit;
+        result += caret_suffix;
+        return result;
+    }
+
+    // Extreme fallback: even remaining + word + delimiters exceed max_chars.
+    const std::size_t overhead = 2u + caret_suffix.size();
+    if (overhead >= max_chars)
+    {
+        return caret_suffix.size() <= max_chars ? caret_suffix : std::wstring{};
+    }
+    const std::size_t text_budget = max_chars - overhead;
+    const std::size_t keep_remaining = (std::min)(remaining.size(), text_budget);
+    const std::size_t keep_word = (std::min)(word.size(), text_budget - keep_remaining);
+    std::wstring result;
+    result.reserve(keep_remaining + keep_word + overhead);
+    result.append(remaining, 0u, keep_remaining);
+    result.push_back(L'\t');
+    result.append(word, 0u, keep_word);
+    result.push_back(L'\t');
+    result += caret_suffix;
+    return result;
+}
 } // namespace FanyImeIpc

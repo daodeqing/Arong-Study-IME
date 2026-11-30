@@ -22,6 +22,11 @@ TEST_CASE(CloudTranslationPersistPolicyRejectsUselessGloss)
     REQUIRE(!CloudTranslation::ShouldPersistGloss("a", ""));
     REQUIRE(!CloudTranslation::IsUsableSecret(""));
     REQUIRE(!CloudTranslation::IsUsableSecret("  <YOUR_OWN_TENCENT_SECRET_ID> "));
+    REQUIRE(!CloudTranslation::IsUsableSecret("AKID\r\nX-Injected: 1"));
+    REQUIRE(!CloudTranslation::IsUsableSecret("AKID\nabc"));
+    REQUIRE(!CloudTranslation::IsUsableSecret("AKID\rabc"));
+    REQUIRE(!CloudTranslation::IsUsableSecret(std::string("AKID\0abc", 8)));
+    REQUIRE(!CloudTranslation::IsUsableSecret(std::string("AKID\0", 5)));
     REQUIRE(CloudTranslation::IsUsableSecret(" AKIDabc \n"));
     REQUIRE_EQ(CloudTranslation::TrimSecret(" AKIDabc \r\n"), std::string("AKIDabc"));
 }

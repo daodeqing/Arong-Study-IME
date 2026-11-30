@@ -3,6 +3,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "ai/reasoning_strip.h"
 #include "msime/voice/provider_protocol.h"
 #include "msime/voice/stt_service.h"
 #include "tests/includes/test_framework.h"
@@ -56,5 +57,15 @@ TEST_CASE(polished_text_strips_inline_reasoning_from_model_output)
             threw = true;
         }
         REQUIRE(threw);
+    }
+}
+
+TEST_CASE(ai_reasoning_strip_matches_voice_provider_strip_reasoning)
+{
+    for (const char *sample : {"<think>内心活动</think>\n答案", "<think>a</think><think>b</think>答案",
+                               "<think>被截断的思考", "前置文本<think>被截断", "<think>x</think>\n\n  ",
+                               "<think>x</think>\n<answer_tag> 不该被误删的正文", "普通文本", ""})
+    {
+        REQUIRE_EQ(AiReasoning::Strip(sample), metasequoia::voice::strip_reasoning(sample));
     }
 }

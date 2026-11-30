@@ -1,4 +1,5 @@
 #include "jev_client.h"
+#include "ai/bearer_auth_header.h"
 #include "utils/network_proxy.h"
 
 #include <curl/curl.h>
@@ -80,7 +81,8 @@ Client::~Client() = default;
 std::optional<std::string> Client::Fetch(const std::string &endpoint, const std::string &token,
                                          const std::string &payload, const std::function<bool()> &cancelled)
 {
-    if (endpoint != kEndpoint || token.empty() || (cancelled && cancelled()))
+    const auto authorization = BearerAuthHeader::ForToken(token);
+    if (endpoint != kEndpoint || !authorization || (cancelled && cancelled()))
         return std::nullopt;
     // Reuse retains TLS connections; no API key or text is logged.
     auto *easy = impl_->easy;
@@ -91,7 +93,7 @@ std::optional<std::string> Client::Fetch(const std::string &endpoint, const std:
     std::string response;
     curl_slist *raw_headers = nullptr;
     raw_headers = curl_slist_append(raw_headers, "Content-Type: application/json");
-    raw_headers = curl_slist_append(raw_headers, ("Authorization: Bearer " + token).c_str());
+    raw_headers = curl_slist_append(raw_headers, authorization->c_str());
     const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw_headers, curl_slist_free_all);
     curl_easy_setopt(easy, CURLOPT_URL, kEndpoint);
     NetworkProxy::ApplyToCurl(easy);

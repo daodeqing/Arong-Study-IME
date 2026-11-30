@@ -1,4 +1,5 @@
 #include "tests/includes/test_framework.h"
+#include "ai/chat_completions.h"
 #include "cloud/sentence_translation.h"
 
 TEST_CASE(sentence_translation_requests_complete_sentence_instead_of_dictionary_gloss)
@@ -107,4 +108,50 @@ TEST_CASE(sentence_translation_presets_cover_daily_academic_creative_and_custom_
     const auto translated_cfg = AiTranslation::FromConfiguredTranslation(snapshot);
     const auto request = SentenceTranslation::detail::BuildRequest(translated_cfg, "该结果提示两者可能相关。");
     REQUIRE(request["messages"][0]["content"].get<std::string>().find("precise academic English") != std::string::npos);
+}
+
+TEST_CASE(sentence_translation_strips_reasoning_tags_before_parsing)
+{
+    REQUIRE_EQ(SentenceTranslation::detail::ParseResult("<think>先分析句子意思</think>\nI am very happy today."),
+               std::string("I am very happy today."));
+    REQUIRE_EQ(SentenceTranslation::detail::ParseResult("<think>Let me translate this.</think>\nI am happy."),
+               std::string("I am happy."));
+    REQUIRE(SentenceTranslation::detail::ParseResult("<think>unclosed reasoning").empty());
+    REQUIRE(SentenceTranslation::detail::ParseResult("<think>only thinking</think>\n   ").empty());
+    REQUIRE_EQ(SentenceTranslation::detail::ParseResult(R"(<think>思考</think>{"translation":"Hello world."})"),
+               std::string("Hello world."));
+    REQUIRE_EQ(SentenceTranslation::detail::ParseResult(
+                   "<think>reasoning</think>\n```json\n{\"translation\":\"Good morning.\"}\n```"),
+               std::string("Good morning."));
+}
+
+TEST_CASE(chat_completions_accepts_null_and_case_insensitive_stop_or_end_turn)
+{
+    const auto accepted_null =
+        ChatCompletions::detail::ParseContent(R"({"choices":[{"finish_reason":null,"message":{"content":"Hello."}}]})");
+    REQUIRE(accepted_null.has_value());
+    REQUIRE_EQ(*accepted_null, std::string("Hello."));
+
+    for (const char *reason : {"stop", "STOP", "Stop", "end_turn", "END_TURN", "End_Turn"})
+    {
+        const std::string body =
+            std::string(R"({"choices":[{"finish_reason":")") + reason + R"(","message":{"content":"Accepted."}}]})";
+        const auto parsed = ChatCompletions::detail::ParseContent(body);
+        REQUIRE(parsed.has_value());
+        REQUIRE_EQ(*parsed, std::string("Accepted."));
+    }
+
+    const auto omitted = ChatCompletions::detail::ParseContent(R"({"choices":[{"message":{"content":"Legacy."}}]})");
+    REQUIRE(omitted.has_value());
+    REQUIRE_EQ(*omitted, std::string("Legacy."));
+
+    for (const char *rejected_json :
+         {R"({"choices":[{"finish_reason":"length","message":{"content":"Partial"}}]})",
+          R"({"choices":[{"finish_reason":"content_filter","message":{"content":"Filtered"}}]})",
+          R"({"choices":[{"finish_reason":"tool_calls","message":{"content":"Tool"}}]})",
+          R"({"choices":[{"finish_reason":"","message":{"content":"Empty"}}]})",
+          R"({"choices":[{"finish_reason":0,"message":{"content":"Numeric"}}]})"})
+    {
+        REQUIRE(!ChatCompletions::detail::ParseContent(rejected_json).has_value());
+    }
 }

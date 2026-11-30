@@ -1,0 +1,151 @@
+#include "core/config.h"
+#include "core/prompt_presets.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <string>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+int g_failures = 0;
+
+void Expect(bool cond, const char *expr, int line) {
+    if (!cond) {
+        std::cerr << "FAIL at line " << line << ": " << expr << "\n";
+        ++g_failures;
+    }
+}
+
+#define EXPECT(expr) Expect(static_cast<bool>(expr), #expr, __LINE__)
+
+} // namespace
+
+int main() {
+    using namespace arong_study;
+
+    const std::filesystem::path temp_dir =
+        std::filesystem::temp_directory_path() / ("arong-config-test-" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+
+    Config original;
+    original.sentence_translation = true;
+    original.sentence_vocabulary = false;
+    original.page_size = 7;
+    original.schema = "shuangpin";
+    original.shuangpin_schema = "sogou";
+    original.default_output_english = false;
+    original.punctuation_lock = "english";
+    original.fuzzy_pinyin = true;
+    original.provider = "deepseek";
+    original.endpoint = "https://api.deepseek.com/v1";
+    original.token = "sk-live-secret-token-1234";
+    original.model = "deepseek-chat";
+    original.prompt_id = "custom_2";
+    original.prompt_custom_2 = "Translate with \"quotes\" and\nnewlines.";
+    original.connect_timeout_ms = 3000;
+    original.request_timeout_ms = 45000;
+    original.debounce_ms = 150;
+    original.proxy_mode = "custom";
+    original.proxy_server = "http://127.0.0.1:7890";
+
+    const std::filesystem::path cfg_path = temp_dir / "nested" / "config.toml";
+    std::string err;
+    EXPECT(SaveConfigAtomic(cfg_path, original, &err));
+    EXPECT(err.empty());
+
+#ifndef _WIN32
+    struct stat st {};
+    EXPECT(::stat(cfg_path.c_str(), &st) == 0);
+    EXPECT((st.st_mode & 0777) == 0600);
+#endif
+
+    const Config loaded = LoadConfig(cfg_path, &err);
+    EXPECT(err.empty());
+    EXPECT(loaded == original);
+
+    // Clamping & BOM + multiline TOML parsing
+    const std::string raw_toml = "\xEF\xBB\xBF"
+                                 "[general]\n"
+                                 "page_size = 99 # out of bounds\n"
+                                 "sentence_translation = true\n"
+                                 "[ai_assistant]\n"
+                                 "prompt_id = \"custom_1\"\n"
+                                 "prompt_custom_1 = \"\"\"\n"
+                                 "Line one\n"
+                                 "Line two\n"
+                                 "\"\"\"\n"
+                                 "debounce_ms = -50\n";
+    const Config parsed = ParseConfigToml(raw_toml);
+    EXPECT(parsed.page_size == 9);
+    EXPECT(parsed.sentence_translation);
+    EXPECT(parsed.debounce_ms == 0);
+    EXPECT(prompts::ResolvePrompt(parsed) == "Line one\nLine two");
+
+    // Built-in presets & fallback
+    EXPECT(prompts::IsBuiltinPromptId("daily"));
+    EXPECT(prompts::IsBuiltinPromptId("academic"));
+    EXPECT(prompts::IsValidPromptId("custom_3"));
+    EXPECT(!prompts::IsValidPromptId("nonexistent"));
+
+    Config empty_custom;
+    empty_custom.prompt_id = "custom_1";
+    EXPECT(prompts::ResolvePrompt(empty_custom) == prompts::BuiltinPresets()[0].prompt);
+
+    // API usability rules (loopback allows empty token; remote requires real secret)
+    Config local_cfg;
+    local_cfg.endpoint = "http://127.0.0.1:8317/v1";
+    local_cfg.model = "qwen3";
+    local_cfg.token = "";
+    EXPECT(IsUsableApiConfig(local_cfg));
+
+    Config remote_cfg;
+    remote_cfg.endpoint = "https://api.openai.com/v1";
+    remote_cfg.model = "gpt-5-mini";
+    remote_cfg.token = "YOUR_API_KEY";
+    EXPECT(!IsUsableSecret(remote_cfg.token));
+    EXPECT(!IsUsableApiConfig(remote_cfg));
+    remote_cfg.token = "sk-real-key-9999";
+    EXPECT(IsUsableApiConfig(remote_cfg));
+
+    // Strict config loading distinguishes NotFound vs Loaded vs Error (unreadable / directory)
+    {
+        Config probe;
+        std::string strict_err;
+        EXPECT(LoadConfigStrict(temp_dir / "does-not-exist.toml", &probe, &strict_err) == ConfigLoadStatus::NotFound);
+        EXPECT(LoadConfigStrict(cfg_path, &probe, &strict_err) == ConfigLoadStatus::Loaded);
+        EXPECT(probe == original);
+
+        const std::filesystem::path dir_as_cfg = temp_dir / "dir_not_a_file";
+        std::filesystem::create_directories(dir_as_cfg, ec);
+        strict_err.clear();
+        EXPECT(LoadConfigStrict(dir_as_cfg, &probe, &strict_err) == ConfigLoadStatus::Error);
+        EXPECT(!strict_err.empty());
+
+#ifndef _WIN32
+        if (::geteuid() != 0) {
+            const std::filesystem::path unreadable = temp_dir / "unreadable.toml";
+            EXPECT(SaveConfigAtomic(unreadable, original, &strict_err));
+            EXPECT(::chmod(unreadable.c_str(), 0) == 0);
+            strict_err.clear();
+            EXPECT(LoadConfigStrict(unreadable, &probe, &strict_err) == ConfigLoadStatus::Error);
+            EXPECT(!strict_err.empty());
+            ::chmod(unreadable.c_str(), 0600);
+        }
+#endif
+    }
+
+    std::filesystem::remove_all(temp_dir, ec);
+
+    if (g_failures != 0) {
+        return EXIT_FAILURE;
+    }
+    std::cout << "test_config passed\n";
+    return EXIT_SUCCESS;
+}
