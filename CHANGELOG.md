@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.19（2026-11-30）
+
+### Omarchy Linux 适配版（PR #26）
+
+- 新增原生 C++20 Omarchy / Arch Linux 版本（`omarchy/`）：Fcitx5 + LibIME 输入引擎插件（`libarongstudy.so`）、零轮询 `sd-bus` 控制端 `arong-studyctl`（`--enable` / `--disable` / `--rollback` / `watch` / `--waybar` / `--config` / `--test-api` / `--doctor`）、内存映射 `ACET v1` CET-4/6 词库、防抖整句翻译与 Omarchy 4 Quattro 顶栏插件（含 SHA-256 校验安装脚本与 Arch `PKGBUILD` / 云端 CI 打包）。
+
+### 核心全链路加固与低开销优化（PR #27）
+
+- **Windows TSF DLL**：消除候选列表悬空内存访问、COM 引用计数与句柄泄漏、`/Zc:threadSafeInit-` 静态初始化竞态与不安全卸载顺序；改进能力感知的 Shift 标点同步、`SwitchToEnglish` 先上屏后切英文及有界非阻塞命名管道读写。
+- **Server 与设置**：以原子不可变快照替代多线程配置热重载裸指针，消除竞争导致的崩溃；彻底淘汰 50Hz×2N 每客户端管道轮询线程，收敛为单线程事件监控；300ms 定时检查改用文件 `mtime` 短路；完善 TOML 注释与多行字符串感知解析、四处配置键全对齐、线程局部 `CURL` 连接复用与只读共享 `cet.json` 词库；修复设置页定时器 UAF 与优雅退出/重启链路。
+- **Engine 与 Direct2D UI**：加固 `RescoreWorker`、`UserDict`（`SRWLOCK`）、`GramDb`（边界校验与 POSIX `mmap`）、`SentenceModel`（`.safetensors`/JSON 校验）、无异常 UTF-8/UTF-16 解码与 SQLite 参数化访问；修复 `msimeui` 悬空 `Visual*` 指针、字体/排版缓存锁与设备丢失重绘。
+
 ## 未发布
 
 - 输入英文候选时，在下方显示中文释义、音标、词性及 CET-4/CET-6 说明；沿用本地词库，不增加在线请求。
