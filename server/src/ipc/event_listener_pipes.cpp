@@ -43,7 +43,12 @@ class ScopedPipeClientHandler
 
     ~ScopedPipeClientHandler()
     {
-        EndPipeClientHandler(handler_id_);
+        EndPipeClientHandler(handler_id_, disconnect_on_end_);
+    }
+
+    void ReleaseWithoutDisconnect()
+    {
+        disconnect_on_end_ = false;
     }
 
     ScopedPipeClientHandler(const ScopedPipeClientHandler &) = delete;
@@ -51,6 +56,7 @@ class ScopedPipeClientHandler
 
   private:
     uint64_t handler_id_ = 0;
+    bool disconnect_on_end_ = true;
 };
 
 bool SetPipeWaitMode(HANDLE pipe, bool wait)
@@ -631,7 +637,7 @@ class ReversePipeMonitor
 
 ReversePipeMonitor g_reverse_pipe_monitor;
 
-void CompleteReversePipeRegistration(HANDLE clientPipe, UINT pipeRole, const FanyImePipeHello &hello)
+bool CompleteReversePipeRegistration(HANDLE clientPipe, UINT pipeRole, const FanyImePipeHello &hello)
 {
     HANDLE monitorPipeRaw = INVALID_HANDLE_VALUE;
     if (!DuplicateHandle(GetCurrentProcess(), clientPipe, GetCurrentProcess(), &monitorPipeRaw, 0, FALSE,
@@ -661,7 +667,7 @@ void CompleteReversePipeRegistration(HANDLE clientPipe, UINT pipeRole, const Fan
     {
         DisconnectNamedPipe(clientPipe);
         CloseHandle(clientPipe);
-        return;
+        return false;
     }
 
     if (!monitorPipe)
@@ -669,10 +675,11 @@ void CompleteReversePipeRegistration(HANDLE clientPipe, UINT pipeRole, const Fan
         const PipeClientUnregisterResult result =
             UnregisterPipeClientHandle(hello.client_id, pipeRole, clientPipe, registrationId);
         FanyNamedPipe::EnqueuePipeSessionInvalidatedTask(hello.client_id, result.deactivation_epoch);
-        return;
+        return false;
     }
 
     g_reverse_pipe_monitor.Register(hello.client_id, pipeRole, registrationId, clientPipe, std::move(monitorPipe));
+    return true;
 }
 
 void ReversePipeHandshakeThread(HANDLE clientPipe, UINT pipeRole, uint64_t handlerId)
@@ -686,7 +693,13 @@ void ReversePipeHandshakeThread(HANDLE clientPipe, UINT pipeRole, uint64_t handl
         CloseHandle(clientPipe);
         return;
     }
-    CompleteReversePipeRegistration(clientPipe, pipeRole, hello);
+    if (CompleteReversePipeRegistration(clientPipe, pipeRole, hello))
+    {
+        // Ownership of clientPipe now lives in PipeEndpoint + ReversePipeMonitor;
+        // do not call DisconnectNamedPipe on the duplicated control handle when
+        // this short-lived handshake thread exits.
+        handler.ReleaseWithoutDisconnect();
+    }
 }
 
 void AcceptReversePipeClient(HANDLE clientPipe, UINT pipeRole)

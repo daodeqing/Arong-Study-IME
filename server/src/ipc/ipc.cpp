@@ -146,6 +146,15 @@ class PipeControlHandle
         }
     }
 
+    // Relinquish ownership of a live pipe handle (e.g. after a reverse-pipe
+    // handshake hands the pipe off to PipeEndpoint + ReversePipeMonitor) so
+    // destruction closes only this duplicate handle without disconnecting the
+    // active client session.
+    void ReleaseWithoutDisconnect()
+    {
+        disconnected_.store(true);
+    }
+
   private:
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
     std::atomic_bool disconnected_ = false;
@@ -709,7 +718,7 @@ uint64_t BeginPipeClientHandler(HANDLE pipe)
     return handlerId;
 }
 
-void EndPipeClientHandler(uint64_t handler_id)
+void EndPipeClientHandler(uint64_t handler_id, bool disconnect)
 {
     if (handler_id == 0)
     {
@@ -730,6 +739,10 @@ void EndPipeClientHandler(uint64_t handler_id)
         {
             --g_active_pipe_handler_count;
         }
+    }
+    if (!disconnect && control)
+    {
+        control->ReleaseWithoutDisconnect();
     }
     g_pipe_handlers_cv.notify_all();
 }
