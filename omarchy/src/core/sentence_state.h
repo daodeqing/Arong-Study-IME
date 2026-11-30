@@ -35,6 +35,7 @@ struct SentenceAction {
     std::uint64_t watchdog_request_id = 0;
     bool cancel_watchdog = false;
     bool clear_composition = false;
+    bool rejected = false;
     std::string notice;
 };
 
@@ -88,6 +89,7 @@ public:
     SentenceAction HandleEnter(bool api_usable);
     SentenceAction HandleCtrlEnter();
     SentenceAction ToggleShift();
+    SentenceAction InvalidateTranslation();
     SentenceAction CancelPending();
     SentenceAction Reset();
 

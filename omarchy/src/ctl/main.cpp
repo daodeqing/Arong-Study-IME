@@ -1103,14 +1103,12 @@ bool SetControllerGroupInfo(sd_bus *bus, const std::string &group, const std::st
     return true;
 }
 
-bool ControllerGroupHasArongStudy(sd_bus *bus) {
-    std::string group;
-    std::string layout;
+bool IsArongStudyConfigured(sd_bus *bus, const std::filesystem::path &fcitx_profile) {
     std::vector<ImEntry> items;
-    if (!QueryControllerGroupInfo(bus, &group, &layout, &items)) {
-        return false;
+    if (bus != nullptr && QueryControllerGroupInfo(bus, nullptr, nullptr, &items)) {
+        return std::any_of(items.begin(), items.end(), [](const ImEntry &e) { return e.name == "arongstudy"; });
     }
-    return std::any_of(items.begin(), items.end(), [](const ImEntry &e) { return e.name == "arongstudy"; });
+    return ProfileHasArongStudy(fcitx_profile);
 }
 
 nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann::json *signal_payload,
@@ -1139,8 +1137,7 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
     if (have_arong_dbus) {
         active = engine_json.value("active", false);
         im_name = engine_json.value("im", std::string{});
-        configured =
-            (bus != nullptr && ControllerGroupHasArongStudy(bus)) || ProfileHasArongStudy(fcitx_profile) || active;
+        configured = IsArongStudyConfigured(bus, fcitx_profile) || active;
         if (last_active_cache != nullptr) {
             *last_active_cache = active;
         }
@@ -1148,7 +1145,7 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
         int state = 0;
         if (QueryControllerStateAndIm(bus, &state, &im_name)) {
             fcitx_running = true;
-            configured = ControllerGroupHasArongStudy(bus) || ProfileHasArongStudy(fcitx_profile);
+            configured = IsArongStudyConfigured(bus, fcitx_profile);
             if (state == 0 && last_active_cache != nullptr && last_active_cache->has_value()) {
                 // Prevent Wayland bar-click focus loss from flickering cn -> en -> cn.
                 active = **last_active_cache;
@@ -1500,12 +1497,6 @@ bool CreateFcitxBackup(const std::filesystem::path &fcitx_dir, const std::filesy
     std::error_code ec;
     const bool has_cfg = std::filesystem::is_regular_file(cfg_src, ec);
     const bool has_prof = std::filesystem::is_regular_file(prof_src, ec);
-    if (!has_cfg && !has_prof) {
-        if (backup_dir_out != nullptr) {
-            backup_dir_out->clear();
-        }
-        return true;
-    }
 
     const std::filesystem::path backups_root = state_dir / "backups";
     std::filesystem::create_directories(backups_root, ec);
@@ -1531,10 +1522,14 @@ bool CreateFcitxBackup(const std::filesystem::path &fcitx_dir, const std::filesy
         return false;
     }
 
-    if (has_cfg && !CopyFileAtomic(cfg_src, target_dir / "config", error_out)) {
-        return false;
-    }
-    if (has_prof && !CopyFileAtomic(prof_src, target_dir / "profile", error_out)) {
+    const nlohmann::json manifest = {
+        {"config", has_cfg},
+        {"profile", has_prof},
+    };
+    if ((has_cfg && !CopyFileAtomic(cfg_src, target_dir / "config", error_out)) ||
+        (has_prof && !CopyFileAtomic(prof_src, target_dir / "profile", error_out)) ||
+        !WriteFileAtomic(target_dir / "manifest.json", manifest.dump() + "\n", S_IRUSR | S_IWUSR, error_out)) {
+        std::filesystem::remove_all(target_dir, ec);
         return false;
     }
     if (backup_dir_out != nullptr) {
@@ -1745,7 +1740,8 @@ int RunRollbackCommand(const Options &opts) {
             continue;
         }
         const auto &dir = entry.path();
-        if (std::filesystem::is_regular_file(dir / "config", ec) ||
+        if (std::filesystem::is_regular_file(dir / "manifest.json", ec) ||
+            std::filesystem::is_regular_file(dir / "config", ec) ||
             std::filesystem::is_regular_file(dir / "profile", ec)) {
             candidates.push_back(dir);
         }
@@ -1762,16 +1758,48 @@ int RunRollbackCommand(const Options &opts) {
         return 0;
     }
 
+    bool has_manifest = false;
+    bool manifest_has_cfg = false;
+    bool manifest_has_prof = false;
+    if (std::filesystem::is_regular_file(latest / "manifest.json", ec)) {
+        std::string manifest_raw;
+        if (ReadFileToString(latest / "manifest.json", &manifest_raw)) {
+            const auto parsed = nlohmann::json::parse(manifest_raw, nullptr, false);
+            if (!parsed.is_discarded() && parsed.is_object()) {
+                has_manifest = true;
+                manifest_has_cfg = parsed.value("config", false);
+                manifest_has_prof = parsed.value("profile", false);
+            }
+        }
+    }
+
     std::string err;
-    if (std::filesystem::is_regular_file(latest / "config", ec)) {
+    const bool restore_cfg = has_manifest ? manifest_has_cfg : std::filesystem::is_regular_file(latest / "config", ec);
+    const bool restore_prof =
+        has_manifest ? manifest_has_prof : std::filesystem::is_regular_file(latest / "profile", ec);
+
+    if (restore_cfg) {
         if (!CopyFileAtomic(latest / "config", fcitx_dir / "config", &err)) {
             std::cerr << "arong-studyctl: failed restoring config: " << err << '\n';
             return 1;
         }
+    } else if (has_manifest) {
+        std::filesystem::remove(fcitx_dir / "config", ec);
+        if (ec) {
+            std::cerr << "arong-studyctl: failed removing newly created config: " << ec.message() << '\n';
+            return 1;
+        }
     }
-    if (std::filesystem::is_regular_file(latest / "profile", ec)) {
+
+    if (restore_prof) {
         if (!CopyFileAtomic(latest / "profile", fcitx_dir / "profile", &err)) {
             std::cerr << "arong-studyctl: failed restoring profile: " << err << '\n';
+            return 1;
+        }
+    } else if (has_manifest) {
+        std::filesystem::remove(fcitx_dir / "profile", ec);
+        if (ec) {
+            std::cerr << "arong-studyctl: failed removing newly created profile: " << ec.message() << '\n';
             return 1;
         }
     }
@@ -1818,11 +1846,15 @@ int RunToggleCommand(const Options &opts) {
 }
 
 int RunToggleOutputCommand(const Options &opts) {
-    BusPtr bus = OpenUserBus();
+    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would toggle output mode (default_output_english) for " << cfg_path << '\n';
+        return 0;
+    }
+    BusPtr bus = opts.config_root.empty() ? OpenUserBus() : nullptr;
     if (bus && CallArongStudyVoid(bus.get(), "ToggleOutputMode")) {
         return 0;
     }
-    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
     arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
     cfg.default_output_english = !cfg.default_output_english;
     std::string err;
@@ -1837,11 +1869,15 @@ int RunToggleOutputCommand(const Options &opts) {
 }
 
 int RunToggleSentenceCommand(const Options &opts) {
-    BusPtr bus = OpenUserBus();
+    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would toggle sentence_translation for " << cfg_path << '\n';
+        return 0;
+    }
+    BusPtr bus = opts.config_root.empty() ? OpenUserBus() : nullptr;
     if (bus && CallArongStudyVoid(bus.get(), "ToggleSentenceTranslation")) {
         return 0;
     }
-    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
     arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
     cfg.sentence_translation = !cfg.sentence_translation;
     std::string err;
@@ -1893,6 +1929,12 @@ int RunSetStartupCommand(const Options &opts) {
     const auto fcitx_cfg = ResolveFcitxConfigPath(opts);
     const auto state_dir = arong_study::DefaultStateDir(opts.state_root);
 
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would back up Fcitx5 config into " << (state_dir / "backups")
+                  << " and set ActiveByDefault=" << (lang == "cn" ? "True" : "False") << " in " << fcitx_cfg << '\n';
+        return 0;
+    }
+
     std::string err;
     std::filesystem::path backup_dir;
     if (!CreateFcitxBackup(fcitx_dir, state_dir, &backup_dir, &err)) {
@@ -1919,6 +1961,10 @@ int RunSetPromptCommand(const Options &opts) {
     }
 
     const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would set prompt_id=\"" << preset << "\" in " << cfg_path << '\n';
+        return 0;
+    }
     arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
     cfg.prompt_id = preset;
     std::string err;
@@ -1949,6 +1995,11 @@ int RunSetCetCommand(const Options &opts) {
     }
 
     const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would set sentence_vocabulary=" << (enabled ? "true" : "false") << " in " << cfg_path
+                  << '\n';
+        return 0;
+    }
     arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
     cfg.sentence_vocabulary = enabled;
     std::string err;
@@ -2321,8 +2372,7 @@ int RunDoctorCommand(const Options &opts) {
         fail("Addon binary", "libarongstudy.so not found in standard Fcitx5 addon directories");
     }
 
-    const bool in_group =
-        (bus && ControllerGroupHasArongStudy(bus.get())) || ProfileHasArongStudy(ResolveFcitxProfilePath(opts));
+    const bool in_group = IsArongStudyConfigured(bus.get(), ResolveFcitxProfilePath(opts));
     if (in_group) {
         ok("Fcitx5 group", "'arongstudy' is enabled in active input-method group");
     } else {

@@ -119,17 +119,32 @@ void SentenceTranslator::Stop() {
 }
 
 void SentenceTranslator::UpdateConfig(Config config) {
-    std::lock_guard lock(mutex_);
-    if (ConfigChangedCacheScope(config_, config)) {
-        cache_.clear();
-        cache_bytes_ = 0;
+    bool invalidated = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (ConfigChangedCacheScope(config_, config)) {
+            cache_.clear();
+            cache_bytes_ = 0;
+            has_job_ = false;
+            pending_job_ = {};
+            config_generation_.fetch_add(1, std::memory_order_acq_rel);
+            invalidated = true;
+        }
+        config_ = std::move(config);
     }
-    config_ = std::move(config);
+    if (invalidated) {
+        cv_.notify_all();
+    }
 }
 
 void SentenceTranslator::SetCetDictionary(const CetDictionary *cet_dict) {
     std::lock_guard lock(mutex_);
-    cet_dict_ = cet_dict;
+    if (cet_dict_ != cet_dict) {
+        cet_dict_ = cet_dict;
+        for (auto &entry : cache_) {
+            entry.vocabulary.clear();
+        }
+    }
 }
 
 void SentenceTranslator::Cancel() {
@@ -137,6 +152,7 @@ void SentenceTranslator::Cancel() {
         std::lock_guard lock(mutex_);
         has_job_ = false;
         pending_job_ = {};
+        in_flight_callback_ = {};
         active_revision_.fetch_add(1, std::memory_order_acq_rel);
     }
     cv_.notify_all();
@@ -168,15 +184,22 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
             immediate_cb = std::move(on_result);
             deliver_immediately = true;
         } else {
+            const std::uint64_t cur_gen = config_generation_.load(std::memory_order_acquire);
             if (!retry) {
                 const auto hit = std::find_if(cache_.begin(), cache_.end(),
                                               [&](const CachedEntry &entry) { return entry.source == source; });
                 if (hit != cache_.end()) {
+                    if (config_.sentence_vocabulary && hit->vocabulary.empty() && cet_dict_ != nullptr &&
+                        cet_dict_->IsLoaded()) {
+                        hit->vocabulary = cet_dict_->Select(hit->translation, 5);
+                    }
                     immediate_result.revision = revision;
                     immediate_result.source = source;
                     immediate_result.phase = TranslationPhase::Ready;
                     immediate_result.translation = hit->translation;
-                    immediate_result.vocabulary = hit->vocabulary;
+                    if (config_.sentence_vocabulary) {
+                        immediate_result.vocabulary = hit->vocabulary;
+                    }
                     immediate_result.cache_hit = true;
                     // Move hit to LRU back
                     CachedEntry promoted = std::move(*hit);
@@ -191,14 +214,24 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
             }
 
             if (!deliver_immediately && running_) {
-                const int delay_ms = immediate ? 0 : std::clamp(config_.debounce_ms, 0, 2000);
-                pending_job_ = PendingJob{
-                    revision,
-                    std::move(source),
-                    std::move(on_result),
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms),
-                };
-                has_job_ = true;
+                if (in_flight_active_ && in_flight_revision_ == revision && in_flight_generation_ == cur_gen &&
+                    in_flight_source_ == source) {
+                    // Coalesce with the already in-flight request for the exact same (revision, generation, source)
+                    // instead of issuing a duplicate HTTP call.
+                    in_flight_callback_ = std::move(on_result);
+                    has_job_ = false;
+                    pending_job_ = {};
+                } else {
+                    const int delay_ms = immediate ? 0 : std::clamp(config_.debounce_ms, 0, 2000);
+                    pending_job_ = PendingJob{
+                        revision,
+                        cur_gen,
+                        std::move(source),
+                        std::move(on_result),
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms),
+                    };
+                    has_job_ = true;
+                }
             }
         }
     }
@@ -418,10 +451,15 @@ void SentenceTranslator::WorkerLoop() {
             has_job_ = false;
             cfg_snapshot = config_;
             cet_snapshot = cet_dict_;
-        }
-
-        if (active_revision_.load(std::memory_order_acquire) != job.revision) {
-            continue;
+            if (active_revision_.load(std::memory_order_acquire) != job.revision ||
+                config_generation_.load(std::memory_order_acquire) != job.generation) {
+                continue;
+            }
+            in_flight_active_ = true;
+            in_flight_revision_ = job.revision;
+            in_flight_generation_ = job.generation;
+            in_flight_source_ = job.source;
+            in_flight_callback_ = std::move(job.callback);
         }
 
         const auto started = std::chrono::steady_clock::now();
@@ -434,10 +472,13 @@ void SentenceTranslator::WorkerLoop() {
             const std::string token = ResolveApiKey(cfg_snapshot);
             const std::string payload = BuildRequestBody(cfg_snapshot, job.source).dump();
             const std::uint64_t expected_rev = job.revision;
+            const std::uint64_t expected_gen = job.generation;
 
-            const auto raw_response = transport_(endpoint, token, payload, cfg_snapshot, [this, expected_rev] {
-                return active_revision_.load(std::memory_order_acquire) != expected_rev;
-            });
+            const auto raw_response =
+                transport_(endpoint, token, payload, cfg_snapshot, [this, expected_rev, expected_gen] {
+                    return active_revision_.load(std::memory_order_acquire) != expected_rev ||
+                           config_generation_.load(std::memory_order_acquire) != expected_gen;
+                });
 
             if (raw_response.has_value()) {
                 const std::string content = ExtractAssistantContent(*raw_response);
@@ -463,9 +504,14 @@ void SentenceTranslator::WorkerLoop() {
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
 
         bool should_deliver = false;
+        ResultCallback delivery_cb;
         {
             std::lock_guard lock(mutex_);
-            if (running_ && active_revision_.load(std::memory_order_acquire) == job.revision) {
+            in_flight_active_ = false;
+            in_flight_source_.clear();
+            delivery_cb = std::move(in_flight_callback_);
+            if (running_ && active_revision_.load(std::memory_order_acquire) == job.revision &&
+                config_generation_.load(std::memory_order_acquire) == job.generation) {
                 if (result.phase == TranslationPhase::Ready) {
                     PutCacheLocked(result.source, result.translation, result.vocabulary);
                 }
@@ -473,8 +519,8 @@ void SentenceTranslator::WorkerLoop() {
             }
         }
 
-        if (should_deliver && job.callback) {
-            job.callback(std::move(result));
+        if (should_deliver && delivery_cb) {
+            delivery_cb(std::move(result));
         }
     }
 }

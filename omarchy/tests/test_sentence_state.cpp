@@ -127,11 +127,35 @@ int main() {
             chunk += "中";
         }
         EXPECT(st.AddSelection(chunk).notice.empty());
-        EXPECT(st.AddSelection(chunk).notice.empty());
+        EXPECT(!st.AddSelection(chunk).rejected);
         EXPECT(st.CodepointLength() == 80);
         const auto overflow = st.AddSelection("文");
+        EXPECT(overflow.rejected);
         EXPECT(!overflow.notice.empty());
         EXPECT(st.CodepointLength() == 80);
+    }
+
+    // 5b. InvalidateTranslation bumps revision, clears stale preview, and re-requests
+    {
+        SentenceState st(true, true);
+        st.AddSelection("测试句子");
+        const std::uint64_t rev1 = st.Revision();
+        st.OnTranslationResult(rev1, "测试句子", TranslationPhase::Ready, "Test sentence.", {});
+        EXPECT(st.Phase() == TranslationPhase::Ready);
+        EXPECT(st.Translation() == "Test sentence.");
+
+        const auto inv = st.InvalidateTranslation();
+        EXPECT(st.Revision() > rev1);
+        EXPECT(st.Phase() == TranslationPhase::Pending);
+        EXPECT(st.Translation().empty());
+        EXPECT(inv.request_translation);
+        EXPECT(inv.request_retry);
+        EXPECT(inv.translation_source == "测试句子");
+
+        // Stale pre-invalidation result is ignored
+        const auto stale = st.OnTranslationResult(rev1, "测试句子", TranslationPhase::Ready, "Old preset.", {});
+        EXPECT(!stale.commit_now);
+        EXPECT(st.Phase() == TranslationPhase::Pending);
     }
 
     // 6. UTF-8 Han & English validation

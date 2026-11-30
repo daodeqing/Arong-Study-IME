@@ -52,14 +52,17 @@ inline std::string NormalizeBaseUrl(std::string_view raw) {
     while (!path.empty() && path.back() == '/') {
         path.pop_back();
     }
-    for (const std::string_view suffix : {"/chat/completions", "/models"}) {
-        if (EndsWith(path, suffix)) {
-            path.resize(path.size() - suffix.size());
-            break;
+    const std::size_t path_begin = (scheme_end == std::string::npos) ? 0 : path.find('/', scheme_end + 3);
+    if (path_begin != std::string::npos) {
+        for (const std::string_view suffix : {"/chat/completions", "/models"}) {
+            if (EndsWith(path, suffix) && path.size() - suffix.size() >= path_begin) {
+                path.resize(path.size() - suffix.size());
+                break;
+            }
         }
-    }
-    while (!path.empty() && path.back() == '/') {
-        path.pop_back();
+        while (path.size() > path_begin && path.back() == '/') {
+            path.pop_back();
+        }
     }
     return path + query;
 }

@@ -75,6 +75,7 @@ private:
 
     struct PendingJob {
         std::uint64_t revision = 0;
+        std::uint64_t generation = 0;
         std::string source;
         ResultCallback callback;
         std::chrono::steady_clock::time_point ready_at;
@@ -90,8 +91,14 @@ private:
     bool running_ = false;
     bool has_job_ = false;
     PendingJob pending_job_;
+    bool in_flight_active_ = false;
+    std::uint64_t in_flight_revision_ = 0;
+    std::uint64_t in_flight_generation_ = 0;
+    std::string in_flight_source_;
+    ResultCallback in_flight_callback_;
 
     std::atomic<std::uint64_t> active_revision_{0};
+    std::atomic<std::uint64_t> config_generation_{1};
     Config config_;
     const CetDictionary *cet_dict_ = nullptr;
     HttpTransport transport_;

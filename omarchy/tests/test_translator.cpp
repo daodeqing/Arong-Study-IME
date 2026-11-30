@@ -133,6 +133,203 @@ int main() {
         translator.Stop();
     }
 
+    // 4. Config generation invalidation prevents old-config in-flight results from polluting cache or delivering
+    {
+        std::mutex gate_m;
+        std::condition_variable gate_cv;
+        bool in_first_call = false;
+        bool release_first_call = false;
+        std::atomic<int> calls{0};
+
+        HttpTransport staged_transport =
+            [&](const std::string & /*endpoint*/, const std::string & /*token*/, const std::string & /*body_json*/,
+                const Config &cfg, const std::function<bool()> & /*is_cancelled*/) -> std::optional<std::string> {
+            const int n = calls.fetch_add(1) + 1;
+            if (n == 1) {
+                {
+                    std::lock_guard lk(gate_m);
+                    in_first_call = true;
+                }
+                gate_cv.notify_all();
+                std::unique_lock lk(gate_m);
+                gate_cv.wait_for(lk, std::chrono::seconds(2), [&] { return release_first_call; });
+                return std::string(
+                    R"({"choices":[{"finish_reason":"stop","message":{"content":"Daily style output."}}]})");
+            }
+            if (cfg.prompt_id == "academic") {
+                return std::string(
+                    R"({"choices":[{"finish_reason":"stop","message":{"content":"Academic style output."}}]})");
+            }
+            return std::nullopt;
+        };
+
+        SentenceTranslator translator(nullptr, staged_transport);
+        Config cfg;
+        cfg.endpoint = "http://127.0.0.1:8317/v1";
+        cfg.model = "test-model";
+        cfg.prompt_id = "daily";
+        cfg.debounce_ms = 0;
+        translator.UpdateConfig(cfg);
+        translator.Start();
+
+        std::atomic<bool> old_delivered{false};
+        translator.Request(1, "风格切换测试", true, false, [&](TranslationResult) { old_delivered.store(true); });
+
+        {
+            std::unique_lock lk(gate_m);
+            EXPECT(gate_cv.wait_for(lk, std::chrono::seconds(2), [&] { return in_first_call; }));
+        }
+
+        // Change prompt while first request is in flight -> invalidates old generation
+        cfg.prompt_id = "academic";
+        translator.UpdateConfig(cfg);
+        {
+            std::lock_guard lk(gate_m);
+            release_first_call = true;
+        }
+        gate_cv.notify_all();
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        EXPECT(!old_delivered.load());
+
+        // Subsequent request must NOT get cached "Daily style output."; it must query transport with academic prompt
+        std::mutex res_m;
+        std::condition_variable res_cv;
+        std::optional<TranslationResult> new_res;
+        translator.Request(2, "风格切换测试", true, false, [&](TranslationResult r) {
+            std::lock_guard lk(res_m);
+            new_res = std::move(r);
+            res_cv.notify_all();
+        });
+        {
+            std::unique_lock lk(res_m);
+            EXPECT(res_cv.wait_for(lk, std::chrono::seconds(2), [&] { return new_res.has_value(); }));
+        }
+        EXPECT(new_res->phase == TranslationPhase::Ready);
+        EXPECT(!new_res->cache_hit);
+        EXPECT(new_res->translation == "Academic style output.");
+        EXPECT(calls.load() == 2);
+
+        translator.Stop();
+    }
+
+    // 5. Coalesce immediate Enter request with identical in-flight work (no duplicate HTTP call)
+    {
+        std::mutex gate_m;
+        std::condition_variable gate_cv;
+        bool started = false;
+        bool finish = false;
+        std::atomic<int> calls{0};
+
+        HttpTransport slow_transport =
+            [&](const std::string & /*endpoint*/, const std::string & /*token*/, const std::string & /*body_json*/,
+                const Config & /*cfg*/, const std::function<bool()> & /*is_cancelled*/) -> std::optional<std::string> {
+            calls.fetch_add(1);
+            {
+                std::lock_guard lk(gate_m);
+                started = true;
+            }
+            gate_cv.notify_all();
+            std::unique_lock lk(gate_m);
+            gate_cv.wait_for(lk, std::chrono::seconds(2), [&] { return finish; });
+            return std::string(
+                R"({"choices":[{"finish_reason":"stop","message":{"content":"Coalesced translation."}}]})");
+        };
+
+        SentenceTranslator translator(nullptr, slow_transport);
+        Config cfg;
+        cfg.endpoint = "http://127.0.0.1:8317/v1";
+        cfg.model = "test-model";
+        cfg.debounce_ms = 0;
+        translator.UpdateConfig(cfg);
+        translator.Start();
+
+        std::atomic<bool> first_cb_called{false};
+        translator.Request(10, "合并请求测试", true, false, [&](TranslationResult) { first_cb_called.store(true); });
+        {
+            std::unique_lock lk(gate_m);
+            EXPECT(gate_cv.wait_for(lk, std::chrono::seconds(2), [&] { return started; }));
+        }
+
+        // Enter arrives for same revision & source while in flight
+        std::mutex res_m;
+        std::condition_variable res_cv;
+        std::optional<TranslationResult> second_res;
+        translator.Request(10, "合并请求测试", true, true, [&](TranslationResult r) {
+            std::lock_guard lk(res_m);
+            second_res = std::move(r);
+            res_cv.notify_all();
+        });
+
+        {
+            std::lock_guard lk(gate_m);
+            finish = true;
+        }
+        gate_cv.notify_all();
+
+        {
+            std::unique_lock lk(res_m);
+            EXPECT(res_cv.wait_for(lk, std::chrono::seconds(2), [&] { return second_res.has_value(); }));
+        }
+        EXPECT(calls.load() == 1);
+        EXPECT(!first_cb_called.load());
+        EXPECT(second_res->translation == "Coalesced translation.");
+
+        translator.Stop();
+    }
+
+    // 6. Recompute CET vocabulary on cache hit after enabling sentence_vocabulary / attaching dictionary
+    {
+        CetDictionary dict;
+        if (dict.Open(ARONG_TEST_CET_BIN)) {
+            std::atomic<int> calls{0};
+            HttpTransport vocab_transport =
+                [&](const std::string & /*endpoint*/, const std::string & /*token*/, const std::string & /*body_json*/,
+                    const Config & /*cfg*/,
+                    const std::function<bool()> & /*is_cancelled*/) -> std::optional<std::string> {
+                calls.fetch_add(1);
+                return std::string(
+                    R"({"choices":[{"finish_reason":"stop","message":{"content":"The abandoned abbreviations were analyzed thoroughly."}}]})");
+            };
+
+            SentenceTranslator translator(nullptr, vocab_transport);
+            Config cfg;
+            cfg.endpoint = "http://127.0.0.1:8317/v1";
+            cfg.model = "test-model";
+            cfg.sentence_vocabulary = false;
+            cfg.debounce_ms = 0;
+            translator.UpdateConfig(cfg);
+            translator.Start();
+
+            std::mutex res_m;
+            std::condition_variable res_cv;
+            std::optional<TranslationResult> r1;
+            translator.Request(1, "词汇缓存测试", true, false, [&](TranslationResult r) {
+                std::lock_guard lk(res_m);
+                r1 = std::move(r);
+                res_cv.notify_all();
+            });
+            {
+                std::unique_lock lk(res_m);
+                EXPECT(res_cv.wait_for(lk, std::chrono::seconds(2), [&] { return r1.has_value(); }));
+            }
+            EXPECT(r1->vocabulary.empty());
+            EXPECT(calls.load() == 1);
+
+            // Enable glosses & attach CET dict -> cache hit must populate vocabulary without new HTTP call
+            cfg.sentence_vocabulary = true;
+            translator.SetCetDictionary(&dict);
+            translator.UpdateConfig(cfg);
+            std::optional<TranslationResult> r2;
+            translator.Request(2, "词汇缓存测试", false, false, [&](TranslationResult r) { r2 = std::move(r); });
+            EXPECT(r2.has_value());
+            EXPECT(r2->cache_hit);
+            EXPECT(!r2->vocabulary.empty());
+            EXPECT(calls.load() == 1);
+
+            translator.Stop();
+        }
+    }
+
     if (g_failures != 0) {
         return EXIT_FAILURE;
     }

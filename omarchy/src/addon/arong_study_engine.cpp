@@ -320,7 +320,32 @@ void ArongStudyEngine::ApplyConfigToIme() {
     instance_->inputContextManager().foreach ([this](fcitx::InputContext *ic) {
         if (auto *state = ic->propertyFor(&factory_)) {
             state->pinyin_ctx.setUseShuangpin(config_.schema == "shuangpin");
-            state->sentence.SetSentenceModeEnabled(config_.sentence_translation);
+            const bool disabling_sentence = state->sentence.SentenceModeEnabled() && !config_.sentence_translation;
+            if (disabling_sentence && state->sentence.HasSentence()) {
+                const std::string pending_cn = state->sentence.Buffer();
+                state->watchdog_timer.reset();
+                const auto reset_act = state->sentence.Reset();
+                if (reset_act.cancel_translation) {
+                    translator_.Cancel();
+                }
+                state->sentence.SetSentenceModeEnabled(false);
+                ic->commitString(pending_cn);
+                UpdateUi(ic, state);
+            } else {
+                state->sentence.SetSentenceModeEnabled(config_.sentence_translation);
+            }
+        }
+        return true;
+    });
+}
+
+void ArongStudyEngine::InvalidateActiveTranslations() {
+    instance_->inputContextManager().foreach ([this](fcitx::InputContext *ic) {
+        if (auto *state = ic->propertyFor(&factory_)) {
+            if (state->sentence.HasSentence()) {
+                const auto act = state->sentence.InvalidateTranslation();
+                ApplySentenceAction(ic, state, act);
+            }
         }
         return true;
     });
@@ -511,26 +536,39 @@ void ArongStudyEngine::ApplySentenceAction(fcitx::InputContext *ic, ArongStudySt
     EmitStatusIfChanged();
 }
 
-void ArongStudyEngine::FlushRemainingPinyinToSentence(fcitx::InputContext *ic, ArongStudyState *state) {
+bool ArongStudyEngine::FlushRemainingPinyinToSentence(fcitx::InputContext *ic, ArongStudyState *state) {
     for (int step = 0; step < 64 && !state->pinyin_ctx.empty(); ++step) {
         const auto &cands = state->pinyin_ctx.candidates();
         if (cands.empty()) {
             const std::string raw(state->pinyin_ctx.userInput());
-            state->pinyin_ctx.clear();
             if (!raw.empty()) {
                 const auto act = state->sentence.AddSelection(raw);
+                if (act.rejected) {
+                    ApplySentenceAction(ic, state, act);
+                    return false;
+                }
+                state->pinyin_ctx.clear();
                 ApplySentenceAction(ic, state, act);
+            } else {
+                state->pinyin_ctx.clear();
             }
             break;
         }
+        const std::size_t prev_selected_len = state->pinyin_ctx.selectedLength();
         state->pinyin_ctx.select(0);
         if (state->pinyin_ctx.selected()) {
             const std::string chosen = state->pinyin_ctx.selectedSentence();
-            state->pinyin_ctx.clear();
             const auto act = state->sentence.AddSelection(chosen);
+            if (act.rejected) {
+                state->pinyin_ctx.cancelTill(prev_selected_len);
+                ApplySentenceAction(ic, state, act);
+                return false;
+            }
+            state->pinyin_ctx.clear();
             ApplySentenceAction(ic, state, act);
         }
     }
+    return true;
 }
 
 void ArongStudyEngine::SelectCandidate(fcitx::InputContext *ic, std::size_t index) {
@@ -547,14 +585,20 @@ void ArongStudyEngine::SelectCandidate(fcitx::InputContext *ic, std::size_t inde
         ApplySentenceAction(ic, state, state->sentence.CancelPending());
     }
 
+    const std::size_t prev_selected_len = state->pinyin_ctx.selectedLength();
     state->pinyin_ctx.select(index);
     if (state->pinyin_ctx.selected()) {
         const std::string chosen = state->pinyin_ctx.selectedSentence();
+        const auto action = state->sentence.AddSelection(chosen);
+        if (action.rejected) {
+            state->pinyin_ctx.cancelTill(prev_selected_len);
+            ApplySentenceAction(ic, state, action);
+            return;
+        }
         if (!config_.sentence_translation) {
             state->pinyin_ctx.learn();
         }
         state->pinyin_ctx.clear();
-        const auto action = state->sentence.AddSelection(chosen);
         ApplySentenceAction(ic, state, action);
     } else {
         UpdateUi(ic, state);
@@ -730,8 +774,8 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
     // 3. Ctrl+Enter: immediate Chinese sentence commit (works during pinyin or pending auto-commit)
     if (composing && sym == FcitxKey_Return && states == fcitx::KeyState::Ctrl) {
         keyEvent.filterAndAccept();
-        if (has_pinyin) {
-            FlushRemainingPinyinToSentence(ic, state);
+        if (has_pinyin && !FlushRemainingPinyinToSentence(ic, state)) {
+            return;
         }
         const auto act = state->sentence.HandleCtrlEnter();
         ApplySentenceAction(ic, state, act);
@@ -773,14 +817,14 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
     if (composing && (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter)) {
         keyEvent.filterAndAccept();
         if (config_.sentence_translation) {
-            if (has_pinyin) {
-                FlushRemainingPinyinToSentence(ic, state);
+            if (has_pinyin && !FlushRemainingPinyinToSentence(ic, state)) {
+                return;
             }
             const auto act = state->sentence.HandleEnter(IsUsableApiConfig(config_));
             ApplySentenceAction(ic, state, act);
         } else {
-            // In plain pinyin mode, Enter commits raw Latin text (standard Chinese IME convention)
-            const std::string raw(state->pinyin_ctx.userInput());
+            // In plain pinyin mode, Enter commits any residual sentence buffer plus raw Latin text
+            const std::string raw = state->sentence.Buffer() + state->pinyin_ctx.userInput();
             ResetAll(ic, state);
             if (!raw.empty()) {
                 ic->commitString(raw);
@@ -903,8 +947,8 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
     if (!punc.empty()) {
         if (config_.sentence_translation && composing) {
             keyEvent.filterAndAccept();
-            if (has_pinyin) {
-                FlushRemainingPinyinToSentence(ic, state);
+            if (has_pinyin && !FlushRemainingPinyinToSentence(ic, state)) {
+                return;
             }
             const auto act = state->sentence.AppendPunctuation(punc);
             ApplySentenceAction(ic, state, act);
@@ -1062,13 +1106,18 @@ void ArongStudyEngine::DbusSetPromptPreset(const std::string &preset) {
     if (!prompts::IsValidPromptId(preset)) {
         return;
     }
+    const bool changed = (config_.prompt_id != preset);
     config_.prompt_id = preset;
     SaveConfigAtomic(DefaultConfigPath(), config_);
     translator_.UpdateConfig(config_);
+    if (changed) {
+        InvalidateActiveTranslations();
+    }
     EmitStatusIfChanged(true);
 }
 
 void ArongStudyEngine::DbusReloadConfig() {
+    const Config prev = config_;
     config_ = LoadConfig(DefaultConfigPath());
     if (!cet_dict_.IsLoaded()) {
         cet_dict_.Open(DefaultCetDictPath());
@@ -1076,6 +1125,14 @@ void ArongStudyEngine::DbusReloadConfig() {
     ApplyConfigToIme();
     translator_.SetCetDictionary(cet_dict_.IsLoaded() ? &cet_dict_ : nullptr);
     translator_.UpdateConfig(config_);
+    const bool translation_cfg_changed =
+        prev.provider != config_.provider || prev.endpoint != config_.endpoint || prev.model != config_.model ||
+        prev.prompt_id != config_.prompt_id || prev.prompt_custom_1 != config_.prompt_custom_1 ||
+        prev.prompt_custom_2 != config_.prompt_custom_2 || prev.prompt_custom_3 != config_.prompt_custom_3 ||
+        prev.sentence_vocabulary != config_.sentence_vocabulary;
+    if (translation_cfg_changed) {
+        InvalidateActiveTranslations();
+    }
     EmitStatusIfChanged(true);
 }
 

@@ -26,6 +26,11 @@ int main() {
     EXPECT(NormalizeBaseUrl("https://api.deepseek.com/models/") == "https://api.deepseek.com");
     EXPECT(NormalizeBaseUrl("https://example.com/v1/chat/completions?api-version=2024") ==
            "https://example.com/v1?api-version=2024");
+    // Hostnames named "models" or "chat" must not be stripped as path suffixes
+    EXPECT(NormalizeBaseUrl("http://models") == "http://models");
+    EXPECT(NormalizeBaseUrl("http://models/") == "http://models");
+    EXPECT(ChatCompletionsEndpoint("http://models") == "http://models/chat/completions");
+    EXPECT(NormalizeBaseUrl("http://chat/completions") == "http://chat/completions");
 
     EXPECT(ChatCompletionsEndpoint("http://127.0.0.1:8317/v1") == "http://127.0.0.1:8317/v1/chat/completions");
     EXPECT(ChatCompletionsEndpoint("https://api.openai.com/v1/chat/completions") ==

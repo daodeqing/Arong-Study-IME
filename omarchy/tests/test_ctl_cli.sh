@@ -314,14 +314,31 @@ assert_eq "1" "$ctrl_count" "--enable duplicated Control+space"
 assert_eq "1" "$im_count" "--enable duplicated arongstudy in profile"
 pass "arong-studyctl --enable is idempotent"
 
-# Config mutation commands
+# Dry-run on config & startup mutation commands must not write files or create backups
+backup_count_before="$(find "${state_root}/community.arong-study-ime/backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d '[:space:]')"
+"$CTL_BIN" --dry-run --set-startup cn --config-root "$cfg_root" --state-root "$state_root" >/dev/null
+"$CTL_BIN" --dry-run --set-prompt academic --config-root "$cfg_root" --state-root "$state_root" >/dev/null
+"$CTL_BIN" --dry-run --set-cet off --config-root "$cfg_root" --state-root "$state_root" >/dev/null
+"$CTL_BIN" --dry-run --toggle-output --config-root "$cfg_root" --state-root "$state_root" >/dev/null
+"$CTL_BIN" --dry-run --toggle-sentence --config-root "$cfg_root" --state-root "$state_root" >/dev/null
+backup_count_after="$(find "${state_root}/community.arong-study-ime/backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d '[:space:]')"
+assert_eq "$backup_count_before" "$backup_count_after" "--dry-run --set-startup created an unexpected backup"
+assert_file_contains "${cfg_root}/fcitx5/config" 'ActiveByDefault=False' "--dry-run --set-startup mutated fcitx5/config"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'prompt_id = "daily"' "--dry-run --set-prompt mutated config.toml"
+pass "arong-studyctl --dry-run prevents mutations across set-startup/set-prompt/set-cet/toggle commands"
+
+# Config mutation commands (including hermetic --toggle-output and --toggle-sentence with --config-root)
 "$CTL_BIN" --set-prompt academic --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --set-cet off --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --set-startup cn --config-root "$cfg_root" --state-root "$state_root"
+"$CTL_BIN" --toggle-output --config-root "$cfg_root" --state-root "$state_root"
+"$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'prompt_id = "academic"' "--set-prompt failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_vocabulary = false' "--set-cet off failed"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'default_output_english = false' "--toggle-output failed"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = true' "--toggle-sentence failed"
 assert_file_contains "${cfg_root}/fcitx5/config" 'ActiveByDefault=True' "--set-startup cn failed"
-pass "arong-studyctl --set-prompt, --set-cet, and --set-startup persist cleanly"
+pass "arong-studyctl --set-prompt, --set-cet, --set-startup, --toggle-output, and --toggle-sentence persist cleanly"
 
 # Disable preserves config & backups while removing arongstudy
 "$CTL_BIN" --disable --no-plugin --config-root "$cfg_root" --state-root "$state_root" >/dev/null
@@ -335,5 +352,17 @@ pass "arong-studyctl --disable removes arongstudy while preserving user config"
 assert_file_contains "${cfg_root}/fcitx5/config" "# Keep this comment." "--rollback lost comment"
 assert_file_contains "${cfg_root}/fcitx5/config" "ActiveByDefault=False" "--rollback did not restore latest backup"
 pass "arong-studyctl --rollback restores latest backup atomically"
+
+# Rollback on fresh directory removes files that did not exist before --enable
+fresh_cfg="${test_root}/fresh-config"
+fresh_state="${test_root}/fresh-state"
+mkdir -p "$fresh_cfg" "$fresh_state"
+"$CTL_BIN" --enable --no-plugin --config-root "$fresh_cfg" --state-root "$fresh_state" >/dev/null
+[[ -f "${fresh_cfg}/fcitx5/config" ]] || fail "fresh --enable did not create fcitx5/config"
+[[ -f "${fresh_cfg}/fcitx5/profile" ]] || fail "fresh --enable did not create fcitx5/profile"
+"$CTL_BIN" --rollback --config-root "$fresh_cfg" --state-root "$fresh_state" >/dev/null
+[[ ! -e "${fresh_cfg}/fcitx5/config" ]] || fail "fresh --rollback left newly created fcitx5/config behind"
+[[ ! -e "${fresh_cfg}/fcitx5/profile" ]] || fail "fresh --rollback left newly created fcitx5/profile behind"
+pass "arong-studyctl --rollback removes newly created Fcitx5 files when absent before backup"
 
 printf '1..%d\n' "$tests_run"

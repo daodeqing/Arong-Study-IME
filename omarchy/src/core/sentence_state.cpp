@@ -143,6 +143,7 @@ SentenceAction SentenceState::AddSelection(std::string_view text) {
 
     const std::size_t new_len = CountUtf8Codepoints(buffer_) + CountUtf8Codepoints(text);
     if (new_len > kMaxSentenceCodepoints) {
+        action.rejected = true;
         action.notice = "句子较长，请先提交或分句输入";
         return action;
     }
@@ -173,6 +174,7 @@ SentenceAction SentenceState::AppendPunctuation(std::string_view punctuation) {
         return action;
     }
     if (CountUtf8Codepoints(buffer_) + CountUtf8Codepoints(punctuation) > kMaxSentenceCodepoints) {
+        action.rejected = true;
         action.notice = "句子较长，请先提交或分句输入";
         return action;
     }
@@ -324,6 +326,36 @@ SentenceAction SentenceState::ToggleShift() {
             action.request_immediate = false;
             action.translation_source = buffer_;
         }
+    }
+    return action;
+}
+
+SentenceAction SentenceState::InvalidateTranslation() {
+    SentenceAction action;
+    if (buffer_.empty()) {
+        return action;
+    }
+    const bool was_pending_commit = pending_auto_commit_;
+    BumpRevision();
+    ClearPreview();
+    if (!sentence_mode_enabled_ || output_mode_ != OutputMode::English) {
+        if (was_pending_commit) {
+            ClearPendingFlags();
+            action.cancel_watchdog = true;
+        }
+        action.cancel_translation = true;
+        return action;
+    }
+    phase_ = TranslationPhase::Pending;
+    translated_source_ = buffer_;
+    action.request_translation = true;
+    action.request_immediate = was_pending_commit;
+    action.request_retry = true;
+    action.translation_source = buffer_;
+    if (was_pending_commit) {
+        pending_request_id_ = next_request_id_++;
+        action.arm_watchdog = true;
+        action.watchdog_request_id = pending_request_id_;
     }
     return action;
 }

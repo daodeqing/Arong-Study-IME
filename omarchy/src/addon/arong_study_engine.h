@@ -97,8 +97,9 @@ public:
 
 private:
     void ApplyConfigToIme();
+    void InvalidateActiveTranslations();
     void ApplySentenceAction(fcitx::InputContext *ic, ArongStudyState *state, const SentenceAction &action);
-    void FlushRemainingPinyinToSentence(fcitx::InputContext *ic, ArongStudyState *state);
+    bool FlushRemainingPinyinToSentence(fcitx::InputContext *ic, ArongStudyState *state);
     void ArmWatchdog(fcitx::InputContext *ic, ArongStudyState *state, std::uint64_t request_id);
     void OnWatchdogTimeout(fcitx::InputContext *ic, std::uint64_t request_id);
     void OnAsyncTranslationResult(fcitx::TrackableObjectReference<fcitx::InputContext> ic_ref,

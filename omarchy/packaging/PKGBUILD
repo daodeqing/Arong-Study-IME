@@ -7,13 +7,11 @@ arch=('x86_64')
 url='https://github.com/daodeqing/Arong-Study-IME'
 license=('GPL-3.0-or-later')
 depends=(
-    'bash'
     'fcitx5'
     'libime'
     'curl'
     'systemd-libs'
     'glibc'
-    'gcc-libs'
 )
 makedepends=(
     'cmake'
@@ -24,6 +22,7 @@ makedepends=(
     'python'
 )
 optdepends=(
+    'qt6-declarative: Omarchy 4 Quickshell status bar widget plugin'
     'waybar: Omarchy 3 / Waybar status indicator via arong-studyctl watch --waybar'
 )
 options=('!debug')
