@@ -216,7 +216,7 @@ namespace ime_config_detail
 {
 std::string EscapeTomlBasicString(const std::string &value)
 {
-    static constexpr char kHex[] = "0123456789ABCDEF";
+    static constexpr char kHex[] = "0123456789abcdef";
     std::string result;
     result.reserve(value.size() + 2);
     result.push_back('"');
