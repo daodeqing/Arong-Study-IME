@@ -89,6 +89,23 @@ bool overlap(const std::filesystem::path &a, const std::filesystem::path &b)
     const auto p = std::mismatch(a.begin(), a.end(), b.begin(), b.end());
     return p.first == a.end() || p.second == b.end();
 }
+bool has_table(sqlite3 *db, const char *table_name)
+{
+    auto stmt = prepare(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1");
+    bind(stmt.get(), 1, table_name);
+    return sqlite3_step(stmt.get()) == SQLITE_ROW;
+}
+bool has_column(sqlite3 *db, const std::string &table_name, const std::string &column_name)
+{
+    auto stmt = prepare(db, ("PRAGMA table_info(\"" + table_name + "\")").c_str());
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW)
+    {
+        const auto *col = sqlite3_column_text(stmt.get(), 1);
+        if (col != nullptr && column_name == reinterpret_cast<const char *>(col))
+            return true;
+    }
+    return false;
+}
 } // namespace
 
 void stream_dictionary_state(const RuntimePaths &paths, const std::function<bool(const DictionaryStateRecord &)> &emit)
@@ -104,8 +121,13 @@ void stream_dictionary_state(const RuntimePaths &paths, const std::function<bool
     execute(db.get(), "PRAGMA query_only=ON");
     execute(db.get(), "BEGIN");
     {
-        auto rows = prepare(db.get(), "SELECT dictionary,key,value,weight,display,operation,user_inserted FROM "
-                                      "user_dictionary_operations ORDER BY dictionary,key,value");
+        const bool with_weight_edited = has_column(db.get(), "user_dictionary_operations", "weight_edited");
+        auto rows =
+            prepare(db.get(), with_weight_edited
+                                  ? "SELECT dictionary,key,value,weight,display,operation,user_inserted,weight_edited "
+                                    "FROM user_dictionary_operations ORDER BY dictionary,key,value"
+                                  : "SELECT dictionary,key,value,weight,display,operation,user_inserted,0 "
+                                    "FROM user_dictionary_operations ORDER BY dictionary,key,value");
         int status;
         while ((status = sqlite3_step(rows.get())) == SQLITE_ROW)
         {
@@ -115,7 +137,8 @@ void stream_dictionary_state(const RuntimePaths &paths, const std::function<bool
                                        sqlite3_column_int64(rows.get(), 3),
                                        text(rows.get(), 4),
                                        text(rows.get(), 5) == "delete",
-                                       sqlite3_column_int(rows.get(), 6) != 0};
+                                       sqlite3_column_int(rows.get(), 6) != 0,
+                                       sqlite3_column_int(rows.get(), 7) != 0};
             require(emit(entry));
         }
         require(status == SQLITE_DONE);
@@ -135,6 +158,50 @@ void stream_dictionary_state(const RuntimePaths &paths, const std::function<bool
             else
                 require(emit(DictionaryStateSelection{text(rows.get(), 0), text(rows.get(), 1), text(rows.get(), 2),
                                                       sqlite3_column_int(rows.get(), 3)}));
+        }
+        require(status == SQLITE_DONE);
+    }
+    if (has_table(db.get(), "quick_phrase_slots"))
+    {
+        auto rows = prepare(db.get(), "SELECT code,slot FROM quick_phrase_slots ORDER BY code");
+        int status;
+        while ((status = sqlite3_step(rows.get())) == SQLITE_ROW)
+        {
+            require(emit(DictionaryStateSlot{PersonalDictionaryKind::QuickPhrase, text(rows.get(), 0),
+                                             sqlite3_column_int(rows.get(), 1)}));
+        }
+        require(status == SQLITE_DONE);
+    }
+    if (has_table(db.get(), "english_slots"))
+    {
+        auto rows = prepare(db.get(), "SELECT code,slot FROM english_slots ORDER BY code");
+        int status;
+        while ((status = sqlite3_step(rows.get())) == SQLITE_ROW)
+        {
+            require(emit(DictionaryStateSlot{PersonalDictionaryKind::English, text(rows.get(), 0),
+                                             sqlite3_column_int(rows.get(), 1)}));
+        }
+        require(status == SQLITE_DONE);
+    }
+    if (has_table(db.get(), "date_time_format_order"))
+    {
+        auto rows = prepare(
+            db.get(), "SELECT category,format,position FROM date_time_format_order ORDER BY category,position,format");
+        int status;
+        while ((status = sqlite3_step(rows.get())) == SQLITE_ROW)
+        {
+            require(emit(DictionaryStateDateTimeFormat{text(rows.get(), 0), text(rows.get(), 1),
+                                                       sqlite3_column_int(rows.get(), 2)}));
+        }
+        require(status == SQLITE_DONE);
+    }
+    if (has_table(db.get(), "dictionary_state"))
+    {
+        auto rows = prepare(db.get(), "SELECT name,value FROM dictionary_state ORDER BY name");
+        int status;
+        while ((status = sqlite3_step(rows.get())) == SQLITE_ROW)
+        {
+            require(emit(DictionaryStateMetadata{text(rows.get(), 0), text(rows.get(), 1)}));
         }
         require(status == SQLITE_DONE);
     }
@@ -162,14 +229,20 @@ RuntimePaths stage_dictionary_state(const std::filesystem::path &resources, cons
             execute(db.get(), "BEGIN IMMEDIATE");
             auto entry = prepare(
                 db.get(),
-                "INSERT INTO user_dictionary_operations(dictionary,key,value,operation,weight,display,user_inserted) "
-                "VALUES(?1,?2,?3,?4,?5,?6,?7)");
+                "INSERT INTO "
+                "user_dictionary_operations(dictionary,key,value,operation,weight,display,user_inserted,weight_edited) "
+                "VALUES(?1,?2,?3,?4,?5,?6,?7,?8)");
             auto position = prepare(
                 db.get(),
                 "INSERT INTO fixed_candidate_positions(context_key,entry_key,value,position) VALUES(?1,?2,?3,?4)");
             auto selection =
                 prepare(db.get(), "INSERT INTO candidate_selection_state(context_key,entry_key,value,selection_count) "
                                   "VALUES(?1,?2,?3,?4)");
+            auto quick_slot = prepare(db.get(), "INSERT INTO quick_phrase_slots(code,slot) VALUES(?1,?2)");
+            auto english_slot = prepare(db.get(), "INSERT INTO english_slots(code,slot) VALUES(?1,?2)");
+            auto date_time_format =
+                prepare(db.get(), "INSERT INTO date_time_format_order(category,format,position) VALUES(?1,?2,?3)");
+            auto metadata = prepare(db.get(), "INSERT INTO dictionary_state(name,value) VALUES(?1,?2)");
             DictionaryStateRecord record;
             std::size_t count = 0;
             while (next(record))
@@ -178,11 +251,11 @@ RuntimePaths stage_dictionary_state(const std::filesystem::path &resources, cons
                 std::visit(
                     [&](const auto &value) {
                         using T = std::decay_t<decltype(value)>;
-                        bounded_text(value.key, 512);
-                        bounded_text(value.value, 4096);
-                        sqlite3_stmt *stmt;
+                        sqlite3_stmt *stmt = nullptr;
                         if constexpr (std::is_same_v<T, DictionaryStateEntry>)
                         {
+                            bounded_text(value.key, 512);
+                            bounded_text(value.value, 4096);
                             bounded_text(value.display, 4096, true);
                             require(value.weight >= 0 && value.weight <= 100000000);
                             stmt = entry.get();
@@ -192,27 +265,71 @@ RuntimePaths stage_dictionary_state(const std::filesystem::path &resources, cons
                             bind(stmt, 4, value.deleted ? "delete" : "upsert");
                             require(sqlite3_bind_int64(stmt, 5, value.weight) == SQLITE_OK);
                             bind(stmt, 6, value.display);
-                            require(sqlite3_bind_int(stmt, 7, value.user_inserted) == SQLITE_OK);
+                            require(sqlite3_bind_int(stmt, 7, value.user_inserted ? 1 : 0) == SQLITE_OK);
+                            require(sqlite3_bind_int(stmt, 8, value.weight_edited ? 1 : 0) == SQLITE_OK);
                         }
-                        else
+                        else if constexpr (std::is_same_v<T, DictionaryStatePosition>)
                         {
                             bounded_text(value.context, 512);
-                            if constexpr (std::is_same_v<T, DictionaryStatePosition>)
-                            {
-                                require(value.position >= 1 && value.position <= 5);
-                                stmt = position.get();
-                                require(sqlite3_bind_int(stmt, 4, value.position) == SQLITE_OK);
-                            }
-                            else
-                            {
-                                require(value.count >= 0 && value.count <= 10);
-                                stmt = selection.get();
-                                require(sqlite3_bind_int(stmt, 4, value.count) == SQLITE_OK);
-                            }
+                            bounded_text(value.key, 512);
+                            bounded_text(value.value, 4096);
+                            require(value.position >= 1 && value.position <= 5);
+                            stmt = position.get();
                             bind(stmt, 1, value.context);
                             bind(stmt, 2, value.key);
                             bind(stmt, 3, value.value);
+                            require(sqlite3_bind_int(stmt, 4, value.position) == SQLITE_OK);
                         }
+                        else if constexpr (std::is_same_v<T, DictionaryStateSelection>)
+                        {
+                            bounded_text(value.context, 512);
+                            bounded_text(value.key, 512);
+                            bounded_text(value.value, 4096);
+                            require(value.count >= 0 && value.count <= 10);
+                            stmt = selection.get();
+                            bind(stmt, 1, value.context);
+                            bind(stmt, 2, value.key);
+                            bind(stmt, 3, value.value);
+                            require(sqlite3_bind_int(stmt, 4, value.count) == SQLITE_OK);
+                        }
+                        else if constexpr (std::is_same_v<T, DictionaryStateSlot>)
+                        {
+                            bounded_text(value.code, 512);
+                            require(value.slot >= 0 && value.slot <= 1000);
+                            if (value.kind == PersonalDictionaryKind::QuickPhrase)
+                            {
+                                stmt = quick_slot.get();
+                            }
+                            else if (value.kind == PersonalDictionaryKind::English)
+                            {
+                                stmt = english_slot.get();
+                            }
+                            else
+                            {
+                                require(false);
+                            }
+                            bind(stmt, 1, value.code);
+                            require(sqlite3_bind_int(stmt, 2, value.slot) == SQLITE_OK);
+                        }
+                        else if constexpr (std::is_same_v<T, DictionaryStateDateTimeFormat>)
+                        {
+                            bounded_text(value.category, 128);
+                            bounded_text(value.format, 512);
+                            require(value.position >= 0 && value.position <= 1000);
+                            stmt = date_time_format.get();
+                            bind(stmt, 1, value.category);
+                            bind(stmt, 2, value.format);
+                            require(sqlite3_bind_int(stmt, 3, value.position) == SQLITE_OK);
+                        }
+                        else if constexpr (std::is_same_v<T, DictionaryStateMetadata>)
+                        {
+                            bounded_text(value.name, 256);
+                            bounded_text(value.value, 4096, true);
+                            stmt = metadata.get();
+                            bind(stmt, 1, value.name);
+                            bind(stmt, 2, value.value);
+                        }
+                        require(stmt != nullptr);
                         require(sqlite3_step(stmt) == SQLITE_DONE);
                         require(sqlite3_reset(stmt) == SQLITE_OK);
                     },

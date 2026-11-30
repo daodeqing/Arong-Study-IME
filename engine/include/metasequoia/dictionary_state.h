@@ -17,6 +17,7 @@ struct DictionaryStateEntry
     std::string display;
     bool deleted = false;
     bool user_inserted = false;
+    bool weight_edited = false;
 };
 struct DictionaryStatePosition
 {
@@ -32,7 +33,25 @@ struct DictionaryStateSelection
     std::string value;
     int count = 0;
 };
-using DictionaryStateRecord = std::variant<DictionaryStateEntry, DictionaryStatePosition, DictionaryStateSelection>;
+struct DictionaryStateSlot
+{
+    PersonalDictionaryKind kind = PersonalDictionaryKind::QuickPhrase;
+    std::string code;
+    int slot = 0;
+};
+struct DictionaryStateDateTimeFormat
+{
+    std::string category;
+    std::string format;
+    int position = 0;
+};
+struct DictionaryStateMetadata
+{
+    std::string name;
+    std::string value;
+};
+using DictionaryStateRecord = std::variant<DictionaryStateEntry, DictionaryStatePosition, DictionaryStateSelection,
+                                           DictionaryStateSlot, DictionaryStateDateTimeFormat, DictionaryStateMetadata>;
 
 // Streams one consistent journal read transaction. Returning false cancels; errors throw.
 // Does not export process handoff receipts, credentials, or platform preferences.

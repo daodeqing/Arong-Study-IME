@@ -95,6 +95,8 @@ std::vector<WordItem> WubiCandidateProvider::collect_rows(sqlite3_stmt *statemen
         candidates.back().scheme = SchemeType::Wubi;
     }
 
+    sqlite3_reset(statement);
+    sqlite3_clear_bindings(statement);
     if (result != SQLITE_DONE)
     {
         (void)0;
@@ -105,7 +107,16 @@ std::vector<WordItem> WubiCandidateProvider::collect_rows(sqlite3_stmt *statemen
 
 void WubiCandidateProvider::reset_cache()
 {
-    close_database();
+    if (query_statement_ != nullptr)
+    {
+        sqlite3_reset(query_statement_);
+        sqlite3_clear_bindings(query_statement_);
+    }
+    if (wildcard_statement_ != nullptr)
+    {
+        sqlite3_reset(wildcard_statement_);
+        sqlite3_clear_bindings(wildcard_statement_);
+    }
 }
 
 int WubiCandidateProvider::create_word(SchemeType, std::string, std::string)
@@ -161,11 +172,15 @@ bool WubiCandidateProvider::ensure_query_statement()
         return true;
     }
 
-    if (db_ == nullptr && sqlite3_open_v2(db_path_.c_str(), &db_, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK)
+    if (db_ == nullptr)
     {
-        (void)0;
-        close_database();
-        return false;
+        if (sqlite3_open_v2(db_path_.c_str(), &db_, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK)
+        {
+            (void)0;
+            close_database();
+            return false;
+        }
+        sqlite3_busy_timeout(db_, 5000);
     }
 
     const std::string query_sql =

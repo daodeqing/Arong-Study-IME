@@ -43,20 +43,52 @@ std::string last_characters(const std::string &text, std::size_t count)
     return text.substr(start);
 }
 
-const SentenceModel *shared_sentence_model(const std::string &path)
+std::shared_ptr<const SentenceModel> shared_sentence_model_handle(const std::string &path)
 {
     static std::mutex mutex;
     // Value may be null: an entry records that loading `path` was attempted, so a missing file is
     // not re-read on every keystroke.
-    static std::map<std::string, std::unique_ptr<SentenceModel>> cache;
+    static std::map<std::string, std::shared_ptr<const SentenceModel>> cache;
+    constexpr std::size_t kMaxFailedEntries = 64;
 
     std::lock_guard<std::mutex> lock(mutex);
     auto it = cache.find(path);
     if (it == cache.end())
     {
-        it = cache.emplace(path, SentenceModel::load_file(path)).first;
+        std::shared_ptr<const SentenceModel> loaded = SentenceModel::load_file(path);
+        if (!loaded)
+        {
+            std::size_t failed_count = 0;
+            for (const auto &entry : cache)
+            {
+                if (!entry.second)
+                {
+                    ++failed_count;
+                }
+            }
+            if (failed_count >= kMaxFailedEntries)
+            {
+                for (auto iter = cache.begin(); iter != cache.end();)
+                {
+                    if (!iter->second)
+                    {
+                        iter = cache.erase(iter);
+                    }
+                    else
+                    {
+                        ++iter;
+                    }
+                }
+            }
+        }
+        it = cache.emplace(path, std::move(loaded)).first;
     }
-    return it->second.get();
+    return it->second;
+}
+
+const SentenceModel *shared_sentence_model(const std::string &path)
+{
+    return shared_sentence_model_handle(path).get();
 }
 
 std::vector<std::size_t> rerank_order(const SentenceModel &model, const std::string &context,

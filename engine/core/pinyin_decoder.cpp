@@ -2,13 +2,77 @@
 #include "data_path.h"
 #include "../googlepinyinime-rev/src/include/pinyinime.h"
 #include "../googlepinyinime-rev/src/include/lpicache.h"
+#include <cstdint>
 #include <mutex>
-#include <utf8.h>
 
 namespace metasequoia
 {
 namespace
 {
+void append_utf8_code_point(std::string &out, std::uint32_t cp)
+{
+    if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+    {
+        cp = 0xFFFDu;
+    }
+    if (cp <= 0x7Fu)
+    {
+        out.push_back(static_cast<char>(cp));
+    }
+    else if (cp <= 0x7FFu)
+    {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+    else if (cp <= 0xFFFFu)
+    {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+    else
+    {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+std::string utf16_to_utf8_safe(const ime_pinyin::char16 *data, std::size_t length)
+{
+    std::string out;
+    out.reserve(length * 3);
+    for (std::size_t i = 0; i < length; ++i)
+    {
+        const std::uint32_t unit = static_cast<std::uint16_t>(data[i]);
+        if (unit >= 0xD800u && unit <= 0xDBFFu)
+        {
+            if (i + 1 < length)
+            {
+                const std::uint32_t low = static_cast<std::uint16_t>(data[i + 1]);
+                if (low >= 0xDC00u && low <= 0xDFFFu)
+                {
+                    const std::uint32_t cp = 0x10000u + ((unit - 0xD800u) << 10) + (low - 0xDC00u);
+                    append_utf8_code_point(out, cp);
+                    ++i;
+                    continue;
+                }
+            }
+            append_utf8_code_point(out, 0xFFFDu);
+        }
+        else if (unit >= 0xDC00u && unit <= 0xDFFFu)
+        {
+            append_utf8_code_point(out, 0xFFFDu);
+        }
+        else
+        {
+            append_utf8_code_point(out, unit);
+        }
+    }
+    return out;
+}
+
 struct DecoderService
 {
     std::mutex mutex;
@@ -33,8 +97,7 @@ bool accept_constrained_char(std::size_t index, ime_pinyin::char16 hanzi, void *
     const auto &constraints = *static_cast<const std::vector<DecoderCharConstraint> *>(user);
     if (index >= constraints.size() || !constraints[index].accept)
         return true;
-    const std::u16string text(1, static_cast<char16_t>(hanzi));
-    return constraints[index].accept(utf8::utf16to8(text));
+    return constraints[index].accept(utf16_to_utf8_safe(&hanzi, 1));
 }
 } // namespace
 
@@ -107,8 +170,11 @@ std::string PinyinDecoder::sentence(const std::string &pinyin,
         std::size_t length = 0;
         while (length < 255 && buffer[length] != 0)
             ++length;
+        // Truncation at the 255-unit buffer limit can leave a trailing lone high surrogate.
+        if (length > 0 && buffer[length - 1] >= 0xD800 && buffer[length - 1] <= 0xDBFF)
+            --length;
         if (length)
-            result = utf8::utf16to8(std::u16string(reinterpret_cast<const char16_t *>(buffer), length));
+            result = utf16_to_utf8_safe(buffer, length);
     }
     // 回调的 user 指针指向调用方的 constraints，出了这个函数就悬空，不能留在解码器里。
     if (!constraints.empty())

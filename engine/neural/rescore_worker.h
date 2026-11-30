@@ -21,8 +21,10 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -45,6 +47,13 @@ class RescoreWorker
     void set_ready_callback(Ready ready);
 
     // 有现成结果就返回；没有就把这一批排上队并返回空，调用方这一次照静态顺序走。
+    std::optional<std::vector<std::size_t>> order_for(std::shared_ptr<const SentenceModel> model,
+                                                      const std::string &context,
+                                                      const std::vector<std::string> &sentences,
+                                                      const std::vector<double> &static_scores,
+                                                      const RerankOptions &options);
+
+    // 兼容按引用传入的调用方（要求调用方保证模型存活至 shutdown 或不再使用）。
     std::optional<std::vector<std::size_t>> order_for(const SentenceModel &model, const std::string &context,
                                                       const std::vector<std::string> &sentences,
                                                       const std::vector<double> &static_scores,
@@ -68,25 +77,34 @@ class RescoreWorker
 
     struct Job
     {
-        const SentenceModel *model = nullptr;
+        std::shared_ptr<const SentenceModel> model;
         std::string key;
         std::string context;
         std::vector<std::string> sentences;
         std::vector<double> static_scores;
         RerankOptions options;
+        std::uint64_t generation = 0;
     };
 
-    void ensure_threads();
+    struct ActiveJob
+    {
+        std::string key;
+        std::uint64_t generation = 0;
+    };
+
+    bool ensure_threads();
     void run();
 
     std::mutex mutex_;
     std::condition_variable wake_; // 有活干了，或者该收工了
     std::condition_variable idle_; // 手上这一批算完了
     bool threads_started_ = false;
+    bool atexit_registered_ = false;
     std::size_t busy_workers_ = 0;
     bool stopping_ = false;
+    std::uint64_t generation_ = 0;
     std::map<const SentenceModel *, Job> pending_;
-    std::map<const SentenceModel *, std::string> active_keys_; // 每个模型正在算的那一批的键
+    std::map<const SentenceModel *, ActiveJob> active_keys_; // 每个模型正在算的那一批的键与代次
     std::map<std::string, std::vector<std::size_t>> done_;
     Ready ready_;
 };

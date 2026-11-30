@@ -25,6 +25,7 @@
 // generator and the user sees the neural model's pick.
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,10 +60,14 @@ std::string last_characters(const std::string &text, std::size_t count);
 // remembered so it is not retried on every keystroke.
 const SentenceModel *shared_sentence_model(const std::string &path);
 
+// Shared-ownership handle for the same process-wide model cache, suitable for passing to async
+// workers without raw-pointer lifetime hazards.
+std::shared_ptr<const SentenceModel> shared_sentence_model_handle(const std::string &path);
+
 // A handle that defers shared_sentence_model() until the model is first asked for. The two models
 // together are ~28 MB of heap once loaded; resolving them in the dictionary constructors paid for
 // both even when the settings leave them off (the desktop model is off by default). Not thread-safe:
-// resolve it on the thread that owns the dictionary and hand the raw pointer to worker threads.
+// resolve it on the thread that owns the dictionary and hand the shared handle to worker threads.
 class LazySentenceModel
 {
   public:
@@ -73,9 +78,14 @@ class LazySentenceModel
 
     const SentenceModel *get() const
     {
+        return shared().get();
+    }
+
+    std::shared_ptr<const SentenceModel> shared() const
+    {
         if (!resolved_)
         {
-            model_ = path_.empty() ? nullptr : shared_sentence_model(path_);
+            model_ = path_.empty() ? nullptr : shared_sentence_model_handle(path_);
             resolved_ = true;
         }
         return model_;
@@ -83,7 +93,7 @@ class LazySentenceModel
 
   private:
     std::string path_;
-    mutable const SentenceModel *model_ = nullptr;
+    mutable std::shared_ptr<const SentenceModel> model_;
     mutable bool resolved_ = false;
 };
 

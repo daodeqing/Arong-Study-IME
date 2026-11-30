@@ -112,6 +112,16 @@ bool bind_text(sqlite3_stmt *stmt, int index, const std::string &value)
     return sqlite3_bind_text(stmt, index, value.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK;
 }
 
+std::string column_text_or_empty(sqlite3_stmt *stmt, int col)
+{
+    const unsigned char *text = sqlite3_column_text(stmt, col);
+    if (text == nullptr)
+        return {};
+    const int bytes = sqlite3_column_bytes(stmt, col);
+    return bytes > 0 ? std::string(reinterpret_cast<const char *>(text), static_cast<std::size_t>(bytes))
+                     : std::string{};
+}
+
 Stmt prepare_upsert_journal(sqlite3 *db)
 {
     // 调频写下的权重会覆盖设置页改过的权重，这一行从此按自动调频对待（见 replay）。
@@ -657,9 +667,8 @@ bool set_fixed_position(const std::string &user_db_path, const std::string &cont
     if (position < 1 || position > 5 || context_key.empty() || entry_key.empty() || value.empty())
         return false;
     UserDatabase db(user_db_path);
-    if (!db)
+    if (!db || !execute_sql(db.get(), "BEGIN IMMEDIATE"))
         return false;
-    sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
     auto clear_slot = prepare(db.get(), "DELETE FROM fixed_candidate_positions WHERE context_key=?1 AND position=?2");
     auto upsert = prepare(
         db.get(), "INSERT INTO fixed_candidate_positions(context_key,entry_key,value,position) VALUES(?1,?2,?3,?4)"
@@ -754,8 +763,12 @@ bool adjust_english_candidate_ranking(const std::string &english_db_path, const 
     const std::int64_t maximum_weight =
         std::accumulate(english_candidates.begin(), english_candidates.end(), std::int64_t{0},
                         [](std::int64_t maximum, const WordItem &item) { return (std::max)(maximum, item.weight); });
-    const std::int64_t new_weight =
-        target == 0 ? (std::max)(maximum_weight, selected->weight) + 1000 : english_candidates[target - 1].weight + 1;
+    const std::int64_t base_weight =
+        target == 0 ? (std::max)(maximum_weight, selected->weight) : english_candidates[target - 1].weight;
+    const std::int64_t delta = target == 0 ? 1000LL : 1LL;
+    const std::int64_t new_weight = base_weight >= kManagedWeightCeiling - delta
+                                        ? kManagedWeightCeiling
+                                        : clamp_managed_weight(base_weight + delta);
 
     auto english_db = open_database(english_db_path, SQLITE_OPEN_READWRITE);
     auto update = english_db
@@ -1422,8 +1435,8 @@ void apply_fixed_positions(
     std::vector<Fixed> rows;
     while (sqlite3_step(fixed.get()) == SQLITE_ROW)
     {
-        const std::string key = reinterpret_cast<const char *>(sqlite3_column_text(fixed.get(), 0));
-        const std::string value = reinterpret_cast<const char *>(sqlite3_column_text(fixed.get(), 1));
+        const std::string key = column_text_or_empty(fixed.get(), 0);
+        const std::string value = column_text_or_empty(fixed.get(), 1);
         const int position = sqlite3_column_int(fixed.get(), 2);
         const auto existing = std::find_if(candidates.begin(), candidates.end(),
                                            [&](const WordItem &item) { return item.word == value; });
@@ -1859,12 +1872,12 @@ ReplayResult replay(const std::string &user_db_path, const std::string &main_db_
     int row_result = SQLITE_ROW;
     while ((row_result = sqlite3_step(rows.get())) == SQLITE_ROW)
     {
-        const std::string kind = reinterpret_cast<const char *>(sqlite3_column_text(rows.get(), 0));
-        const std::string key = reinterpret_cast<const char *>(sqlite3_column_text(rows.get(), 1));
-        const std::string value = reinterpret_cast<const char *>(sqlite3_column_text(rows.get(), 2));
-        const std::string operation = reinterpret_cast<const char *>(sqlite3_column_text(rows.get(), 3));
+        const std::string kind = column_text_or_empty(rows.get(), 0);
+        const std::string key = column_text_or_empty(rows.get(), 1);
+        const std::string value = column_text_or_empty(rows.get(), 2);
+        const std::string operation = column_text_or_empty(rows.get(), 3);
         const std::int64_t weight = sqlite3_column_int64(rows.get(), 4);
-        const std::string display = reinterpret_cast<const char *>(sqlite3_column_text(rows.get(), 5));
+        const std::string display = column_text_or_empty(rows.get(), 5);
         const bool learned_kana_pinyin = sqlite3_column_int(rows.get(), 6) != 0;
         const bool user_owned_row = sqlite3_column_int(rows.get(), 7) != 0;
         if ((kind == "pinyin" && operation == "upsert" && weight < 1) || learned_kana_pinyin)

@@ -49,6 +49,20 @@ std::string escape_sql_text(std::string text)
     return text;
 }
 
+std::string column_text_or_empty(sqlite3_stmt *stmt, int col)
+{
+    const unsigned char *text = sqlite3_column_text(stmt, col);
+    if (text == nullptr)
+    {
+        return {};
+    }
+    const int bytes = sqlite3_column_bytes(stmt, col);
+    return bytes > 0 ? std::string(reinterpret_cast<const char *>(text), static_cast<std::size_t>(bytes))
+                     : std::string{};
+}
+
+constexpr std::int64_t kManagedWeightCeiling = 100000000LL;
+
 } // namespace
 
 ShuangpinDictionary::ShuangpinDictionary(const ShuangpinProfile &profile, metasequoia::RuntimePaths paths)
@@ -64,18 +78,31 @@ ShuangpinDictionary::ShuangpinDictionary(const ShuangpinProfile &profile, metase
     // 最多可以输出 64 个汉字，拼音最多可以接受 128 个字符
 
     quanpin_db_path_ = metasequoia::path_to_utf8(paths_.dictionary(metasequoia::assets::main_dictionary));
-    int exit = sqlite3_open(quanpin_db_path_.c_str(), &quanpin_db_);
+    // Open without SQLITE_OPEN_CREATE so a missing dictionary never creates an empty 0-byte file.
+    int exit = sqlite3_open_v2(quanpin_db_path_.c_str(), &quanpin_db_, SQLITE_OPEN_READWRITE, nullptr);
     if (exit != SQLITE_OK)
     {
-        (void)0;
+        if (quanpin_db_ != nullptr)
+        {
+            sqlite3_close(quanpin_db_);
+            quanpin_db_ = nullptr;
+        }
+        exit = sqlite3_open_v2(quanpin_db_path_.c_str(), &quanpin_db_, SQLITE_OPEN_READONLY, nullptr);
     }
-    else
+    if (exit != SQLITE_OK)
     {
-        // See QuanpinDictionary's constructor: a query must wait out a commit, not fail.
-        sqlite3_busy_timeout(quanpin_db_, quanpin::kDictionaryBusyTimeoutMs);
-        quanpin::warm_up(quanpin_db_, quanpin_statement_cache_);
-        reset_cache_if_database_changed();
+        if (quanpin_db_ != nullptr)
+        {
+            sqlite3_close(quanpin_db_);
+            quanpin_db_ = nullptr;
+        }
+        return;
     }
+
+    // See QuanpinDictionary's constructor: a query must wait out a commit, not fail.
+    sqlite3_busy_timeout(quanpin_db_, quanpin::kDictionaryBusyTimeoutMs);
+    quanpin::warm_up(quanpin_db_, quanpin_statement_cache_);
+    reset_cache_if_database_changed();
 }
 
 /**
@@ -179,7 +206,7 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::generateSeries( //
                 {
                     // 整句 fallback 必须带上 canonical quanpin，否则以它结尾的造词无法落库：
                     // update_creating_word_progress 依赖 canonical_pinyin 才能拼出完整读音。
-                    candidate_list.emplace_back(_pinyin_sequence, res, 1, CandidateSource::Fallback, quanpin_str);
+                    candidate_list.emplace_back(pinyin_sequence, res, 1, CandidateSource::Fallback, quanpin_str);
                     candidate_list.back().sentence_association = true;
                 }
             }
@@ -223,8 +250,7 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::generateSeries( //
             {
                 // 整句 fallback 必须带上 canonical quanpin，否则以它结尾的造词无法落库。
                 const size_t insert_at = quanpin::generated_sentence_insert_position(candidate_list, quanpin_syllables);
-                WordItem sentence(_pinyin_sequence, google_sentence, 1, CandidateSource::Fallback,
-                                  quanpin_segmentation);
+                WordItem sentence(pinyin_sequence, google_sentence, 1, CandidateSource::Fallback, quanpin_segmentation);
                 sentence.sentence_association = true;
                 candidate_list.insert(candidate_list.begin() + static_cast<std::ptrdiff_t>(insert_at),
                                       std::move(sentence));
@@ -233,15 +259,21 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::generateSeries( //
         // 词格给 Trigram 候选和神经模型共用；只开神经时仍在内部解出 n-best，但不显示词格首选。
         // 与全拼同构，见 QuanpinDictionary::query_series。
         std::vector<quanpin::SourcedLatticeReranker> neural_rerankers;
-        if (sentence_association_.neural_keyboard && neural_keyboard_model_.get() != nullptr)
+        if (sentence_association_.neural_keyboard)
         {
-            neural_rerankers.push_back({quanpin::make_neural_reranker(neural_keyboard_model_.get(), rescoring_context_),
-                                        CandidateSource::NeuralKeyboard});
+            if (auto model = neural_keyboard_model_.shared())
+            {
+                neural_rerankers.push_back({quanpin::make_neural_reranker(std::move(model), rescoring_context_),
+                                            CandidateSource::NeuralKeyboard});
+            }
         }
-        if (sentence_association_.neural_desktop && neural_desktop_model_.get() != nullptr)
+        if (sentence_association_.neural_desktop)
         {
-            neural_rerankers.push_back({quanpin::make_neural_reranker(neural_desktop_model_.get(), rescoring_context_),
-                                        CandidateSource::NeuralDesktop});
+            if (auto model = neural_desktop_model_.shared())
+            {
+                neural_rerankers.push_back({quanpin::make_neural_reranker(std::move(model), rescoring_context_),
+                                            CandidateSource::NeuralDesktop});
+            }
         }
         // 万象语法模型不再单独重排，与全拼同构，见 QuanpinDictionary::query_series。
         quanpin::WordLatticeOptions lattice_options;
@@ -754,11 +786,16 @@ int ShuangpinDictionary::create_word_from_quanpin(string pinyin, string word)
     {
         return ERROR_CODE;
     }
-    if (check_data(quanpin_db_, build_quanpin_sql_for_checking_word(pinyin, word)))
+    const std::string table = quanpin::build_table_name(segments);
+    if (table.empty())
+    {
+        return ERROR_CODE;
+    }
+    if (check_quanpin_word_exists(table, pinyin, word))
     {
         return OK;
     }
-    if (insert_data(quanpin_db_, build_quanpin_sql_for_inserting_word(pinyin, jp, word)) != OK)
+    if (insert_quanpin_word_row(table, pinyin, jp, word) != OK)
     {
         return ERROR_CODE;
     }
@@ -771,7 +808,7 @@ int ShuangpinDictionary::create_word_from_quanpin(string pinyin, string word)
 
 int ShuangpinDictionary::update_data(sqlite3 *target_db, const std::string &sql_str)
 {
-    if (target_db == nullptr)
+    if (target_db == nullptr || sql_str.empty())
     {
         return ERROR_CODE;
     }
@@ -788,7 +825,7 @@ int ShuangpinDictionary::update_data(sqlite3 *target_db, const std::string &sql_
 
 int ShuangpinDictionary::delete_data(sqlite3 *target_db, const std::string &sql_str)
 {
-    if (target_db == nullptr)
+    if (target_db == nullptr || sql_str.empty())
     {
         return ERROR_CODE;
     }
@@ -828,7 +865,13 @@ int ShuangpinDictionary::update_weight_by_pinyin_and_word(string pinyin, string 
     if (segments.size() > han_count)
         segments.resize(han_count);
     const std::string normalized = quanpin::join_segments(segments);
-    if (update_data(quanpin_db_, build_quanpin_sql_for_updating_word(normalized, word)) != OK)
+    const std::string jp = quanpin::segments_to_jianpin(segments);
+    if (!do_validate(normalized, jp, word))
+    {
+        return ERROR_CODE;
+    }
+    const std::string table = quanpin::build_table_name(segments);
+    if (bump_quanpin_word_weight(table, normalized, word) != OK)
     {
         return ERROR_CODE;
     }
@@ -868,16 +911,11 @@ int ShuangpinDictionary::delete_by_pinyin_and_word(string pinyin, string word)
 
 ShuangpinDictionary::~ShuangpinDictionary()
 {
-    for (auto &[sql, stmt] : quanpin_statement_cache_)
-    {
-        if (stmt != nullptr)
-        {
-            sqlite3_finalize(stmt);
-        }
-    }
-    if (quanpin_db_)
+    quanpin_statement_cache_.clear();
+    if (quanpin_db_ != nullptr)
     {
         sqlite3_close(quanpin_db_);
+        quanpin_db_ = nullptr;
     }
 }
 
@@ -957,23 +995,25 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::select_complete_data(
                                                                                 const std::string &sql_str)
 {
     vector<ShuangpinDictionary::WordItem> candidateList;
-    if (target_db == nullptr)
+    if (target_db == nullptr || sql_str.empty())
     {
         return candidateList;
     }
-    sqlite3_stmt *stmt;
+    sqlite3_stmt *stmt = nullptr;
     int exit = sqlite3_prepare_v2(target_db, sql_str.c_str(), -1, &stmt, 0);
     if (exit != SQLITE_OK)
     {
-        (void)0;
+        if (stmt != nullptr)
+        {
+            sqlite3_finalize(stmt);
+        }
+        return candidateList;
     }
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
-        candidateList.emplace_back(                                               //
-            string(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0))), // key
-            string(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))), // value
-            sqlite3_column_int64(stmt, 3), CandidateSource::Database,
-            string(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)))); // canonical key
+        const std::string key = column_text_or_empty(stmt, 0);
+        const std::string value = column_text_or_empty(stmt, 2);
+        candidateList.emplace_back(key, value, sqlite3_column_int64(stmt, 3), CandidateSource::Database, key);
     }
     sqlite3_finalize(stmt);
     return candidateList;
@@ -981,15 +1021,19 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::select_complete_data(
 
 int ShuangpinDictionary::check_data(sqlite3 *target_db, const std::string &sql_str)
 {
-    if (target_db == nullptr)
+    if (target_db == nullptr || sql_str.empty())
     {
         return false;
     }
-    sqlite3_stmt *stmt;
+    sqlite3_stmt *stmt = nullptr;
     int exit = sqlite3_prepare_v2(target_db, sql_str.c_str(), -1, &stmt, 0);
     if (exit != SQLITE_OK)
     {
-        (void)0;
+        if (stmt != nullptr)
+        {
+            sqlite3_finalize(stmt);
+        }
+        return false;
     }
     bool exists = false;
     exit = sqlite3_step(stmt);
@@ -1003,7 +1047,7 @@ int ShuangpinDictionary::check_data(sqlite3 *target_db, const std::string &sql_s
 
 int ShuangpinDictionary::insert_data(sqlite3 *target_db, const std::string &sql_str)
 {
-    if (target_db == nullptr)
+    if (target_db == nullptr || sql_str.empty())
     {
         return ERROR_CODE;
     }
@@ -1016,6 +1060,119 @@ int ShuangpinDictionary::insert_data(sqlite3 *target_db, const std::string &sql_
         return ERROR_CODE;
     }
     return OK;
+}
+
+bool ShuangpinDictionary::check_quanpin_word_exists(const std::string &table, const std::string &key,
+                                                    const std::string &value)
+{
+    if (quanpin_db_ == nullptr || table.empty())
+    {
+        return false;
+    }
+    const std::string sql = "SELECT 1 FROM \"" + table + "\" WHERE key = ?1 AND value = ?2 LIMIT 1";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(quanpin_db_, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        if (stmt != nullptr)
+        {
+            sqlite3_finalize(stmt);
+        }
+        return false;
+    }
+    const bool exists = sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                        sqlite3_bind_text(stmt, 2, value.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                        sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return exists;
+}
+
+int ShuangpinDictionary::insert_quanpin_word_row(const std::string &table, const std::string &key,
+                                                 const std::string &jp, const std::string &value)
+{
+    if (quanpin_db_ == nullptr || table.empty())
+    {
+        return ERROR_CODE;
+    }
+    const std::string sql = "INSERT INTO \"" + table + "\" (key, jp, value, weight) VALUES (?1, ?2, ?3, ?4)";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(quanpin_db_, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        if (stmt != nullptr)
+        {
+            sqlite3_finalize(stmt);
+        }
+        return ERROR_CODE;
+    }
+    const bool ok = sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                    sqlite3_bind_text(stmt, 2, jp.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                    sqlite3_bind_text(stmt, 3, value.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                    sqlite3_bind_int64(stmt, 4, 10000) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok ? OK : ERROR_CODE;
+}
+
+int ShuangpinDictionary::bump_quanpin_word_weight(const std::string &table, const std::string &key,
+                                                  const std::string &value)
+{
+    if (quanpin_db_ == nullptr || table.empty())
+    {
+        return ERROR_CODE;
+    }
+    const std::string max_sql = "SELECT MAX(weight) FROM \"" + table + "\" WHERE key = ?1";
+    sqlite3_stmt *max_stmt = nullptr;
+    if (sqlite3_prepare_v2(quanpin_db_, max_sql.c_str(), -1, &max_stmt, nullptr) != SQLITE_OK)
+    {
+        if (max_stmt != nullptr)
+        {
+            sqlite3_finalize(max_stmt);
+        }
+        return ERROR_CODE;
+    }
+    std::int64_t new_weight = 1;
+    bool queried = false;
+    if (sqlite3_bind_text(max_stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_step(max_stmt) == SQLITE_ROW)
+    {
+        queried = true;
+        if (sqlite3_column_type(max_stmt, 0) != SQLITE_NULL)
+        {
+            const std::int64_t max_weight = sqlite3_column_int64(max_stmt, 0);
+            if (max_weight >= kManagedWeightCeiling)
+            {
+                new_weight = kManagedWeightCeiling;
+            }
+            else if (max_weight < 0)
+            {
+                new_weight = 1;
+            }
+            else
+            {
+                new_weight = max_weight + 1;
+            }
+        }
+    }
+    sqlite3_finalize(max_stmt);
+    if (!queried)
+    {
+        return ERROR_CODE;
+    }
+
+    const std::string update_sql = "UPDATE \"" + table + "\" SET weight = ?1 WHERE key = ?2 AND value = ?3";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(quanpin_db_, update_sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        if (stmt != nullptr)
+        {
+            sqlite3_finalize(stmt);
+        }
+        return ERROR_CODE;
+    }
+    const bool ok = sqlite3_bind_int64(stmt, 1, new_weight) == SQLITE_OK &&
+                    sqlite3_bind_text(stmt, 2, key.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                    sqlite3_bind_text(stmt, 3, value.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+                    sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok ? OK : ERROR_CODE;
 }
 
 std::string ShuangpinDictionary::normalize_shuangpin_to_quanpin_segmentation(const std::string &pinyin) const
