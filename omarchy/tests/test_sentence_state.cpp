@@ -156,6 +156,12 @@ int main() {
         const auto stale = st.OnTranslationResult(rev1, "测试句子", TranslationPhase::Ready, "Old preset.", {});
         EXPECT(!stale.commit_now);
         EXPECT(st.Phase() == TranslationPhase::Pending);
+
+        // Background/unfocused invalidation transitions cleanly to Idle without requesting a job
+        const auto bg = st.InvalidateTranslation(false);
+        EXPECT(st.Phase() == TranslationPhase::Idle);
+        EXPECT(!bg.request_translation);
+        EXPECT(!bg.cancel_translation);
     }
 
     // 6. UTF-8 Han & English validation

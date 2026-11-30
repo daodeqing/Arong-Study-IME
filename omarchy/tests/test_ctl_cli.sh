@@ -365,4 +365,20 @@ mkdir -p "$fresh_cfg" "$fresh_state"
 [[ ! -e "${fresh_cfg}/fcitx5/profile" ]] || fail "fresh --rollback left newly created fcitx5/profile behind"
 pass "arong-studyctl --rollback removes newly created Fcitx5 files when absent before backup"
 
+# Unreadable existing config.toml must never be silently overwritten with defaults
+if [[ "$(id -u)" -ne 0 ]]; then
+  locked_cfg="${cfg_root}/arong-study-ime/config.toml"
+  chmod 000 "$locked_cfg"
+  if "$CTL_BIN" --set-prompt creative --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
+     "$CTL_BIN" --set-cet on --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
+     "$CTL_BIN" --toggle-output --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
+     "$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1; then
+    chmod 600 "$locked_cfg"
+    fail "arong-studyctl succeeded despite unreadable config.toml"
+  fi
+  chmod 600 "$locked_cfg"
+  assert_file_contains "$locked_cfg" 'prompt_id = "academic"' "unreadable config.toml was overwritten"
+  pass "arong-studyctl refuses to overwrite an unreadable config.toml"
+fi
+
 printf '1..%d\n' "$tests_run"

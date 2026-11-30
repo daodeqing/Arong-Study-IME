@@ -1626,8 +1626,14 @@ int RunEnableCommand(const Options &opts) {
         std::cout << "Enabled 'arongstudy' in " << fcitx_profile << ".\n";
     }
 
-    // Create default 0600 Arong Study config if missing.
-    if (!std::filesystem::exists(arong_cfg, ec)) {
+    // Create default 0600 Arong Study config only if confirmed missing.
+    ec.clear();
+    const bool cfg_exists = std::filesystem::exists(arong_cfg, ec);
+    if (ec) {
+        std::cerr << "arong-studyctl: cannot inspect config path " << arong_cfg << ": " << ec.message() << '\n';
+        return 1;
+    }
+    if (!cfg_exists) {
         arong_study::Config defaults;
         if (!arong_study::SaveConfigAtomic(arong_cfg, defaults, &err)) {
             std::cerr << "arong-studyctl: failed writing default config: " << err << '\n';
@@ -1845,6 +1851,11 @@ int RunToggleCommand(const Options &opts) {
     return 0;
 }
 
+bool LoadConfigForMutation(const std::filesystem::path &path, arong_study::Config *cfg_out, std::string *error_out) {
+    const auto status = arong_study::LoadConfigStrict(path, cfg_out, error_out);
+    return status != arong_study::ConfigLoadStatus::Error;
+}
+
 int RunToggleOutputCommand(const Options &opts) {
     const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
     if (opts.dry_run) {
@@ -1855,9 +1866,13 @@ int RunToggleOutputCommand(const Options &opts) {
     if (bus && CallArongStudyVoid(bus.get(), "ToggleOutputMode")) {
         return 0;
     }
-    arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
-    cfg.default_output_english = !cfg.default_output_english;
+    arong_study::Config cfg;
     std::string err;
+    if (!LoadConfigForMutation(cfg_path, &cfg, &err)) {
+        std::cerr << "arong-studyctl: refusing to overwrite unreadable config: " << err << '\n';
+        return 1;
+    }
+    cfg.default_output_english = !cfg.default_output_english;
     if (!arong_study::SaveConfigAtomic(cfg_path, cfg, &err)) {
         std::cerr << "arong-studyctl: failed updating config: " << err << '\n';
         return 1;
@@ -1878,9 +1893,13 @@ int RunToggleSentenceCommand(const Options &opts) {
     if (bus && CallArongStudyVoid(bus.get(), "ToggleSentenceTranslation")) {
         return 0;
     }
-    arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
-    cfg.sentence_translation = !cfg.sentence_translation;
+    arong_study::Config cfg;
     std::string err;
+    if (!LoadConfigForMutation(cfg_path, &cfg, &err)) {
+        std::cerr << "arong-studyctl: refusing to overwrite unreadable config: " << err << '\n';
+        return 1;
+    }
+    cfg.sentence_translation = !cfg.sentence_translation;
     if (!arong_study::SaveConfigAtomic(cfg_path, cfg, &err)) {
         std::cerr << "arong-studyctl: failed updating config: " << err << '\n';
         return 1;
@@ -1965,9 +1984,13 @@ int RunSetPromptCommand(const Options &opts) {
         std::cout << "[dry-run] Would set prompt_id=\"" << preset << "\" in " << cfg_path << '\n';
         return 0;
     }
-    arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
-    cfg.prompt_id = preset;
+    arong_study::Config cfg;
     std::string err;
+    if (!LoadConfigForMutation(cfg_path, &cfg, &err)) {
+        std::cerr << "arong-studyctl: refusing to overwrite unreadable config: " << err << '\n';
+        return 1;
+    }
+    cfg.prompt_id = preset;
     if (!arong_study::SaveConfigAtomic(cfg_path, cfg, &err)) {
         std::cerr << "arong-studyctl: failed saving config: " << err << '\n';
         return 1;
@@ -2000,9 +2023,13 @@ int RunSetCetCommand(const Options &opts) {
                   << '\n';
         return 0;
     }
-    arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
-    cfg.sentence_vocabulary = enabled;
+    arong_study::Config cfg;
     std::string err;
+    if (!LoadConfigForMutation(cfg_path, &cfg, &err)) {
+        std::cerr << "arong-studyctl: refusing to overwrite unreadable config: " << err << '\n';
+        return 1;
+    }
+    cfg.sentence_vocabulary = enabled;
     if (!arong_study::SaveConfigAtomic(cfg_path, cfg, &err)) {
         std::cerr << "arong-studyctl: failed saving config: " << err << '\n';
         return 1;
@@ -2069,7 +2096,12 @@ std::string PromptSecret(std::string_view label, std::string_view current) {
 
 int RunConfigWizardCommand(const Options &opts) {
     const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
-    arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
+    arong_study::Config cfg;
+    std::string load_err;
+    if (!LoadConfigForMutation(cfg_path, &cfg, &load_err)) {
+        std::cerr << "arong-studyctl: refusing to overwrite unreadable config: " << load_err << '\n';
+        return 1;
+    }
 
     std::cout << "\nArong Study IME — Configuration Wizard\n";
     std::cout << "Config path: " << cfg_path << "\n\n";

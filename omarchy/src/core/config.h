@@ -47,6 +47,14 @@ std::filesystem::path DefaultCetDictPath();
 Config ParseConfigToml(std::string_view content);
 std::string SerializeConfigToml(const Config &config);
 
+enum class ConfigLoadStatus {
+    Loaded,
+    NotFound,
+    Error,
+};
+
+ConfigLoadStatus LoadConfigStrict(const std::filesystem::path &path, Config *config_out,
+                                  std::string *error_out = nullptr);
 Config LoadConfig(const std::filesystem::path &path, std::string *error_out = nullptr);
 bool SaveConfigAtomic(const std::filesystem::path &path, const Config &config, std::string *error_out = nullptr);
 

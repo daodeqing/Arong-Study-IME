@@ -330,7 +330,7 @@ SentenceAction SentenceState::ToggleShift() {
     return action;
 }
 
-SentenceAction SentenceState::InvalidateTranslation() {
+SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
     SentenceAction action;
     if (buffer_.empty()) {
         return action;
@@ -338,12 +338,12 @@ SentenceAction SentenceState::InvalidateTranslation() {
     const bool was_pending_commit = pending_auto_commit_;
     BumpRevision();
     ClearPreview();
-    if (!sentence_mode_enabled_ || output_mode_ != OutputMode::English) {
+    if (!request_refresh || !sentence_mode_enabled_ || output_mode_ != OutputMode::English) {
         if (was_pending_commit) {
             ClearPendingFlags();
             action.cancel_watchdog = true;
         }
-        action.cancel_translation = true;
+        action.cancel_translation = request_refresh;
         return action;
     }
     phase_ = TranslationPhase::Pending;

@@ -254,6 +254,14 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
             if (auto *ic = ic_event.inputContext()) {
                 last_known_im_ = instance_->inputMethod(ic);
                 last_known_active_ = (last_known_im_ == kInputMethodName);
+                if (last_known_active_ && config_.sentence_translation) {
+                    if (auto *state = ic->propertyFor(&factory_); state != nullptr && state->sentence.HasSentence() &&
+                                                                  state->sentence.IsEnglishOutput() &&
+                                                                  state->sentence.Phase() == TranslationPhase::Idle) {
+                        const auto act = state->sentence.InvalidateTranslation(true);
+                        ApplySentenceAction(ic, state, act);
+                    }
+                }
             }
             EmitStatusIfChanged();
         }));
@@ -340,15 +348,34 @@ void ArongStudyEngine::ApplyConfigToIme() {
 }
 
 void ArongStudyEngine::InvalidateActiveTranslations() {
-    instance_->inputContextManager().foreach ([this](fcitx::InputContext *ic) {
+    fcitx::InputContext *focused_ic = instance_->lastFocusedInputContext();
+    translator_.Cancel();
+
+    // First invalidate all non-focused contexts into clean Idle state without queuing competing
+    // translator jobs (since translator_ owns a single pending slot).
+    instance_->inputContextManager().foreach ([this, focused_ic](fcitx::InputContext *ic) {
+        if (ic == focused_ic) {
+            return true;
+        }
         if (auto *state = ic->propertyFor(&factory_)) {
             if (state->sentence.HasSentence()) {
-                const auto act = state->sentence.InvalidateTranslation();
-                ApplySentenceAction(ic, state, act);
+                const auto act = state->sentence.InvalidateTranslation(false);
+                if (act.cancel_watchdog) {
+                    state->watchdog_timer.reset();
+                }
+                UpdateUi(ic, state);
             }
         }
         return true;
     });
+
+    // Only schedule a fresh translation request for the currently focused context.
+    if (focused_ic != nullptr) {
+        if (auto *state = focused_ic->propertyFor(&factory_); state != nullptr && state->sentence.HasSentence()) {
+            const auto act = state->sentence.InvalidateTranslation(true);
+            ApplySentenceAction(focused_ic, state, act);
+        }
+    }
 }
 
 void ArongStudyEngine::reloadConfig() {

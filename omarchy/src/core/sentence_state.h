@@ -89,7 +89,7 @@ public:
     SentenceAction HandleEnter(bool api_usable);
     SentenceAction HandleCtrlEnter();
     SentenceAction ToggleShift();
-    SentenceAction InvalidateTranslation();
+    SentenceAction InvalidateTranslation(bool request_refresh = true);
     SentenceAction CancelPending();
     SentenceAction Reset();
 

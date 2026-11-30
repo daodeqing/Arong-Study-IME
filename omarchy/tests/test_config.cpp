@@ -114,6 +114,33 @@ int main() {
     remote_cfg.token = "sk-real-key-9999";
     EXPECT(IsUsableApiConfig(remote_cfg));
 
+    // Strict config loading distinguishes NotFound vs Loaded vs Error (unreadable / directory)
+    {
+        Config probe;
+        std::string strict_err;
+        EXPECT(LoadConfigStrict(temp_dir / "does-not-exist.toml", &probe, &strict_err) == ConfigLoadStatus::NotFound);
+        EXPECT(LoadConfigStrict(cfg_path, &probe, &strict_err) == ConfigLoadStatus::Loaded);
+        EXPECT(probe == original);
+
+        const std::filesystem::path dir_as_cfg = temp_dir / "dir_not_a_file";
+        std::filesystem::create_directories(dir_as_cfg, ec);
+        strict_err.clear();
+        EXPECT(LoadConfigStrict(dir_as_cfg, &probe, &strict_err) == ConfigLoadStatus::Error);
+        EXPECT(!strict_err.empty());
+
+#ifndef _WIN32
+        if (::geteuid() != 0) {
+            const std::filesystem::path unreadable = temp_dir / "unreadable.toml";
+            EXPECT(SaveConfigAtomic(unreadable, original, &strict_err));
+            EXPECT(::chmod(unreadable.c_str(), 0) == 0);
+            strict_err.clear();
+            EXPECT(LoadConfigStrict(unreadable, &probe, &strict_err) == ConfigLoadStatus::Error);
+            EXPECT(!strict_err.empty());
+            ::chmod(unreadable.c_str(), 0600);
+        }
+#endif
+    }
+
     std::filesystem::remove_all(temp_dir, ec);
 
     if (g_failures != 0) {

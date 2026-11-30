@@ -395,13 +395,37 @@ std::string SerializeConfigToml(const Config &config) {
     return out.str();
 }
 
-Config LoadConfig(const std::filesystem::path &path, std::string *error_out) {
+ConfigLoadStatus LoadConfigStrict(const std::filesystem::path &path, Config *config_out, std::string *error_out) {
+    if (config_out != nullptr) {
+        *config_out = Config{};
+    }
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec) {
+        if (error_out != nullptr) {
+            *error_out = "Cannot access config file " + path.string() + ": " + ec.message();
+        }
+        return ConfigLoadStatus::Error;
+    }
+    if (!exists) {
+        return ConfigLoadStatus::NotFound;
+    }
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        if (error_out != nullptr) {
+            *error_out = "Config path is not a regular file: " + path.string();
+        }
+        return ConfigLoadStatus::Error;
+    }
+
+    errno = 0;
     std::ifstream input(path, std::ios::in | std::ios::binary);
     if (!input) {
         if (error_out != nullptr) {
-            *error_out = "Could not open config file: " + path.string();
+            const int err_no = errno;
+            *error_out = "Could not open config file " + path.string() +
+                         (err_no != 0 ? (": " + std::string(std::strerror(err_no))) : std::string{});
         }
-        return Config{};
+        return ConfigLoadStatus::Error;
     }
     std::ostringstream buffer;
     buffer << input.rdbuf();
@@ -409,9 +433,21 @@ Config LoadConfig(const std::filesystem::path &path, std::string *error_out) {
         if (error_out != nullptr) {
             *error_out = "Failed reading config file: " + path.string();
         }
-        return Config{};
+        return ConfigLoadStatus::Error;
     }
-    return ParseConfigToml(buffer.str());
+    if (config_out != nullptr) {
+        *config_out = ParseConfigToml(buffer.str());
+    }
+    return ConfigLoadStatus::Loaded;
+}
+
+Config LoadConfig(const std::filesystem::path &path, std::string *error_out) {
+    Config cfg;
+    const auto status = LoadConfigStrict(path, &cfg, error_out);
+    if (status == ConfigLoadStatus::NotFound && error_out != nullptr) {
+        *error_out = "Could not open config file: " + path.string();
+    }
+    return cfg;
 }
 
 bool SaveConfigAtomic(const std::filesystem::path &path, const Config &config, std::string *error_out) {
