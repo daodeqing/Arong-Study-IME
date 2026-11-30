@@ -629,7 +629,7 @@ VisualPtr BuildAppearancePage(PageContext &context)
                                   std::equal(current.begin(), current.end(), options.begin(),
                                              [](const DropdownOption &a, const DropdownOption &b) {
                                                  return a.label == b.label && a.value == b.value &&
-                                                        a.disabled == b.disabled && a.fontFamily == b.fontFamily;
+                                                        a.disabled == b.disabled && a.previewFamily == b.previewFamily;
                                              });
                 if (!same)
                     font->SetOptions(std::move(options));
