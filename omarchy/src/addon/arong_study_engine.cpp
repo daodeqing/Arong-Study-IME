@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
+#include <cstdint>
 #include <ctime>
 #include <exception>
 #include <istream>
@@ -13,6 +15,7 @@
 
 #include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/event.h>
+#include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/fdstreambuf.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>

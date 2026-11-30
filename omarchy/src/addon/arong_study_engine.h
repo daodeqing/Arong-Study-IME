@@ -6,12 +6,13 @@
 #include "core/translator.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include <fcitx-module/dbus/dbus_public.h>
+#include <dbus_public.h>
 #include <fcitx-utils/dbus/objectvtable.h>
 #include <fcitx-utils/eventloopinterface.h>
 #include <fcitx-utils/handlertable.h>
