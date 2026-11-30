@@ -1,0 +1,179 @@
+#include "core/sentence_state.h"
+
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+namespace {
+
+int g_failures = 0;
+
+void Expect(bool cond, const char *expr, int line) {
+    if (!cond) {
+        std::cerr << "FAIL at line " << line << ": " << expr << "\n";
+        ++g_failures;
+    }
+}
+
+#define EXPECT(expr) Expect(static_cast<bool>(expr), #expr, __LINE__)
+
+} // namespace
+
+int main() {
+    using namespace arong_study;
+
+    // 1. Plain pinyin mode (sentence translation disabled): Space commits immediately
+    {
+        SentenceState st(false, true);
+        const auto act = st.AddSelection("你好");
+        EXPECT(act.commit_now);
+        EXPECT(act.commit_text == "你好");
+        EXPECT(!st.HasSentence());
+    }
+
+    // 2. Sentence mode accumulation, punctuation, Backspace chunk undo, Enter wait-and-auto-commit
+    {
+        SentenceState st(true, true);
+        EXPECT(st.BarLabel(true) == "EN译");
+
+        const auto a1 = st.AddSelection("今天");
+        EXPECT(!a1.commit_now);
+        EXPECT(a1.request_translation);
+        EXPECT(!a1.request_immediate);
+        EXPECT(a1.translation_source == "今天");
+        EXPECT(st.Buffer() == "今天");
+
+        const auto a2 = st.AddSelection("天气真好");
+        EXPECT(a2.request_translation);
+        EXPECT(st.Buffer() == "今天天气真好");
+
+        const auto a3 = st.AppendPunctuation("。");
+        EXPECT(a3.request_translation);
+        EXPECT(st.Buffer() == "今天天气真好。");
+
+        // Backspace undoes punctuation first, then chunk
+        const auto u1 = st.BackspaceUndo();
+        EXPECT(st.Buffer() == "今天天气真好");
+        EXPECT(u1.request_translation);
+
+        // Press Enter while translation is still pending -> arms auto-commit + immediate flush + watchdog
+        const auto enter_act = st.HandleEnter(true);
+        EXPECT(!enter_act.commit_now);
+        EXPECT(enter_act.request_translation);
+        EXPECT(enter_act.request_immediate);
+        EXPECT(enter_act.arm_watchdog);
+        EXPECT(st.IsPendingAutoCommit());
+        EXPECT(st.BarLabel(true) == "译…");
+
+        const std::uint64_t rev = st.Revision();
+        // Stale revision must be ignored completely!
+        const auto stale = st.OnTranslationResult(rev - 1, "今天天气真好", TranslationPhase::Ready, "Stale text", {});
+        EXPECT(!stale.commit_now);
+        EXPECT(st.IsPendingAutoCommit());
+
+        // Matching revision delivers auto-commit!
+        const auto ready = st.OnTranslationResult(rev, "今天天气真好", TranslationPhase::Ready,
+                                                  "The weather is really nice today.", {});
+        EXPECT(ready.commit_now);
+        EXPECT(ready.commit_text == "The weather is really nice today.");
+        EXPECT(ready.cancel_watchdog);
+        EXPECT(ready.clear_composition);
+        EXPECT(!st.HasSentence());
+        EXPECT(!st.IsPendingAutoCommit());
+    }
+
+    // 3. Edit / Shift / Watchdog cancels pending auto-commit without losing Chinese buffer
+    {
+        SentenceState st(true, true);
+        st.AddSelection("测试");
+        const auto e1 = st.HandleEnter(true);
+        EXPECT(e1.arm_watchdog);
+        EXPECT(st.IsPendingAutoCommit());
+
+        // Watchdog expires -> keeps Chinese buffer intact
+        const auto to = st.OnWatchdogTimeout(e1.watchdog_request_id);
+        EXPECT(!to.commit_now);
+        EXPECT(!st.IsPendingAutoCommit());
+        EXPECT(st.Buffer() == "测试");
+
+        // Ctrl+Enter commits Chinese immediately
+        const auto ce = st.HandleCtrlEnter();
+        EXPECT(ce.commit_now);
+        EXPECT(ce.commit_text == "测试");
+        EXPECT(!st.HasSentence());
+    }
+
+    // 4. Shift toggles output mode while preserving Chinese buffer
+    {
+        SentenceState st(true, true);
+        st.AddSelection("你好");
+        EXPECT(st.IsEnglishOutput());
+        const auto sh = st.ToggleShift();
+        EXPECT(!st.IsEnglishOutput());
+        EXPECT(st.BarLabel(true) == "cn");
+        (void)sh;
+
+        // Enter in CN output mode commits Chinese directly
+        const auto enter_cn = st.HandleEnter(true);
+        EXPECT(enter_cn.commit_now);
+        EXPECT(enter_cn.commit_text == "你好");
+    }
+
+    // 5. Max sentence codepoint cap (80 Han chars)
+    {
+        SentenceState st(true, true);
+        std::string chunk;
+        for (int i = 0; i < 40; ++i) {
+            chunk += "中";
+        }
+        EXPECT(st.AddSelection(chunk).notice.empty());
+        EXPECT(!st.AddSelection(chunk).rejected);
+        EXPECT(st.CodepointLength() == 80);
+        const auto overflow = st.AddSelection("文");
+        EXPECT(overflow.rejected);
+        EXPECT(!overflow.notice.empty());
+        EXPECT(st.CodepointLength() == 80);
+    }
+
+    // 5b. InvalidateTranslation bumps revision, clears stale preview, and re-requests
+    {
+        SentenceState st(true, true);
+        st.AddSelection("测试句子");
+        const std::uint64_t rev1 = st.Revision();
+        st.OnTranslationResult(rev1, "测试句子", TranslationPhase::Ready, "Test sentence.", {});
+        EXPECT(st.Phase() == TranslationPhase::Ready);
+        EXPECT(st.Translation() == "Test sentence.");
+
+        const auto inv = st.InvalidateTranslation();
+        EXPECT(st.Revision() > rev1);
+        EXPECT(st.Phase() == TranslationPhase::Pending);
+        EXPECT(st.Translation().empty());
+        EXPECT(inv.request_translation);
+        EXPECT(inv.request_retry);
+        EXPECT(inv.translation_source == "测试句子");
+
+        // Stale pre-invalidation result is ignored
+        const auto stale = st.OnTranslationResult(rev1, "测试句子", TranslationPhase::Ready, "Old preset.", {});
+        EXPECT(!stale.commit_now);
+        EXPECT(st.Phase() == TranslationPhase::Pending);
+
+        // Background/unfocused invalidation transitions cleanly to Idle without requesting a job
+        const auto bg = st.InvalidateTranslation(false);
+        EXPECT(st.Phase() == TranslationPhase::Idle);
+        EXPECT(!bg.request_translation);
+        EXPECT(!bg.cancel_translation);
+    }
+
+    // 6. UTF-8 Han & English validation
+    EXPECT(SentenceState::ContainsHan("今天"));
+    EXPECT(!SentenceState::ContainsHan("Hello world!"));
+    EXPECT(SentenceState::IsValidEnglishTranslation("Hello, world!"));
+    EXPECT(!SentenceState::IsValidEnglishTranslation("Hello 世界"));
+    EXPECT(!SentenceState::IsValidEnglishTranslation("123456"));
+
+    if (g_failures != 0) {
+        return EXIT_FAILURE;
+    }
+    std::cout << "test_sentence_state passed\n";
+    return EXIT_SUCCESS;
+}
