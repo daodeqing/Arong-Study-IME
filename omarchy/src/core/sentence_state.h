@@ -1,0 +1,129 @@
+#pragma once
+
+#include "core/cet_dictionary.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace arong_study {
+
+enum class OutputMode {
+    English,
+    Chinese,
+};
+
+enum class TranslationPhase {
+    Idle,
+    Pending,
+    Ready,
+    Failed,
+    Unconfigured,
+};
+
+struct SentenceAction {
+    bool commit_now = false;
+    std::string commit_text;
+    bool request_translation = false;
+    bool request_immediate = false;
+    bool request_retry = false;
+    std::string translation_source;
+    bool cancel_translation = false;
+    bool arm_watchdog = false;
+    std::uint64_t watchdog_request_id = 0;
+    bool cancel_watchdog = false;
+    bool clear_composition = false;
+    std::string notice;
+};
+
+class SentenceState {
+public:
+    static constexpr std::size_t kMaxSentenceCodepoints = 80;
+    static constexpr std::size_t kMaxTranslationBytes = 4096;
+
+    explicit SentenceState(bool sentence_mode = false, bool default_english_output = true);
+
+    void SetSentenceModeEnabled(bool enabled);
+    bool SentenceModeEnabled() const noexcept {
+        return sentence_mode_enabled_;
+    }
+
+    void SetOutputMode(OutputMode mode);
+    OutputMode GetOutputMode() const noexcept {
+        return output_mode_;
+    }
+    bool IsEnglishOutput() const noexcept {
+        return output_mode_ == OutputMode::English;
+    }
+
+    bool HasSentence() const noexcept {
+        return !buffer_.empty();
+    }
+    const std::string &Buffer() const noexcept {
+        return buffer_;
+    }
+    std::size_t CodepointLength() const noexcept;
+
+    TranslationPhase Phase() const noexcept {
+        return phase_;
+    }
+    const std::string &Translation() const noexcept {
+        return translation_text_;
+    }
+    const std::vector<CetEntry> &Vocabulary() const noexcept {
+        return vocabulary_;
+    }
+    bool IsPendingAutoCommit() const noexcept {
+        return pending_auto_commit_;
+    }
+    std::uint64_t Revision() const noexcept {
+        return revision_;
+    }
+
+    SentenceAction AddSelection(std::string_view text);
+    SentenceAction AppendPunctuation(std::string_view punctuation);
+    SentenceAction BackspaceUndo();
+    SentenceAction HandleEnter(bool api_usable);
+    SentenceAction HandleCtrlEnter();
+    SentenceAction ToggleShift();
+    SentenceAction CancelPending();
+    SentenceAction Reset();
+
+    SentenceAction OnTranslationResult(std::uint64_t revision, std::string_view source, TranslationPhase phase,
+                                       std::string translation, std::vector<CetEntry> vocabulary);
+    SentenceAction OnWatchdogTimeout(std::uint64_t request_id);
+
+    std::string StatusLine(bool api_usable) const;
+    std::string BarLabel(bool im_active) const;
+    std::string TranslationStateString() const;
+
+    static std::size_t CountUtf8Codepoints(std::string_view text) noexcept;
+    static bool ContainsHan(std::string_view text) noexcept;
+    static bool IsValidEnglishTranslation(std::string_view text) noexcept;
+
+private:
+    void ClearPendingFlags() noexcept;
+    void ClearPreview() noexcept;
+    void BumpRevision() noexcept {
+        ++revision_;
+    }
+
+    bool sentence_mode_enabled_ = false;
+    OutputMode output_mode_ = OutputMode::English;
+    std::string buffer_;
+    std::vector<std::size_t> chunk_sizes_;
+
+    TranslationPhase phase_ = TranslationPhase::Idle;
+    std::string translated_source_;
+    std::string translation_text_;
+    std::vector<CetEntry> vocabulary_;
+
+    bool pending_auto_commit_ = false;
+    std::uint64_t pending_request_id_ = 0;
+    std::uint64_t next_request_id_ = 1;
+    std::uint64_t revision_ = 1;
+};
+
+} // namespace arong_study

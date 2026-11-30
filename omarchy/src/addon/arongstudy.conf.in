@@ -1,0 +1,8 @@
+[InputMethod]
+Name=Arong Study IME
+Name[zh_CN]=阿龍学习输入法
+Icon=fcitx-pinyin
+Label=译
+LangCode=zh_CN
+Addon=arongstudy
+Configurable=False

@@ -1,0 +1,461 @@
+#include "core/sentence_state.h"
+
+#include <algorithm>
+#include <cctype>
+#include <utility>
+
+namespace arong_study {
+namespace {
+
+bool DecodeUtf8Codepoint(std::string_view text, std::size_t &index, std::uint32_t &codepoint) noexcept {
+    if (index >= text.size()) {
+        return false;
+    }
+    const unsigned char b0 = static_cast<unsigned char>(text[index]);
+    if ((b0 & 0x80U) == 0U) {
+        codepoint = b0;
+        ++index;
+        return true;
+    }
+    if ((b0 & 0xE0U) == 0xC0U && index + 1 < text.size()) {
+        const unsigned char b1 = static_cast<unsigned char>(text[index + 1]);
+        if ((b1 & 0xC0U) == 0x80U) {
+            codepoint = ((b0 & 0x1FU) << 6U) | (b1 & 0x3FU);
+            index += 2;
+            return true;
+        }
+    }
+    if ((b0 & 0xF0U) == 0xE0U && index + 2 < text.size()) {
+        const unsigned char b1 = static_cast<unsigned char>(text[index + 1]);
+        const unsigned char b2 = static_cast<unsigned char>(text[index + 2]);
+        if ((b1 & 0xC0U) == 0x80U && (b2 & 0xC0U) == 0x80U) {
+            codepoint = ((b0 & 0x0FU) << 12U) | ((b1 & 0x3FU) << 6U) | (b2 & 0x3FU);
+            index += 3;
+            return true;
+        }
+    }
+    if ((b0 & 0xF8U) == 0xF0U && index + 3 < text.size()) {
+        const unsigned char b1 = static_cast<unsigned char>(text[index + 1]);
+        const unsigned char b2 = static_cast<unsigned char>(text[index + 2]);
+        const unsigned char b3 = static_cast<unsigned char>(text[index + 3]);
+        if ((b1 & 0xC0U) == 0x80U && (b2 & 0xC0U) == 0x80U && (b3 & 0xC0U) == 0x80U) {
+            codepoint = ((b0 & 0x07U) << 18U) | ((b1 & 0x3FU) << 12U) | ((b2 & 0x3FU) << 6U) | (b3 & 0x3FU);
+            index += 4;
+            return true;
+        }
+    }
+    codepoint = 0xFFFD;
+    ++index;
+    return true;
+}
+
+bool IsHanCodepoint(std::uint32_t cp) noexcept {
+    return (cp >= 0x4E00U && cp <= 0x9FFFU) || (cp >= 0x3400U && cp <= 0x4DBFU) || (cp >= 0x20000U && cp <= 0x2A6DFU) ||
+           (cp >= 0x2A700U && cp <= 0x2B73FU) || (cp >= 0x2B740U && cp <= 0x2B81FU) ||
+           (cp >= 0x2B820U && cp <= 0x2CEAFU) || (cp >= 0xF900U && cp <= 0xFAFFU);
+}
+
+void PopLastUtf8Codepoint(std::string &text) {
+    while (!text.empty()) {
+        const unsigned char last = static_cast<unsigned char>(text.back());
+        text.pop_back();
+        if ((last & 0xC0U) != 0x80U) {
+            break;
+        }
+    }
+}
+
+} // namespace
+
+SentenceState::SentenceState(bool sentence_mode, bool default_english_output)
+    : sentence_mode_enabled_(sentence_mode),
+      output_mode_(default_english_output ? OutputMode::English : OutputMode::Chinese) {}
+
+void SentenceState::SetSentenceModeEnabled(bool enabled) {
+    if (sentence_mode_enabled_ == enabled) {
+        return;
+    }
+    sentence_mode_enabled_ = enabled;
+    ClearPendingFlags();
+}
+
+void SentenceState::SetOutputMode(OutputMode mode) {
+    output_mode_ = mode;
+    ClearPendingFlags();
+}
+
+std::size_t SentenceState::CodepointLength() const noexcept {
+    return CountUtf8Codepoints(buffer_);
+}
+
+std::size_t SentenceState::CountUtf8Codepoints(std::string_view text) noexcept {
+    std::size_t count = 0;
+    std::size_t idx = 0;
+    std::uint32_t cp = 0;
+    while (DecodeUtf8Codepoint(text, idx, cp)) {
+        ++count;
+    }
+    return count;
+}
+
+bool SentenceState::ContainsHan(std::string_view text) noexcept {
+    std::size_t idx = 0;
+    std::uint32_t cp = 0;
+    while (DecodeUtf8Codepoint(text, idx, cp)) {
+        if (IsHanCodepoint(cp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SentenceState::IsValidEnglishTranslation(std::string_view text) noexcept {
+    if (text.empty() || text.size() > kMaxTranslationBytes || ContainsHan(text)) {
+        return false;
+    }
+    return std::any_of(text.begin(), text.end(),
+                       [](unsigned char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); });
+}
+
+void SentenceState::ClearPendingFlags() noexcept {
+    pending_auto_commit_ = false;
+    pending_request_id_ = 0;
+}
+
+void SentenceState::ClearPreview() noexcept {
+    phase_ = TranslationPhase::Idle;
+    translated_source_.clear();
+    translation_text_.clear();
+    vocabulary_.clear();
+}
+
+SentenceAction SentenceState::AddSelection(std::string_view text) {
+    SentenceAction action;
+    if (text.empty()) {
+        return action;
+    }
+    if (!sentence_mode_enabled_) {
+        action.commit_now = true;
+        action.commit_text = std::string(text);
+        action.clear_composition = true;
+        return action;
+    }
+
+    const std::size_t new_len = CountUtf8Codepoints(buffer_) + CountUtf8Codepoints(text);
+    if (new_len > kMaxSentenceCodepoints) {
+        action.notice = "句子较长，请先提交或分句输入";
+        return action;
+    }
+
+    if (pending_auto_commit_) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+    }
+
+    buffer_.append(text.data(), text.size());
+    chunk_sizes_.push_back(text.size());
+    BumpRevision();
+    ClearPreview();
+
+    if (output_mode_ == OutputMode::English) {
+        phase_ = TranslationPhase::Pending;
+        translated_source_ = buffer_;
+        action.request_translation = true;
+        action.request_immediate = false;
+        action.translation_source = buffer_;
+    }
+    return action;
+}
+
+SentenceAction SentenceState::AppendPunctuation(std::string_view punctuation) {
+    SentenceAction action;
+    if (!sentence_mode_enabled_ || buffer_.empty() || punctuation.empty()) {
+        return action;
+    }
+    if (CountUtf8Codepoints(buffer_) + CountUtf8Codepoints(punctuation) > kMaxSentenceCodepoints) {
+        action.notice = "句子较长，请先提交或分句输入";
+        return action;
+    }
+    if (pending_auto_commit_) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+    }
+
+    buffer_.append(punctuation.data(), punctuation.size());
+    chunk_sizes_.push_back(punctuation.size());
+    BumpRevision();
+    ClearPreview();
+
+    if (output_mode_ == OutputMode::English) {
+        phase_ = TranslationPhase::Pending;
+        translated_source_ = buffer_;
+        action.request_translation = true;
+        action.request_immediate = false;
+        action.translation_source = buffer_;
+    }
+    return action;
+}
+
+SentenceAction SentenceState::BackspaceUndo() {
+    SentenceAction action;
+    if (buffer_.empty()) {
+        return action;
+    }
+    if (pending_auto_commit_) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+    }
+
+    if (!chunk_sizes_.empty()) {
+        const std::size_t sz = chunk_sizes_.back();
+        chunk_sizes_.pop_back();
+        if (sz <= buffer_.size()) {
+            buffer_.resize(buffer_.size() - sz);
+        } else {
+            buffer_.clear();
+        }
+    } else {
+        PopLastUtf8Codepoint(buffer_);
+    }
+
+    BumpRevision();
+    ClearPreview();
+    if (buffer_.empty()) {
+        action.cancel_translation = true;
+        action.clear_composition = true;
+    } else if (output_mode_ == OutputMode::English) {
+        phase_ = TranslationPhase::Pending;
+        translated_source_ = buffer_;
+        action.request_translation = true;
+        action.request_immediate = false;
+        action.translation_source = buffer_;
+    } else {
+        action.cancel_translation = true;
+    }
+    return action;
+}
+
+SentenceAction SentenceState::HandleEnter(bool api_usable) {
+    SentenceAction action;
+    if (buffer_.empty()) {
+        return action;
+    }
+
+    if (!sentence_mode_enabled_ || output_mode_ == OutputMode::Chinese) {
+        action.commit_now = true;
+        action.commit_text = buffer_;
+        action.clear_composition = true;
+        action.cancel_translation = true;
+        action.cancel_watchdog = pending_auto_commit_;
+        Reset();
+        return action;
+    }
+
+    if (!api_usable) {
+        phase_ = TranslationPhase::Unconfigured;
+        translated_source_ = buffer_;
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+        action.notice = "请先通过 arong-studyctl --config 配置接口与模型；Ctrl+Enter 可提交中文";
+        return action;
+    }
+
+    if (phase_ == TranslationPhase::Ready && translated_source_ == buffer_ && !translation_text_.empty()) {
+        if (translation_text_.size() <= kMaxTranslationBytes) {
+            action.commit_now = true;
+            action.commit_text = translation_text_;
+            action.clear_composition = true;
+            action.cancel_watchdog = pending_auto_commit_;
+            Reset();
+            return action;
+        }
+        action.notice = "英文译文过长，请分句输入；Ctrl+Enter 可提交中文";
+        return action;
+    }
+
+    // Flush debounce or retry failed request, and arm wait-and-auto-commit.
+    if (phase_ == TranslationPhase::Failed || translated_source_ != buffer_ || phase_ == TranslationPhase::Idle) {
+        BumpRevision();
+        ClearPreview();
+        phase_ = TranslationPhase::Pending;
+        translated_source_ = buffer_;
+    }
+
+    pending_auto_commit_ = true;
+    pending_request_id_ = next_request_id_++;
+    action.request_translation = true;
+    action.request_immediate = true;
+    action.request_retry = true;
+    action.translation_source = buffer_;
+    action.arm_watchdog = true;
+    action.watchdog_request_id = pending_request_id_;
+    return action;
+}
+
+SentenceAction SentenceState::HandleCtrlEnter() {
+    SentenceAction action;
+    if (buffer_.empty()) {
+        return action;
+    }
+    action.commit_now = true;
+    action.commit_text = buffer_;
+    action.clear_composition = true;
+    action.cancel_translation = true;
+    action.cancel_watchdog = pending_auto_commit_;
+    Reset();
+    return action;
+}
+
+SentenceAction SentenceState::ToggleShift() {
+    SentenceAction action;
+    output_mode_ = (output_mode_ == OutputMode::English) ? OutputMode::Chinese : OutputMode::English;
+    if (pending_auto_commit_) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+    }
+    if (sentence_mode_enabled_ && !buffer_.empty()) {
+        if (output_mode_ == OutputMode::English &&
+            (translated_source_ != buffer_ || phase_ == TranslationPhase::Idle || phase_ == TranslationPhase::Failed)) {
+            BumpRevision();
+            ClearPreview();
+            phase_ = TranslationPhase::Pending;
+            translated_source_ = buffer_;
+            action.request_translation = true;
+            action.request_immediate = false;
+            action.translation_source = buffer_;
+        }
+    }
+    return action;
+}
+
+SentenceAction SentenceState::CancelPending() {
+    SentenceAction action;
+    if (pending_auto_commit_) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+    }
+    return action;
+}
+
+SentenceAction SentenceState::Reset() {
+    SentenceAction action;
+    const bool had_anything = !buffer_.empty() || pending_auto_commit_ || phase_ != TranslationPhase::Idle;
+    action.cancel_watchdog = pending_auto_commit_;
+    action.cancel_translation = had_anything;
+    action.clear_composition = had_anything;
+
+    buffer_.clear();
+    chunk_sizes_.clear();
+    ClearPendingFlags();
+    ClearPreview();
+    BumpRevision();
+    return action;
+}
+
+SentenceAction SentenceState::OnTranslationResult(std::uint64_t revision, std::string_view source,
+                                                  TranslationPhase phase, std::string translation,
+                                                  std::vector<CetEntry> vocabulary) {
+    SentenceAction action;
+    if (revision != revision_ || source != buffer_ || buffer_.empty()) {
+        return action;
+    }
+
+    translated_source_ = std::string(source);
+    phase_ = phase;
+    translation_text_ = std::move(translation);
+    vocabulary_ = std::move(vocabulary);
+
+    if (!pending_auto_commit_) {
+        return action;
+    }
+
+    if (phase_ == TranslationPhase::Ready && !translation_text_.empty() &&
+        translation_text_.size() <= kMaxTranslationBytes) {
+        action.commit_now = true;
+        action.commit_text = translation_text_;
+        action.clear_composition = true;
+        action.cancel_watchdog = true;
+        Reset();
+        return action;
+    }
+
+    if (phase_ == TranslationPhase::Failed || phase_ == TranslationPhase::Unconfigured) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+        action.notice = phase_ == TranslationPhase::Unconfigured ? "请先配置接口与模型；Ctrl+Enter 可提交中文"
+                                                                 : "翻译失败或超时：Enter 重试，Ctrl+Enter 提交中文";
+    }
+    return action;
+}
+
+SentenceAction SentenceState::OnWatchdogTimeout(std::uint64_t request_id) {
+    SentenceAction action;
+    if (!pending_auto_commit_ || request_id != pending_request_id_) {
+        return action;
+    }
+    ClearPendingFlags();
+    action.notice = "翻译等待超时，已保留中文：Enter 重试，Ctrl+Enter 提交中文";
+    return action;
+}
+
+std::string SentenceState::StatusLine(bool api_usable) const {
+    if (!sentence_mode_enabled_ || output_mode_ == OutputMode::Chinese) {
+        return "中文输出：Enter 或 Ctrl+Enter 提交；Shift 切换英文";
+    }
+    if (!api_usable) {
+        return "请配置接口与模型（arong-studyctl --config）；Ctrl+Enter 可提交中文";
+    }
+    if (pending_auto_commit_) {
+        return "正在翻译，完成后自动上屏；继续编辑可撤销，Ctrl+Enter 提交中文";
+    }
+    switch (phase_) {
+    case TranslationPhase::Pending:
+        return "正在预览整句；空格继续选词，Enter 确认英文";
+    case TranslationPhase::Ready:
+        return translation_text_.size() <= kMaxTranslationBytes ? "Enter 确认英文；Ctrl+Enter 提交中文；Shift 切换输出"
+                                                                : "英文译文过长，请分句输入；Ctrl+Enter 可提交中文";
+    case TranslationPhase::Failed:
+        return "翻译超时或连接失败：Enter 重试，Ctrl+Enter 提交中文";
+    case TranslationPhase::Unconfigured:
+        return "请配置接口与模型（arong-studyctl --config）；Ctrl+Enter 可提交中文";
+    case TranslationPhase::Idle:
+    default:
+        return "空格选中文；Enter 翻译整句，Ctrl+Enter 提交中文";
+    }
+}
+
+std::string SentenceState::BarLabel(bool im_active) const {
+    if (!im_active) {
+        return "en";
+    }
+    if (!sentence_mode_enabled_) {
+        return output_mode_ == OutputMode::Chinese ? "cn" : "en";
+    }
+    if (output_mode_ == OutputMode::Chinese) {
+        return "cn";
+    }
+    if (pending_auto_commit_ || phase_ == TranslationPhase::Pending) {
+        return "译…";
+    }
+    return "EN译";
+}
+
+std::string SentenceState::TranslationStateString() const {
+    if (pending_auto_commit_) {
+        return "pending";
+    }
+    switch (phase_) {
+    case TranslationPhase::Pending:
+        return "pending";
+    case TranslationPhase::Ready:
+        return "ready";
+    case TranslationPhase::Failed:
+    case TranslationPhase::Unconfigured:
+        return "failed";
+    case TranslationPhase::Idle:
+    default:
+        return "idle";
+    }
+}
+
+} // namespace arong_study
