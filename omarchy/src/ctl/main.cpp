@@ -40,7 +40,7 @@
 #include <vector>
 
 #ifndef ARONG_STUDY_VERSION
-#define ARONG_STUDY_VERSION "0.8.18"
+#define ARONG_STUDY_VERSION "0.8.19"
 #endif
 
 namespace {
