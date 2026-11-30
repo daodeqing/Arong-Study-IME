@@ -6,7 +6,9 @@
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cctype>
 #include <exception>
+#include <memory>
 
 namespace
 {
@@ -20,42 +22,121 @@ struct ResponseBuffer
 
 size_t WriteResponse(char *data, size_t size, size_t count, void *user)
 {
-    const size_t bytes = size * count;
     auto *buffer = static_cast<ResponseBuffer *>(user);
-    if (bytes > kMaxResponseBytes - (std::min)(buffer->text.size(), kMaxResponseBytes))
+    const size_t remaining = kMaxResponseBytes - (std::min)(buffer->text.size(), kMaxResponseBytes);
+    if (size != 0 && count > remaining / size)
     {
         buffer->overflow = true;
         return 0;
     }
+    const size_t bytes = size * count;
     buffer->text.append(data, bytes);
     return bytes;
+}
+
+struct ThreadCurlHandles
+{
+    CURL *easy = nullptr;
+    CURLM *multi = nullptr;
+
+    ~ThreadCurlHandles()
+    {
+        if (easy)
+            curl_easy_cleanup(easy);
+        if (multi)
+            curl_multi_cleanup(multi);
+    }
+
+    CURL *Easy()
+    {
+        if (!easy)
+            easy = curl_easy_init();
+        else
+            curl_easy_reset(easy);
+        return easy;
+    }
+
+    CURLM *Multi()
+    {
+        if (!multi)
+            multi = curl_multi_init();
+        return multi;
+    }
+};
+
+ThreadCurlHandles &GetThreadHandles()
+{
+    thread_local ThreadCurlHandles handles;
+    return handles;
+}
+
+bool IsAcceptableFinishReason(const nlohmann::json &finish)
+{
+    if (finish.is_null())
+        return true;
+    if (!finish.is_string())
+        return false;
+    std::string reason = finish.get<std::string>();
+    std::transform(reason.begin(), reason.end(), reason.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return reason == "stop" || reason == "end_turn";
 }
 } // namespace
 
 namespace ChatCompletions
 {
+namespace detail
+{
+std::optional<std::string> ParseContent(const std::string &response_body)
+{
+    try
+    {
+        const auto outer = nlohmann::json::parse(response_body);
+        const auto &choice = outer.at("choices").at(0);
+        const auto finish = choice.find("finish_reason");
+        // Missing or null reasons remain compatible with older endpoints and
+        // OpenAI-compatible proxies (Gemini/Anthropic/vLLM). An explicit
+        // incomplete/filtered/tool result must never become committed text.
+        if (finish != choice.end() && !IsAcceptableFinishReason(*finish))
+            return std::nullopt;
+        return choice.at("message").at("content").get<std::string>();
+    }
+    catch (const std::exception &)
+    {
+        return std::nullopt;
+    }
+}
+} // namespace detail
+
 std::optional<std::string> FetchContent(const std::string &endpoint, const std::string &token,
                                         const std::string &payload, long timeout_ms,
                                         const std::function<bool()> &cancelled)
 {
-    CURL *curl = curl_easy_init();
+    if (cancelled && cancelled())
+        return std::nullopt;
+    const auto authorization = BearerAuthHeader::ForToken(token);
+    if (!token.empty() && !authorization)
+        return std::nullopt;
+
+    auto &handles = GetThreadHandles();
+    CURL *curl = handles.Easy();
     if (!curl)
         return std::nullopt;
 
     // Deliberately exclude the API token and the request body from logs.
     ResponseBuffer response;
-    curl_slist *headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json; charset=utf-8");
-    const auto authorization = BearerAuthHeader::ForToken(token);
+    curl_slist *raw_headers = nullptr;
+    raw_headers = curl_slist_append(raw_headers, "Content-Type: application/json; charset=utf-8");
     if (authorization)
-        headers = curl_slist_append(headers, authorization->c_str());
+        raw_headers = curl_slist_append(raw_headers, authorization->c_str());
+    const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw_headers, curl_slist_free_all);
 
     curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
     if (OpenAiCompatibleUrl::IsLoopbackUrl(endpoint))
         curl_easy_setopt(curl, CURLOPT_PROXY, "");
     else
         NetworkProxy::ApplyToCurl(curl);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.get());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(payload.size()));
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteResponse);
@@ -80,7 +161,8 @@ std::optional<std::string> FetchContent(const std::string &endpoint, const std::
     {
         // A progress callback alone can sleep for a second on an idle socket.
         // Drive cancellable requests in small waits so a new sentence starts promptly.
-        CURLM *multi = curl_multi_init();
+        // Reusing the thread-local CURLM* preserves the TCP/TLS connection pool across calls.
+        CURLM *multi = handles.Multi();
         if (multi)
         {
             if (curl_multi_add_handle(multi, curl) == CURLM_OK)
@@ -103,35 +185,20 @@ std::optional<std::string> FetchContent(const std::string &endpoint, const std::
                 {
                     int remaining = 0;
                     while (auto *message = curl_multi_info_read(multi, &remaining))
-                        if (message->msg == CURLMSG_DONE)
+                        if (message->msg == CURLMSG_DONE && message->easy_handle == curl)
                             performed = message->data.result;
                 }
                 curl_multi_remove_handle(multi, curl);
             }
-            curl_multi_cleanup(multi);
         }
     }
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
+    // Clear pointers to stack-local headers/buffers while preserving live TCP/TLS connections.
+    curl_easy_reset(curl);
     if (performed != CURLE_OK || response.overflow || status < 200 || status >= 300)
         return std::nullopt;
 
-    try
-    {
-        const auto outer = nlohmann::json::parse(response.text);
-        const auto &choice = outer.at("choices").at(0);
-        const auto finish = choice.find("finish_reason");
-        // Missing reasons remain compatible with older endpoints. An explicit
-        // incomplete/filtered/tool result must never become committed text.
-        if (finish != choice.end() && (!finish->is_string() || finish->get<std::string>() != "stop"))
-            return std::nullopt;
-        return choice.at("message").at("content").get<std::string>();
-    }
-    catch (const std::exception &)
-    {
-        return std::nullopt;
-    }
+    return detail::ParseContent(response.text);
 }
 } // namespace ChatCompletions

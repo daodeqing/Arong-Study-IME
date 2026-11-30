@@ -75,14 +75,18 @@ void run(bool capacity)
         return;
     }
     std::vector<DictionaryStateRecord> records{
-        DictionaryStateEntry{PersonalDictionaryKind::Pinyin, "ni'hao", "你好", 0, "", true, true},
-        DictionaryStateEntry{PersonalDictionaryKind::Pinyin, "ni'hao", "拟好", 200, "", false, false},
-        DictionaryStateEntry{PersonalDictionaryKind::Pinyin, "ni'hao", "拟蒿", 150, "", false, true},
-        DictionaryStateEntry{PersonalDictionaryKind::QuickPhrase, "fixture", "合成短语", 100, "", false, true},
+        DictionaryStateEntry{PersonalDictionaryKind::Pinyin, "ni'hao", "你好", 0, "", true, true, false},
+        DictionaryStateEntry{PersonalDictionaryKind::Pinyin, "ni'hao", "拟好", 200, "", false, false, true},
+        DictionaryStateEntry{PersonalDictionaryKind::Pinyin, "ni'hao", "拟蒿", 150, "", false, true, false},
+        DictionaryStateEntry{PersonalDictionaryKind::QuickPhrase, "fixture", "合成短语", 100, "", false, true, false},
         DictionaryStateEntry{PersonalDictionaryKind::English, "cloudfixture", "Cloudfixture", 100, "Cloudfixture",
-                             false, true},
+                             false, true, false},
         DictionaryStatePosition{"ni'hao", "ni'hao", "拟蒿", 1},
-        DictionaryStateSelection{"ni'hao", "ni'hao", "拟好", 1}};
+        DictionaryStateSelection{"ni'hao", "ni'hao", "拟好", 1},
+        DictionaryStateSlot{PersonalDictionaryKind::QuickPhrase, "ni", 2},
+        DictionaryStateSlot{PersonalDictionaryKind::English, "hello", 1},
+        DictionaryStateDateTimeFormat{"date", "iso", 0},
+        DictionaryStateMetadata{"replayed_dictionary_sha256", "deadbeef"}};
     const auto first = stage(resources, root / "first", records);
     sql(first.user(assets::user_journal), "PRAGMA journal_mode=WAL");
     bool wrote = false;
@@ -115,17 +119,33 @@ void run(bool capacity)
         return true;
     });
     check(roundtrip.size() == records.size(), "state record lost");
-    bool selection = false, ownership = false, deleted_ownership = false;
+    bool selection = false, ownership = false, deleted_ownership = false, weight_edited = false;
+    bool quick_slot = false, english_slot = false, date_time_fmt = false, metadata = false;
     for (const auto &record : roundtrip)
     {
         if (auto p = std::get_if<DictionaryStateSelection>(&record))
             selection = p->count == 1;
         if (auto p = std::get_if<DictionaryStateEntry>(&record); p && p->value == "拟蒿")
             ownership = p->user_inserted;
+        if (auto p = std::get_if<DictionaryStateEntry>(&record); p && p->value == "拟好")
+            weight_edited = p->weight_edited;
         if (auto p = std::get_if<DictionaryStateEntry>(&record); p && p->value == "你好")
             deleted_ownership = p->deleted && p->user_inserted;
+        if (auto p = std::get_if<DictionaryStateSlot>(&record);
+            p && p->kind == PersonalDictionaryKind::QuickPhrase && p->code == "ni")
+            quick_slot = p->slot == 2;
+        if (auto p = std::get_if<DictionaryStateSlot>(&record);
+            p && p->kind == PersonalDictionaryKind::English && p->code == "hello")
+            english_slot = p->slot == 1;
+        if (auto p = std::get_if<DictionaryStateDateTimeFormat>(&record);
+            p && p->category == "date" && p->format == "iso")
+            date_time_fmt = p->position == 0;
+        if (auto p = std::get_if<DictionaryStateMetadata>(&record); p && p->name == "replayed_dictionary_sha256")
+            metadata = p->value == "deadbeef";
     }
-    check(selection && ownership && deleted_ownership, "counter or ownership lost");
+    check(selection && ownership && deleted_ownership && weight_edited && quick_slot && english_slot && date_time_fmt &&
+              metadata,
+          "counter, ownership, weight_edited, slots, date_time_format_order or dictionary_state lost");
     SessionOptions options;
     options.paths = second;
     options.learning = false;

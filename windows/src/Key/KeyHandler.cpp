@@ -121,7 +121,8 @@ VOID CMetasequoiaIME::_DeleteCandidateList(BOOL isForce, _In_opt_ ITfContext *pC
         _pCandidateListUIPresenter = nullptr;
         if (isForce || _msgWndHandle == nullptr)
         {
-            delete pPresenter; // destructor calls _EndCandidateList() once
+            pPresenter->_EndCandidateList();
+            pPresenter->Release();
         }
         else
         {
@@ -476,7 +477,11 @@ HRESULT CMetasequoiaIME::_HandleUpdateVoiceComposition(TfEditCookie ec, _In_ ITf
 
     if (_pComposition == nullptr)
     {
-        _StartComposition(pContext);
+        if (!_StartComposition(pContext))
+        {
+            _voiceCompositionActive = false;
+            return E_FAIL;
+        }
     }
 
     CStringRange voiceString;
@@ -667,7 +672,7 @@ HRESULT CMetasequoiaIME::_HandleCompositionInputWorker(_In_ CCompositionProcesso
         CStringRange curReadingStr;
         std::wstring readingStr = readingStrings.GetAt(0)->ToWString();
         std::vector<size_t> preeditCaretMap;
-        const auto &preeditStyle = GlobalSettings::getTsfPreeditStyle();
+        const std::string_view preeditStyle = GlobalSettings::getTsfPreeditStyle();
 
         if (preeditStyle == GlobalSettings::TsfPreeditStyle::Empty)
         {
@@ -826,9 +831,11 @@ HRESULT CMetasequoiaIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngi
 
     if ((_candidateMode == CANDIDATE_NONE) && (_pCandidateListUIPresenter))
     {
-        // Recreate candidate list — dtor handles _EndCandidateList()
-        delete _pCandidateListUIPresenter;
+        // Recreate candidate list — end UI element and release COM reference
+        CCandidateListUIPresenter *pPresenter = _pCandidateListUIPresenter;
         _pCandidateListUIPresenter = nullptr;
+        pPresenter->_EndCandidateList();
+        pPresenter->Release();
 
         _candidateMode = CANDIDATE_NONE;
         _isCandidateWithWildcard = FALSE;
@@ -933,8 +940,10 @@ HRESULT CMetasequoiaIME::_HandleCompositionConvert(TfEditCookie ec, _In_ ITfCont
     {
         if (_pCandidateListUIPresenter)
         {
-            delete _pCandidateListUIPresenter; // dtor handles _EndCandidateList()
+            CCandidateListUIPresenter *pPresenter = _pCandidateListUIPresenter;
             _pCandidateListUIPresenter = nullptr;
+            pPresenter->_EndCandidateList();
+            pPresenter->Release();
 
             _candidateMode = CANDIDATE_NONE;
             _isCandidateWithWildcard = FALSE;
@@ -1569,17 +1578,14 @@ HRESULT CMetasequoiaIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITf
                 const std::wstring candidate(receivedData->candidate_string);
                 const WCHAR preceding =
                     candidate.empty() ? _GetPrecedingCharForSmartPunctuation(ec, pContext) : candidate.back();
-                if (code == VK_DECIMAL || code == VK_DIVIDE || wch == L'-' || wch == L'+')
-                {
-                    punctuationStr = candidate + (code == VK_DECIMAL ? L'.' : wch);
-                }
-                else
-                {
-                    // A key that is not Chinese punctuation (e.g. '/' or '\' not configured for 、)
-                    // still commits itself after the candidate.
-                    const std::wstring resolved = _ResolveSmartPunctuation(wch, preceding);
-                    punctuationStr = candidate + (resolved.empty() ? std::wstring(1, wch) : resolved);
-                }
+                const BOOL punctuationOpen =
+                    _pCompositionProcessorEngine && _pThreadMgr
+                        ? _pCompositionProcessorEngine->GetPunctuationMode(_pThreadMgr, _tfClientId)
+                        : TRUE;
+                punctuationStr =
+                    BuildHighlightedCandidatePunctuationCommit(candidate, code, wch, punctuationOpen != FALSE, [&]() {
+                        return _ResolveSmartPunctuation(wch, preceding);
+                    });
             }
         }
     }

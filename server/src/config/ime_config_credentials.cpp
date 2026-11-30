@@ -75,15 +75,25 @@ void RevealStoredCredentials(toml::table &tbl)
 // 旧版本写下的、或用户手工填进 config.toml 的明文凭证，启动时就地换成密文，不用重新填。
 void ProtectPlaintextCredentials()
 {
-    std::vector<ConfigValueUpdate> updates;
-    for (const auto &[id, literal] : ParseTomlAssignments(ReadFileText(g_config_path)))
+    // Hold ConfigFileLock across read + plaintext detection + DPAPI encrypt + write so a concurrent
+    // Settings save cannot be clobbered by pre-lock literals.
+    bool updated = false;
     {
-        const size_t separator = id.find('\x01');
-        const std::string key = id.substr(separator + 1);
-        if (IsCredentialKey(key) && UnprotectedCredential(literal))
-            updates.push_back({id.substr(0, separator), key, literal});
+        ConfigFileLock lock;
+        if (!lock)
+            return;
+        std::vector<ConfigValueUpdate> updates;
+        for (const auto &[id, literal] : ParseTomlAssignments(ReadFileText(g_config_path)))
+        {
+            const size_t separator = id.find('\x01');
+            const std::string key = id.substr(separator + 1);
+            if (IsCredentialKey(key) && UnprotectedCredential(literal))
+                updates.push_back({id.substr(0, separator), key, literal});
+        }
+        if (!updates.empty())
+            updated = WriteConfiguredValuesLocked(updates);
     }
-    if (!updates.empty())
-        WriteConfiguredValues(updates);
+    if (updated)
+        NotifyImeServerConfigChanged();
 }
 } // namespace ime_config_detail

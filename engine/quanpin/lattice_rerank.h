@@ -9,6 +9,7 @@
 #include "../neural/neural_decoder.h"
 #include "word_lattice.h"
 
+#include <memory>
 #include <string>
 
 namespace quanpin
@@ -21,6 +22,9 @@ namespace quanpin
 // `context` is the text already committed before the composition, used as the model's conditioning
 // prefix. Empty is fine and simply scores each sentence on its own. Pass the whole history: it is
 // trimmed here to the last `options.context_chars` characters, which is what actually gets scored.
+LatticeReranker make_neural_reranker(std::shared_ptr<const neural::SentenceModel> model, const std::string &context,
+                                     const neural::RerankOptions &options = {});
+
 LatticeReranker make_neural_reranker(const neural::SentenceModel *model, const std::string &context,
                                      const neural::RerankOptions &options = {});
 

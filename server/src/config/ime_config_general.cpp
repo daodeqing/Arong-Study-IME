@@ -47,9 +47,9 @@ bool SetConfiguredStatisticsEnabled(bool enabled)
     return true;
 }
 
-const std::string &GetConfiguredStatisticsRetention()
+std::string GetConfiguredStatisticsRetention()
 {
-    return g_statistics_retention;
+    return CurrentConfigSnapshot()->statistics_retention;
 }
 
 bool SetConfiguredStatisticsRetention(const std::string &retention)
@@ -60,7 +60,7 @@ bool SetConfiguredStatisticsRetention(const std::string &retention)
         return false;
     if (!WriteConfiguredValue("statistics", "retention", EscapeTomlBasicString(retention)))
         return false;
-    g_statistics_retention = retention;
+    UpdateConfigSnapshot([&retention](ImeConfigSnapshot &s) { s.statistics_retention = retention; });
     return true;
 }
 
@@ -92,7 +92,7 @@ bool SetConfiguredSentenceVocabularyEnabled(bool enabled)
 
 bool GetConfiguredEnglishCandidatesEnabled()
 {
-    return g_english_candidates_enabled;
+    return CurrentConfigSnapshot()->english_candidates_enabled;
 }
 
 bool SetConfiguredEnglishCandidatesEnabled(bool enabled)
@@ -101,20 +101,20 @@ bool SetConfiguredEnglishCandidatesEnabled(bool enabled)
     {
         return false;
     }
-    g_english_candidates_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.english_candidates_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredCandidateTranslationsEnabled()
 {
-    return g_candidate_translations_enabled;
+    return CurrentConfigSnapshot()->candidate_translations_enabled;
 }
 
 bool SetConfiguredCandidateTranslationsEnabled(bool enabled)
 {
     if (!WriteConfiguredValue("general", "candidate_translations", enabled ? "true" : "false"))
         return false;
-    g_candidate_translations_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.candidate_translations_enabled = enabled; });
     return true;
 }
 
@@ -146,7 +146,7 @@ bool SetConfiguredCandidateTranslationSingleSense(bool single)
 
 int GetConfiguredEnglishMixedInputMinChars()
 {
-    return g_english_mixed_input_min_chars;
+    return CurrentConfigSnapshot()->english_mixed_input_min_chars;
 }
 
 bool SetConfiguredEnglishMixedInputMinChars(int min_chars)
@@ -155,13 +155,13 @@ bool SetConfiguredEnglishMixedInputMinChars(int min_chars)
         return false;
     if (!WriteConfiguredValue("general", "cn_en_mixed_input_min_chars", std::to_string(min_chars)))
         return false;
-    g_english_mixed_input_min_chars = min_chars;
+    UpdateConfigSnapshot([min_chars](ImeConfigSnapshot &s) { s.english_mixed_input_min_chars = min_chars; });
     return true;
 }
 
 int GetConfiguredEnglishMixedInputFirstPageCount()
 {
-    return g_english_mixed_input_first_page_count;
+    return CurrentConfigSnapshot()->english_mixed_input_first_page_count;
 }
 
 bool SetConfiguredEnglishMixedInputFirstPageCount(int count)
@@ -170,13 +170,13 @@ bool SetConfiguredEnglishMixedInputFirstPageCount(int count)
         return false;
     if (!WriteConfiguredValue("general", "cn_en_mixed_input_first_page_count", std::to_string(count)))
         return false;
-    g_english_mixed_input_first_page_count = count;
+    UpdateConfigSnapshot([count](ImeConfigSnapshot &s) { s.english_mixed_input_first_page_count = count; });
     return true;
 }
 
 bool GetConfiguredEmojiMixedInputEnabled()
 {
-    return g_emoji_mixed_input_enabled;
+    return CurrentConfigSnapshot()->emoji_mixed_input_enabled;
 }
 
 bool SetConfiguredEmojiMixedInputEnabled(bool enabled)
@@ -185,13 +185,13 @@ bool SetConfiguredEmojiMixedInputEnabled(bool enabled)
     {
         return false;
     }
-    g_emoji_mixed_input_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.emoji_mixed_input_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredKaomojiMixedInputEnabled()
 {
-    return g_kaomoji_mixed_input_enabled;
+    return CurrentConfigSnapshot()->kaomoji_mixed_input_enabled;
 }
 
 bool SetConfiguredKaomojiMixedInputEnabled(bool enabled)
@@ -200,13 +200,13 @@ bool SetConfiguredKaomojiMixedInputEnabled(bool enabled)
     {
         return false;
     }
-    g_kaomoji_mixed_input_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.kaomoji_mixed_input_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredSymbolMixedInputEnabled()
 {
-    return g_symbol_mixed_input_enabled;
+    return CurrentConfigSnapshot()->symbol_mixed_input_enabled;
 }
 
 bool SetConfiguredSymbolMixedInputEnabled(bool enabled)
@@ -215,13 +215,13 @@ bool SetConfiguredSymbolMixedInputEnabled(bool enabled)
     {
         return false;
     }
-    g_symbol_mixed_input_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.symbol_mixed_input_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredCloudCandidatesEnabled()
 {
-    return g_cloud_candidates_enabled;
+    return CurrentConfigSnapshot()->cloud_candidates_enabled;
 }
 
 bool SetConfiguredCloudCandidatesEnabled(bool enabled)
@@ -230,14 +230,14 @@ bool SetConfiguredCloudCandidatesEnabled(bool enabled)
     {
         return false;
     }
-    g_cloud_candidates_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.cloud_candidates_enabled = enabled; });
     return true;
 }
 
 // 整句候选来源与去重补位开关的 getter / setter。写入 [association] 段，值域为布尔。
 bool GetConfiguredAssocSentenceWordLattice()
 {
-    return g_assoc_sentence_wordlattice;
+    return CurrentConfigSnapshot()->assoc_sentence_wordlattice;
 }
 bool SetConfiguredAssocSentenceWordLattice(bool enabled)
 {
@@ -245,13 +245,13 @@ bool SetConfiguredAssocSentenceWordLattice(bool enabled)
     {
         return false;
     }
-    g_assoc_sentence_wordlattice = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_wordlattice = enabled; });
     return true;
 }
 
 bool GetConfiguredAssocSentenceGoogle()
 {
-    return g_assoc_sentence_google;
+    return CurrentConfigSnapshot()->assoc_sentence_google;
 }
 bool SetConfiguredAssocSentenceGoogle(bool enabled)
 {
@@ -259,13 +259,13 @@ bool SetConfiguredAssocSentenceGoogle(bool enabled)
     {
         return false;
     }
-    g_assoc_sentence_google = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_google = enabled; });
     return true;
 }
 
 bool GetConfiguredAssocSentenceNeuralDesktop()
 {
-    return g_assoc_sentence_neural_desktop;
+    return CurrentConfigSnapshot()->assoc_sentence_neural_desktop;
 }
 bool SetConfiguredAssocSentenceNeuralDesktop(bool enabled)
 {
@@ -273,13 +273,13 @@ bool SetConfiguredAssocSentenceNeuralDesktop(bool enabled)
     {
         return false;
     }
-    g_assoc_sentence_neural_desktop = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_neural_desktop = enabled; });
     return true;
 }
 
 bool GetConfiguredAssocSentenceNeuralKeyboard()
 {
-    return g_assoc_sentence_neural_keyboard;
+    return CurrentConfigSnapshot()->assoc_sentence_neural_keyboard;
 }
 bool SetConfiguredAssocSentenceNeuralKeyboard(bool enabled)
 {
@@ -287,7 +287,7 @@ bool SetConfiguredAssocSentenceNeuralKeyboard(bool enabled)
     {
         return false;
     }
-    g_assoc_sentence_neural_keyboard = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_neural_keyboard = enabled; });
     return true;
 }
 
@@ -296,7 +296,7 @@ bool SetConfiguredAssocSentenceNeuralKeyboard(bool enabled)
 // 开关——它由 collocation_model 非空隐含开启，所以单个键就够。
 bool GetConfiguredAssocSentenceCollocationEnabled()
 {
-    return g_assoc_sentence_collocation_enabled;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_enabled;
 }
 bool SetConfiguredAssocSentenceCollocationEnabled(bool enabled)
 {
@@ -304,13 +304,13 @@ bool SetConfiguredAssocSentenceCollocationEnabled(bool enabled)
     {
         return false;
     }
-    g_assoc_sentence_collocation_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_collocation_enabled = enabled; });
     return true;
 }
 
 std::string GetConfiguredAssocSentenceCollocationModel()
 {
-    return g_assoc_sentence_collocation_model;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_model;
 }
 
 // 激活某个 octagram 模型包（单选）。空串 = 未选择任何模型（整句加成关闭），设置页单选
@@ -322,48 +322,48 @@ bool SetConfiguredAssocSentenceCollocationModel(const std::string &model_id)
     {
         return false;
     }
-    g_assoc_sentence_collocation_model = model_id;
+    UpdateConfigSnapshot([&model_id](ImeConfigSnapshot &s) { s.assoc_sentence_collocation_model = model_id; });
     return true;
 }
 
 double GetConfiguredAssocSentenceCollocationWeight()
 {
-    return g_assoc_sentence_collocation_weight;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_weight;
 }
 
 int GetConfiguredAssocSentenceCollocationMaxLength()
 {
-    return g_assoc_sentence_collocation_max_length;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_max_length;
 }
 
 int GetConfiguredAssocSentenceCollocationMinLength()
 {
-    return g_assoc_sentence_collocation_min_length;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_min_length;
 }
 
 double GetConfiguredAssocSentenceCollocationPenalty()
 {
-    return g_assoc_sentence_collocation_penalty;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_penalty;
 }
 
 double GetConfiguredAssocSentenceCollocationNonPenalty()
 {
-    return g_assoc_sentence_collocation_non_penalty;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_non_penalty;
 }
 
 double GetConfiguredAssocSentenceCollocationWeakPenalty()
 {
-    return g_assoc_sentence_collocation_weak_penalty;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_weak_penalty;
 }
 
 double GetConfiguredAssocSentenceCollocationRearPenalty()
 {
-    return g_assoc_sentence_collocation_rear_penalty;
+    return CurrentConfigSnapshot()->assoc_sentence_collocation_rear_penalty;
 }
 
 bool GetConfiguredAssocSentenceShowNextOnDuplicate()
 {
-    return g_assoc_sentence_show_next_on_duplicate;
+    return CurrentConfigSnapshot()->assoc_sentence_show_next_on_duplicate;
 }
 bool SetConfiguredAssocSentenceShowNextOnDuplicate(bool enabled)
 {
@@ -371,14 +371,14 @@ bool SetConfiguredAssocSentenceShowNextOnDuplicate(bool enabled)
     {
         return false;
     }
-    g_assoc_sentence_show_next_on_duplicate = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_show_next_on_duplicate = enabled; });
     return true;
 }
 
 // 只影响候选窗展示，组页时读取，不需要重建引擎会话。
 bool GetConfiguredAssocSentenceSourceBadge()
 {
-    return g_assoc_sentence_source_badge;
+    return CurrentConfigSnapshot()->assoc_sentence_source_badge;
 }
 bool SetConfiguredAssocSentenceSourceBadge(bool enabled)
 {
@@ -386,13 +386,13 @@ bool SetConfiguredAssocSentenceSourceBadge(bool enabled)
     {
         return false;
     }
-    g_assoc_sentence_source_badge = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_source_badge = enabled; });
     return true;
 }
 
 bool GetConfiguredRadicalModeEnabled()
 {
-    return g_radical_mode_enabled;
+    return CurrentConfigSnapshot()->radical_mode_enabled;
 }
 
 bool SetConfiguredRadicalModeEnabled(bool enabled)
@@ -401,13 +401,13 @@ bool SetConfiguredRadicalModeEnabled(bool enabled)
     {
         return false;
     }
-    g_radical_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.radical_mode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredQuickPhraseEnabled()
 {
-    return g_quick_phrase_enabled;
+    return CurrentConfigSnapshot()->quick_phrase_enabled;
 }
 
 bool SetConfiguredQuickPhraseEnabled(bool enabled)
@@ -416,13 +416,13 @@ bool SetConfiguredQuickPhraseEnabled(bool enabled)
     {
         return false;
     }
-    g_quick_phrase_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quick_phrase_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredQuickPhraseCandidatesEnabled()
 {
-    return g_quick_phrase_candidates_enabled;
+    return CurrentConfigSnapshot()->quick_phrase_candidates_enabled;
 }
 
 bool SetConfiguredQuickPhraseCandidatesEnabled(bool enabled)
@@ -431,13 +431,13 @@ bool SetConfiguredQuickPhraseCandidatesEnabled(bool enabled)
     {
         return false;
     }
-    g_quick_phrase_candidates_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quick_phrase_candidates_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredQuickPhraseFrequencyEnabled()
 {
-    return g_quick_phrase_frequency_enabled;
+    return CurrentConfigSnapshot()->quick_phrase_frequency_enabled;
 }
 
 bool SetConfiguredQuickPhraseFrequencyEnabled(bool enabled)
@@ -446,13 +446,13 @@ bool SetConfiguredQuickPhraseFrequencyEnabled(bool enabled)
     {
         return false;
     }
-    g_quick_phrase_frequency_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quick_phrase_frequency_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredMixedCandidatesEnabled()
 {
-    return g_mixed_candidates_enabled;
+    return CurrentConfigSnapshot()->mixed_candidates_enabled;
 }
 
 bool SetConfiguredMixedCandidatesEnabled(bool enabled)
@@ -461,13 +461,13 @@ bool SetConfiguredMixedCandidatesEnabled(bool enabled)
     {
         return false;
     }
-    g_mixed_candidates_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.mixed_candidates_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredDateTimeCandidatesEnabled()
 {
-    return g_date_time_candidates_enabled;
+    return CurrentConfigSnapshot()->date_time_candidates_enabled;
 }
 
 bool SetConfiguredDateTimeCandidatesEnabled(bool enabled)
@@ -476,13 +476,13 @@ bool SetConfiguredDateTimeCandidatesEnabled(bool enabled)
     {
         return false;
     }
-    g_date_time_candidates_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.date_time_candidates_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredDateTimeMenuEnabled()
 {
-    return g_date_time_menu_enabled;
+    return CurrentConfigSnapshot()->date_time_menu_enabled;
 }
 
 bool SetConfiguredDateTimeMenuEnabled(bool enabled)
@@ -491,13 +491,13 @@ bool SetConfiguredDateTimeMenuEnabled(bool enabled)
     {
         return false;
     }
-    g_date_time_menu_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.date_time_menu_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredDateTimeModeEnabled()
 {
-    return g_date_time_mode_enabled;
+    return CurrentConfigSnapshot()->date_time_mode_enabled;
 }
 
 bool SetConfiguredDateTimeModeEnabled(bool enabled)
@@ -506,13 +506,13 @@ bool SetConfiguredDateTimeModeEnabled(bool enabled)
     {
         return false;
     }
-    g_date_time_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.date_time_mode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredEmojiModeEnabled()
 {
-    return g_emoji_mode_enabled;
+    return CurrentConfigSnapshot()->emoji_mode_enabled;
 }
 
 bool SetConfiguredEmojiModeEnabled(bool enabled)
@@ -521,13 +521,13 @@ bool SetConfiguredEmojiModeEnabled(bool enabled)
     {
         return false;
     }
-    g_emoji_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.emoji_mode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredKaomojiModeEnabled()
 {
-    return g_kaomoji_mode_enabled;
+    return CurrentConfigSnapshot()->kaomoji_mode_enabled;
 }
 
 bool SetConfiguredKaomojiModeEnabled(bool enabled)
@@ -536,13 +536,13 @@ bool SetConfiguredKaomojiModeEnabled(bool enabled)
     {
         return false;
     }
-    g_kaomoji_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.kaomoji_mode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredSymbolModeEnabled()
 {
-    return g_symbol_mode_enabled;
+    return CurrentConfigSnapshot()->symbol_mode_enabled;
 }
 
 bool SetConfiguredSymbolModeEnabled(bool enabled)
@@ -551,13 +551,13 @@ bool SetConfiguredSymbolModeEnabled(bool enabled)
     {
         return false;
     }
-    g_symbol_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.symbol_mode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredJianpinModeEnabled()
 {
-    return g_jianpin_mode_enabled;
+    return CurrentConfigSnapshot()->jianpin_mode_enabled;
 }
 
 bool SetConfiguredJianpinModeEnabled(bool enabled)
@@ -566,13 +566,13 @@ bool SetConfiguredJianpinModeEnabled(bool enabled)
     {
         return false;
     }
-    g_jianpin_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.jianpin_mode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredYModeEnabled()
 {
-    return g_y_mode_enabled;
+    return CurrentConfigSnapshot()->y_mode_enabled;
 }
 
 bool SetConfiguredYModeEnabled(bool enabled)
@@ -581,13 +581,13 @@ bool SetConfiguredYModeEnabled(bool enabled)
     {
         return false;
     }
-    g_y_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.y_mode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredRModeEnabled()
 {
-    return g_r_mode_enabled;
+    return CurrentConfigSnapshot()->r_mode_enabled;
 }
 
 bool SetConfiguredRModeEnabled(bool enabled)
@@ -596,13 +596,13 @@ bool SetConfiguredRModeEnabled(bool enabled)
     {
         return false;
     }
-    g_r_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.r_mode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredVModeEnabled()
 {
-    return g_v_mode_enabled;
+    return CurrentConfigSnapshot()->v_mode_enabled;
 }
 
 bool SetConfiguredVModeEnabled(bool enabled)
@@ -611,7 +611,7 @@ bool SetConfiguredVModeEnabled(bool enabled)
     {
         return false;
     }
-    g_v_mode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.v_mode_enabled = enabled; });
     return true;
 }
 
@@ -621,8 +621,9 @@ std::wstring FormatVModeWorkerPayload()
     // 日语模式下当前方案是 JapaneseRomaji，自然落到 Off。
     // 五笔与双拼同款：只认大写 V。小写 v 是合法码字，v+数字现状是「码 v 选第 N 个候选」，
     // 大小写都认会把它变成 V 模式，破坏选词。
-    const SchemeType scheme = GetConfiguredActiveInputScheme();
-    const Trigger trigger = !g_v_mode_enabled                 ? Trigger::Off
+    const auto snapshot = CurrentConfigSnapshot();
+    const SchemeType scheme = GetActiveInputMode() == "japanese" ? SchemeType::JapaneseRomaji : snapshot->input_scheme;
+    const Trigger trigger = !snapshot->v_mode_enabled         ? Trigger::Off
                             : scheme == SchemeType::Quanpin   ? Trigger::AnyCase
                             : scheme == SchemeType::Shuangpin ? Trigger::UppercaseOnly
                             : scheme == SchemeType::Wubi      ? Trigger::UppercaseOnly
@@ -632,7 +633,7 @@ std::wstring FormatVModeWorkerPayload()
 
 bool GetConfiguredClipboardHistoryEnabled()
 {
-    return g_clipboard_history_enabled;
+    return CurrentConfigSnapshot()->clipboard_history_enabled;
 }
 
 bool SetConfiguredClipboardHistoryEnabled(bool enabled)
@@ -641,8 +642,11 @@ bool SetConfiguredClipboardHistoryEnabled(bool enabled)
     {
         return false;
     }
-    const bool was_enabled = g_clipboard_history_enabled;
-    g_clipboard_history_enabled = enabled;
+    bool was_enabled = false;
+    UpdateConfigSnapshot([enabled, &was_enabled](ImeConfigSnapshot &s) {
+        was_enabled = s.clipboard_history_enabled;
+        s.clipboard_history_enabled = enabled;
+    });
     if (was_enabled && !enabled)
         ClipboardHistory::Clear();
     ClipboardMonitor::Sync(enabled);
@@ -651,7 +655,7 @@ bool SetConfiguredClipboardHistoryEnabled(bool enabled)
 
 bool GetConfiguredLanguageBarEnabled()
 {
-    return g_language_bar_enabled;
+    return CurrentConfigSnapshot()->language_bar_enabled;
 }
 
 bool SetConfiguredLanguageBarEnabled(bool enabled)
@@ -660,13 +664,13 @@ bool SetConfiguredLanguageBarEnabled(bool enabled)
     {
         return false;
     }
-    g_language_bar_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.language_bar_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredLanguageBarShowImeMode()
 {
-    return g_language_bar_show_ime_mode;
+    return CurrentConfigSnapshot()->language_bar_show_ime_mode;
 }
 
 bool SetConfiguredLanguageBarShowImeMode(bool enabled)
@@ -675,13 +679,13 @@ bool SetConfiguredLanguageBarShowImeMode(bool enabled)
     {
         return false;
     }
-    g_language_bar_show_ime_mode = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.language_bar_show_ime_mode = enabled; });
     return true;
 }
 
 bool GetConfiguredLanguageBarShowDoubleSingleByte()
 {
-    return g_language_bar_show_double_single_byte;
+    return CurrentConfigSnapshot()->language_bar_show_double_single_byte;
 }
 
 bool SetConfiguredLanguageBarShowDoubleSingleByte(bool enabled)
@@ -690,13 +694,13 @@ bool SetConfiguredLanguageBarShowDoubleSingleByte(bool enabled)
     {
         return false;
     }
-    g_language_bar_show_double_single_byte = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.language_bar_show_double_single_byte = enabled; });
     return true;
 }
 
 bool GetConfiguredLanguageBarShowPunctuation()
 {
-    return g_language_bar_show_punctuation;
+    return CurrentConfigSnapshot()->language_bar_show_punctuation;
 }
 
 bool SetConfiguredLanguageBarShowPunctuation(bool enabled)
@@ -705,6 +709,6 @@ bool SetConfiguredLanguageBarShowPunctuation(bool enabled)
     {
         return false;
     }
-    g_language_bar_show_punctuation = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.language_bar_show_punctuation = enabled; });
     return true;
 }

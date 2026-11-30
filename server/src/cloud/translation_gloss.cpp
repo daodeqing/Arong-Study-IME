@@ -1,5 +1,6 @@
 #include "translation_gloss.h"
 
+#include "ai/bearer_auth_header.h"
 #include <utf8.h>
 #include <algorithm>
 #include <cstdint>
@@ -107,7 +108,7 @@ bool ShouldPersistGloss(const std::string &key, const std::string &formatted)
 bool IsUsableSecret(const std::string &value)
 {
     const std::string trimmed = TrimSecret(value);
-    if (trimmed.empty())
+    if (trimmed.empty() || BearerAuthHeader::ContainsHeaderControlChars(trimmed))
         return false;
     // Same rule as VoiceInput::IsPlaceholderToken, and same reason: config.default.toml ships
     // "<YOUR_TENCENT_SECRET_ID>", which the old "<YOUR_OWN_" prefix test accepted as a real secret. With

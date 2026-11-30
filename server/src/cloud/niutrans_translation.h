@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,5 +28,6 @@ std::string ParseTranslationResponse(const std::string &response);
 // entries mean that item failed. When the batch time budget runs out the result
 // is shorter than texts: the missing tail was never sent.
 std::vector<std::string> TextTranslateBatch(const Config &config, const std::vector<std::string> &texts,
-                                            const std::string &source, const std::string &target);
+                                            const std::string &source, const std::string &target,
+                                            const std::function<bool()> &cancelled = {});
 } // namespace NiuTransTranslation

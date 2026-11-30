@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -89,20 +90,60 @@ inline std::string normalizeTsfPreeditStyle(std::string_view style)
     return std::string(TsfPreeditStyle::Raw);
 }
 
-inline std::string &tsfPreeditStyleStorage()
+enum class TsfPreeditStyleKind : int
 {
-    static std::string style = std::string(TsfPreeditStyle::Raw); // 默认的原始按键序列
-    return style;
+    Raw = 0,
+    Pinyin = 1,
+    Empty = 2,
+};
+
+inline std::atomic<int> tsfPreeditStyleValue{static_cast<int>(TsfPreeditStyleKind::Raw)};
+
+inline TsfPreeditStyleKind tsfPreeditStyleFromString(std::string_view style)
+{
+    if (style == TsfPreeditStyle::Pinyin)
+    {
+        return TsfPreeditStyleKind::Pinyin;
+    }
+    if (style == TsfPreeditStyle::Empty)
+    {
+        return TsfPreeditStyleKind::Empty;
+    }
+    return TsfPreeditStyleKind::Raw;
 }
 
-inline const std::string &getTsfPreeditStyle()
+inline std::string_view tsfPreeditStyleToString(TsfPreeditStyleKind kind)
 {
-    return tsfPreeditStyleStorage();
+    switch (kind)
+    {
+    case TsfPreeditStyleKind::Pinyin:
+        return TsfPreeditStyle::Pinyin;
+    case TsfPreeditStyleKind::Empty:
+        return TsfPreeditStyle::Empty;
+    case TsfPreeditStyleKind::Raw:
+    default:
+        return TsfPreeditStyle::Raw;
+    }
+}
+
+inline TsfPreeditStyleKind getTsfPreeditStyleKind()
+{
+    return static_cast<TsfPreeditStyleKind>(tsfPreeditStyleValue.load(std::memory_order_acquire));
+}
+
+inline std::string_view getTsfPreeditStyle()
+{
+    return tsfPreeditStyleToString(getTsfPreeditStyleKind());
+}
+
+inline void setTsfPreeditStyle(TsfPreeditStyleKind kind)
+{
+    tsfPreeditStyleValue.store(static_cast<int>(kind), std::memory_order_release);
 }
 
 inline void setTsfPreeditStyle(std::string_view newStyle)
 {
-    tsfPreeditStyleStorage() = normalizeTsfPreeditStyle(newStyle);
+    setTsfPreeditStyle(tsfPreeditStyleFromString(newStyle));
 }
 
 inline void setTsfPreeditStyleFromWide(const wchar_t *style)

@@ -91,10 +91,10 @@ static struct timeval _tv_start_, _tv_end_;
 
 // XXX File load and write are thread-safe by g_mutex_
 #ifdef _WIN32
-static CRITICAL_SECTION g_mutex_;  // 使用 Windows 的临界区对象
-#define pthread_mutex_lock(MUTEX) EnterCriticalSection(MUTEX)
-#define pthread_mutex_unlock(MUTEX) LeaveCriticalSection(MUTEX)
-#define pthread_mutex_trylock(MUTEX) (TryEnterCriticalSection(MUTEX) != 0)
+static SRWLOCK g_mutex_ = SRWLOCK_INIT;
+#define pthread_mutex_lock(MUTEX) AcquireSRWLockExclusive(MUTEX)
+#define pthread_mutex_unlock(MUTEX) ReleaseSRWLockExclusive(MUTEX)
+#define pthread_mutex_trylock(MUTEX) (TryAcquireSRWLockExclusive(MUTEX) ? 0 : 1)
 #else
 #include <pthread.h>
 static pthread_mutex_t g_mutex_ = PTHREAD_MUTEX_INITIALIZER;

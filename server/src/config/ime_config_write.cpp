@@ -13,11 +13,8 @@ using namespace ime_config_detail;
 
 namespace ime_config_detail
 {
-bool WriteConfiguredValues(const std::vector<ConfigValueUpdate> &updates)
+bool WriteConfiguredValuesLocked(const std::vector<ConfigValueUpdate> &updates)
 {
-    ConfigFileLock lock;
-    if (!lock)
-        return false;
     std::error_code exists_error;
     const bool config_exists = std::filesystem::is_regular_file(g_config_path, exists_error);
     const auto config_size =
@@ -66,6 +63,20 @@ bool WriteConfiguredValues(const std::vector<ConfigValueUpdate> &updates)
     }
 
     RememberConfigWriteTime();
+    return true;
+}
+
+bool WriteConfiguredValues(const std::vector<ConfigValueUpdate> &updates)
+{
+    bool written = false;
+    {
+        ConfigFileLock lock;
+        if (!lock)
+            return false;
+        written = WriteConfiguredValuesLocked(updates);
+    }
+    if (!written)
+        return false;
     NotifyImeServerConfigChanged();
     return true;
 }

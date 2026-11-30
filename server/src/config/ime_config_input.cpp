@@ -17,17 +17,17 @@ using namespace ime_config_detail;
 
 SchemeType GetConfiguredInputScheme()
 {
-    return g_input_scheme;
+    return CurrentConfigSnapshot()->input_scheme;
 }
 
 SchemeType GetConfiguredActiveInputScheme()
 {
-    return GetActiveInputMode() == "japanese" ? SchemeType::JapaneseRomaji : g_input_scheme;
+    return GetActiveInputMode() == "japanese" ? SchemeType::JapaneseRomaji : CurrentConfigSnapshot()->input_scheme;
 }
 
 std::string GetConfiguredInputSchemeName()
 {
-    switch (g_input_scheme)
+    switch (CurrentConfigSnapshot()->input_scheme)
     {
     case SchemeType::Quanpin:
         return "quanpin";
@@ -50,15 +50,16 @@ bool SetConfiguredInputScheme(const std::string &scheme)
     {
         return false;
     }
-    g_input_scheme = ParseScheme(scheme);
-    RefreshEffectiveTsfPreeditStyle();
+    const SchemeType parsed = ParseScheme(scheme);
+    const auto snapshot = UpdateConfigSnapshot([parsed](ImeConfigSnapshot &s) { s.input_scheme = parsed; });
+    RefreshEffectiveTsfPreeditStyle(*snapshot);
     NotifyImeServerInputSchemeChanged();
     return true;
 }
 
-const std::string &GetConfiguredCharacterSet()
+std::string GetConfiguredCharacterSet()
 {
-    return g_character_set;
+    return CurrentConfigSnapshot()->character_set;
 }
 
 bool SetConfiguredCharacterSet(const std::string &character_set)
@@ -71,7 +72,7 @@ bool SetConfiguredCharacterSet(const std::string &character_set)
     {
         return false;
     }
-    g_character_set = character_set;
+    UpdateConfigSnapshot([&character_set](ImeConfigSnapshot &s) { s.character_set = character_set; });
     // Marshal toolbar refreshes to their owner thread. Settings
     // in a separate process reaches the same refresh through ConfigChanged.
     NotifyImeServer(WM_REFRESH_CHARACTER_SET, L"ConfigChanged");
@@ -80,20 +81,20 @@ bool SetConfiguredCharacterSet(const std::string &character_set)
 
 bool GetConfiguredCharacterSetShortcutEnabled()
 {
-    return g_character_set_shortcut_enabled;
+    return CurrentConfigSnapshot()->character_set_shortcut_enabled;
 }
 
 bool SetConfiguredCharacterSetShortcutEnabled(bool enabled)
 {
     if (!WriteConfiguredValue("keybindings", "toggle_character_set_ctrl_shift_f", enabled ? "true" : "false"))
         return false;
-    g_character_set_shortcut_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.character_set_shortcut_enabled = enabled; });
     return true;
 }
 
-const std::string &GetConfiguredDefaultImeMode()
+std::string GetConfiguredDefaultImeMode()
 {
-    return g_default_ime_mode;
+    return CurrentConfigSnapshot()->default_ime_mode;
 }
 
 bool SetConfiguredDefaultImeMode(const std::string &mode)
@@ -106,13 +107,13 @@ bool SetConfiguredDefaultImeMode(const std::string &mode)
     {
         return false;
     }
-    g_default_ime_mode = mode;
+    UpdateConfigSnapshot([&mode](ImeConfigSnapshot &s) { s.default_ime_mode = mode; });
     return true;
 }
 
-const std::string &GetConfiguredImeModeScope()
+std::string GetConfiguredImeModeScope()
 {
-    return g_ime_mode_scope;
+    return CurrentConfigSnapshot()->ime_mode_scope;
 }
 
 bool SetConfiguredImeModeScope(const std::string &scope)
@@ -125,18 +126,18 @@ bool SetConfiguredImeModeScope(const std::string &scope)
     {
         return false;
     }
-    g_ime_mode_scope = scope;
+    UpdateConfigSnapshot([&scope](ImeConfigSnapshot &s) { s.ime_mode_scope = scope; });
     return true;
 }
 
 bool IsConfiguredImeModeScopeGlobal()
 {
-    return g_ime_mode_scope == "global";
+    return CurrentConfigSnapshot()->ime_mode_scope == "global";
 }
 
 bool GetConfiguredSwitchLanguageShiftEnabled()
 {
-    return g_switch_language_shift_enabled;
+    return CurrentConfigSnapshot()->switch_language_shift_enabled;
 }
 
 bool SetConfiguredSwitchLanguageShiftEnabled(bool enabled)
@@ -145,13 +146,13 @@ bool SetConfiguredSwitchLanguageShiftEnabled(bool enabled)
     {
         return false;
     }
-    g_switch_language_shift_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.switch_language_shift_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredSwitchLanguageCtrlEnabled()
 {
-    return g_switch_language_ctrl_enabled;
+    return CurrentConfigSnapshot()->switch_language_ctrl_enabled;
 }
 
 bool SetConfiguredSwitchLanguageCtrlEnabled(bool enabled)
@@ -160,13 +161,13 @@ bool SetConfiguredSwitchLanguageCtrlEnabled(bool enabled)
     {
         return false;
     }
-    g_switch_language_ctrl_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.switch_language_ctrl_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredSwitchLanguageCtrlAltSpaceEnabled()
 {
-    return g_switch_language_ctrl_alt_space_enabled;
+    return CurrentConfigSnapshot()->switch_language_ctrl_alt_space_enabled;
 }
 
 bool SetConfiguredSwitchLanguageCtrlAltSpaceEnabled(bool enabled)
@@ -175,13 +176,13 @@ bool SetConfiguredSwitchLanguageCtrlAltSpaceEnabled(bool enabled)
     {
         return false;
     }
-    g_switch_language_ctrl_alt_space_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.switch_language_ctrl_alt_space_enabled = enabled; });
     return true;
 }
 
-const InputStateShortcutValues &GetConfiguredInputStateShortcuts()
+InputStateShortcutValues GetConfiguredInputStateShortcuts()
 {
-    return g_input_state_shortcuts;
+    return CurrentConfigSnapshot()->input_state_shortcuts;
 }
 
 bool SetConfiguredInputStateShortcut(std::size_t index, const std::string &binding)
@@ -189,21 +190,22 @@ bool SetConfiguredInputStateShortcut(std::size_t index, const std::string &bindi
     using namespace FanyImeInputStateShortcuts;
     if (index >= Definitions.size())
         return false;
-    if (!Validate(index, binding, InputStateShortcutViews(g_input_state_shortcuts)).empty() ||
+    const auto snapshot = CurrentConfigSnapshot();
+    if (!Validate(index, binding, InputStateShortcutViews(snapshot->input_state_shortcuts)).empty() ||
         !WriteConfiguredValue("keybindings", std::string(Definitions[index].key), EscapeTomlBasicString(binding)))
         return false;
-    g_input_state_shortcuts[index] = binding;
+    UpdateConfigSnapshot([index, &binding](ImeConfigSnapshot &s) { s.input_state_shortcuts[index] = binding; });
     return true;
 }
 
-const std::string &GetConfiguredShuangpinSchema()
+std::string GetConfiguredShuangpinSchema()
 {
-    return g_shuangpin_schema;
+    return CurrentConfigSnapshot()->shuangpin_schema;
 }
 
 bool IsConfiguredShuangpinSemicolonFinal()
 {
-    return ShuangpinProfileUsesSemicolonFinal(GetShuangpinProfile(g_shuangpin_schema));
+    return ShuangpinProfileUsesSemicolonFinal(GetShuangpinProfile(CurrentConfigSnapshot()->shuangpin_schema));
 }
 
 bool SetConfiguredShuangpinSchema(const std::string &schema)
@@ -216,13 +218,13 @@ bool SetConfiguredShuangpinSchema(const std::string &schema)
     {
         return false;
     }
-    g_shuangpin_schema = schema;
+    UpdateConfigSnapshot([&schema](ImeConfigSnapshot &s) { s.shuangpin_schema = schema; });
     return true;
 }
 
-const std::string &GetConfiguredWubiSchema()
+std::string GetConfiguredWubiSchema()
 {
-    return g_wubi_schema;
+    return CurrentConfigSnapshot()->wubi_schema;
 }
 
 bool SetConfiguredWubiSchema(const std::string &schema)
@@ -235,13 +237,13 @@ bool SetConfiguredWubiSchema(const std::string &schema)
     {
         return false;
     }
-    g_wubi_schema = schema;
+    UpdateConfigSnapshot([&schema](ImeConfigSnapshot &s) { s.wubi_schema = schema; });
     return true;
 }
 
-const std::string &GetConfiguredWubiZMode()
+std::string GetConfiguredWubiZMode()
 {
-    return g_wubi_z_mode;
+    return CurrentConfigSnapshot()->wubi_z_mode;
 }
 
 bool SetConfiguredWubiZMode(const std::string &mode)
@@ -254,13 +256,13 @@ bool SetConfiguredWubiZMode(const std::string &mode)
     {
         return false;
     }
-    g_wubi_z_mode = mode;
+    UpdateConfigSnapshot([&mode](ImeConfigSnapshot &s) { s.wubi_z_mode = mode; });
     return true;
 }
 
 bool GetConfiguredWubiMixedPinyin()
 {
-    return g_wubi_mixed_pinyin;
+    return CurrentConfigSnapshot()->wubi_mixed_pinyin;
 }
 
 bool SetConfiguredWubiMixedPinyin(bool enabled)
@@ -269,13 +271,13 @@ bool SetConfiguredWubiMixedPinyin(bool enabled)
     {
         return false;
     }
-    g_wubi_mixed_pinyin = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.wubi_mixed_pinyin = enabled; });
     return true;
 }
 
 bool GetConfiguredWubiFourCodeAutoCommit()
 {
-    return g_wubi_four_code_auto_commit;
+    return CurrentConfigSnapshot()->wubi_four_code_auto_commit;
 }
 
 bool SetConfiguredWubiFourCodeAutoCommit(bool enabled)
@@ -284,13 +286,13 @@ bool SetConfiguredWubiFourCodeAutoCommit(bool enabled)
     {
         return false;
     }
-    g_wubi_four_code_auto_commit = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.wubi_four_code_auto_commit = enabled; });
     return true;
 }
 
 bool GetConfiguredWubiFifthCodeTopCommit()
 {
-    return g_wubi_fifth_code_top_commit;
+    return CurrentConfigSnapshot()->wubi_fifth_code_top_commit;
 }
 
 bool SetConfiguredWubiFifthCodeTopCommit(bool enabled)
@@ -299,13 +301,13 @@ bool SetConfiguredWubiFifthCodeTopCommit(bool enabled)
     {
         return false;
     }
-    g_wubi_fifth_code_top_commit = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.wubi_fifth_code_top_commit = enabled; });
     return true;
 }
 
 bool GetConfiguredEscapeKeepsSelectedWord()
 {
-    return g_escape_keeps_selected_word;
+    return CurrentConfigSnapshot()->escape_keeps_selected_word;
 }
 
 bool SetConfiguredEscapeKeepsSelectedWord(bool enabled)
@@ -314,13 +316,13 @@ bool SetConfiguredEscapeKeepsSelectedWord(bool enabled)
     {
         return false;
     }
-    g_escape_keeps_selected_word = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.escape_keeps_selected_word = enabled; });
     return true;
 }
 
 bool GetConfiguredEnterLearnsEnglishWord()
 {
-    return g_enter_learns_english_word;
+    return CurrentConfigSnapshot()->enter_learns_english_word;
 }
 
 bool SetConfiguredEnterLearnsEnglishWord(bool enabled)
@@ -329,18 +331,18 @@ bool SetConfiguredEnterLearnsEnglishWord(bool enabled)
     {
         return false;
     }
-    g_enter_learns_english_word = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.enter_learns_english_word = enabled; });
     return true;
 }
 
-const std::string &GetConfiguredShuangpinPreeditMode()
+std::string GetConfiguredShuangpinPreeditMode()
 {
-    return g_shuangpin_preedit_mode;
+    return CurrentConfigSnapshot()->shuangpin_preedit_mode;
 }
 
-const std::string &GetConfiguredTsfPreeditStyle()
+std::string GetConfiguredTsfPreeditStyle()
 {
-    return g_tsf_preedit_style;
+    return CurrentConfigSnapshot()->tsf_preedit_style;
 }
 
 bool SetConfiguredTsfPreeditStyle(const std::string &style)
@@ -353,14 +355,14 @@ bool SetConfiguredTsfPreeditStyle(const std::string &style)
     {
         return false;
     }
-    g_tsf_preedit_style = style;
-    RefreshEffectiveTsfPreeditStyle();
+    const auto snapshot = UpdateConfigSnapshot([&style](ImeConfigSnapshot &s) { s.tsf_preedit_style = style; });
+    RefreshEffectiveTsfPreeditStyle(*snapshot);
     return true;
 }
 
 bool GetConfiguredTsfPreeditShuangpinQuanpin()
 {
-    return g_tsf_preedit_shuangpin_quanpin;
+    return CurrentConfigSnapshot()->tsf_preedit_shuangpin_quanpin;
 }
 
 bool SetConfiguredTsfPreeditShuangpinQuanpin(bool enabled)
@@ -369,27 +371,35 @@ bool SetConfiguredTsfPreeditShuangpinQuanpin(bool enabled)
     {
         return false;
     }
-    g_tsf_preedit_shuangpin_quanpin = enabled;
-    RefreshEffectiveTsfPreeditStyle();
+    const auto snapshot =
+        UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.tsf_preedit_shuangpin_quanpin = enabled; });
+    RefreshEffectiveTsfPreeditStyle(*snapshot);
     return true;
 }
 
 namespace ime_config_detail
 {
-void RefreshEffectiveTsfPreeditStyle()
+void RefreshEffectiveTsfPreeditStyle(const ImeConfigSnapshot &snapshot)
 {
     // 原始按键样式下 TSF 自己显示按键缓冲，从不等 Server 的预编辑；双拼要显示转换后的全拼就得
     // 让它按分词样式等回包，回包里再按用户选的样式去掉分词符号（见 BuildTsfPreedit）。
-    const bool shuangpin_quanpin = g_tsf_preedit_shuangpin_quanpin && g_tsf_preedit_style == "raw" &&
-                                   GetConfiguredActiveInputScheme() == SchemeType::Shuangpin;
+    const SchemeType active_scheme =
+        GetActiveInputMode() == "japanese" ? SchemeType::JapaneseRomaji : snapshot.input_scheme;
+    const bool shuangpin_quanpin = snapshot.tsf_preedit_shuangpin_quanpin && snapshot.tsf_preedit_style == "raw" &&
+                                   active_scheme == SchemeType::Shuangpin;
     GlobalSettings::setTsfPreeditStyle(shuangpin_quanpin ? std::string(GlobalSettings::TsfPreeditStyle::Pinyin)
-                                                         : g_tsf_preedit_style);
+                                                         : snapshot.tsf_preedit_style);
+}
+
+void RefreshEffectiveTsfPreeditStyle()
+{
+    RefreshEffectiveTsfPreeditStyle(*CurrentConfigSnapshot());
 }
 } // namespace ime_config_detail
 
 bool GetConfiguredShuangpinHelpcodeEnabled()
 {
-    return g_shuangpin_helpcode_enabled;
+    return g_shuangpin_helpcode_enabled.load(std::memory_order_relaxed);
 }
 
 bool SetConfiguredShuangpinHelpcodeEnabled(bool enabled)
@@ -398,13 +408,13 @@ bool SetConfiguredShuangpinHelpcodeEnabled(bool enabled)
     {
         return false;
     }
-    g_shuangpin_helpcode_enabled = enabled;
+    g_shuangpin_helpcode_enabled.store(enabled, std::memory_order_relaxed);
     return true;
 }
 
 bool GetConfiguredShuangpinHelpcodeDirect()
 {
-    return g_shuangpin_helpcode_direct;
+    return CurrentConfigSnapshot()->shuangpin_helpcode_direct;
 }
 
 bool SetConfiguredShuangpinHelpcodeDirect(bool enabled)
@@ -413,7 +423,7 @@ bool SetConfiguredShuangpinHelpcodeDirect(bool enabled)
     {
         return false;
     }
-    g_shuangpin_helpcode_direct = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.shuangpin_helpcode_direct = enabled; });
     return true;
 }
 
@@ -423,9 +433,9 @@ namespace
 struct HelpcodeTriggerPair
 {
     const char *end_key;
-    bool *end_value;
+    bool ImeConfigSnapshot::*end_field;
     const char *mid_key;
-    bool *mid_value;
+    bool ImeConfigSnapshot::*mid_field;
 };
 
 HelpcodeTriggerPair HelpcodeTriggerKeys(char trigger)
@@ -433,21 +443,24 @@ HelpcodeTriggerPair HelpcodeTriggerKeys(char trigger)
     switch (trigger)
     {
     case '`':
-        return {"shuangpin_helpcode_trigger_backtick", &g_shuangpin_helpcode_trigger_backtick,
-                "shuangpin_mid_sentence_helpcode_backtick", &g_shuangpin_mid_sentence_helpcode_backtick};
+        return {"shuangpin_helpcode_trigger_backtick", &ImeConfigSnapshot::shuangpin_helpcode_trigger_backtick,
+                "shuangpin_mid_sentence_helpcode_backtick",
+                &ImeConfigSnapshot::shuangpin_mid_sentence_helpcode_backtick};
     case ';':
-        return {"shuangpin_helpcode_trigger_semicolon", &g_shuangpin_helpcode_trigger_semicolon,
-                "shuangpin_mid_sentence_helpcode_semicolon", &g_shuangpin_mid_sentence_helpcode_semicolon};
+        return {"shuangpin_helpcode_trigger_semicolon", &ImeConfigSnapshot::shuangpin_helpcode_trigger_semicolon,
+                "shuangpin_mid_sentence_helpcode_semicolon",
+                &ImeConfigSnapshot::shuangpin_mid_sentence_helpcode_semicolon};
     default:
-        return {"shuangpin_helpcode_trigger_uppercase", &g_shuangpin_helpcode_trigger_uppercase,
-                "shuangpin_mid_sentence_helpcode_uppercase", &g_shuangpin_mid_sentence_helpcode_uppercase};
+        return {"shuangpin_helpcode_trigger_uppercase", &ImeConfigSnapshot::shuangpin_helpcode_trigger_uppercase,
+                "shuangpin_mid_sentence_helpcode_uppercase",
+                &ImeConfigSnapshot::shuangpin_mid_sentence_helpcode_uppercase};
     }
 }
 
-int CountEndHelpcodeTriggers()
+int CountEndHelpcodeTriggers(const ImeConfigSnapshot &s)
 {
-    return int(g_shuangpin_helpcode_trigger_backtick) + int(g_shuangpin_helpcode_trigger_semicolon) +
-           int(g_shuangpin_helpcode_trigger_uppercase);
+    return int(s.shuangpin_helpcode_trigger_backtick) + int(s.shuangpin_helpcode_trigger_semicolon) +
+           int(s.shuangpin_helpcode_trigger_uppercase);
 }
 
 // 勾选或取消一个触发键（end 为 true 是末尾辅助码一侧）。两侧互斥：勾上时另一侧有同一个键就一并取消，哪怕
@@ -455,18 +468,19 @@ int CountEndHelpcodeTriggers()
 // 一个。一次写入，失败时内存不动。
 bool SetHelpcodeTrigger(char trigger, bool end, bool enabled)
 {
+    const auto snapshot = CurrentConfigSnapshot();
     const HelpcodeTriggerPair keys = HelpcodeTriggerKeys(trigger);
     const char *key = end ? keys.end_key : keys.mid_key;
-    bool *value = end ? keys.end_value : keys.mid_value;
+    bool ImeConfigSnapshot::*field = end ? keys.end_field : keys.mid_field;
     const char *other_key = end ? keys.mid_key : keys.end_key;
-    bool *other_value = end ? keys.mid_value : keys.end_value;
-    if (!enabled && end && *value && CountEndHelpcodeTriggers() == 1)
+    bool ImeConfigSnapshot::*other_field = end ? keys.mid_field : keys.end_field;
+    if (!enabled && end && ((*snapshot).*field) && CountEndHelpcodeTriggers(*snapshot) == 1)
     {
         return false;
     }
     std::vector<ConfigValueUpdate> updates;
     updates.push_back({"helpcode", key, enabled ? "true" : "false"});
-    const bool release_other = enabled && *other_value;
+    const bool release_other = enabled && ((*snapshot).*other_field);
     if (release_other)
     {
         updates.push_back({"helpcode", other_key, "false"});
@@ -475,28 +489,31 @@ bool SetHelpcodeTrigger(char trigger, bool end, bool enabled)
     {
         return false;
     }
-    *value = enabled;
-    if (release_other)
-    {
-        *other_value = false;
-    }
+    UpdateConfigSnapshot([field, other_field, enabled, release_other](ImeConfigSnapshot &s) {
+        s.*field = enabled;
+        if (release_other)
+        {
+            s.*other_field = false;
+        }
+    });
     return true;
 }
 
-bool EndHelpcodeIndirectActive()
+bool EndHelpcodeIndirectActive(const ImeConfigSnapshot &s)
 {
-    return g_shuangpin_helpcode_enabled && !g_shuangpin_helpcode_direct && !g_shuangpin_direct_helpcode_enabled;
+    return g_shuangpin_helpcode_enabled.load(std::memory_order_relaxed) && !s.shuangpin_helpcode_direct &&
+           !s.shuangpin_direct_helpcode_enabled;
 }
 
-bool MidSentenceHelpcodeIndirectActive()
+bool MidSentenceHelpcodeIndirectActive(const ImeConfigSnapshot &s)
 {
-    return g_shuangpin_mid_sentence_helpcode_enabled && !g_shuangpin_direct_helpcode_enabled;
+    return s.shuangpin_mid_sentence_helpcode_enabled && !s.shuangpin_direct_helpcode_enabled;
 }
 } // namespace
 
 bool GetConfiguredShuangpinHelpcodeTriggerBacktick()
 {
-    return g_shuangpin_helpcode_trigger_backtick;
+    return CurrentConfigSnapshot()->shuangpin_helpcode_trigger_backtick;
 }
 
 bool SetConfiguredShuangpinHelpcodeTriggerBacktick(bool enabled)
@@ -506,7 +523,7 @@ bool SetConfiguredShuangpinHelpcodeTriggerBacktick(bool enabled)
 
 bool GetConfiguredShuangpinHelpcodeTriggerSemicolon()
 {
-    return g_shuangpin_helpcode_trigger_semicolon;
+    return CurrentConfigSnapshot()->shuangpin_helpcode_trigger_semicolon;
 }
 
 bool SetConfiguredShuangpinHelpcodeTriggerSemicolon(bool enabled)
@@ -516,7 +533,7 @@ bool SetConfiguredShuangpinHelpcodeTriggerSemicolon(bool enabled)
 
 bool GetConfiguredShuangpinHelpcodeTriggerUppercase()
 {
-    return g_shuangpin_helpcode_trigger_uppercase;
+    return CurrentConfigSnapshot()->shuangpin_helpcode_trigger_uppercase;
 }
 
 bool SetConfiguredShuangpinHelpcodeTriggerUppercase(bool enabled)
@@ -526,18 +543,23 @@ bool SetConfiguredShuangpinHelpcodeTriggerUppercase(bool enabled)
 
 bool IsConfiguredEndHelpcodeTrigger(wchar_t ch)
 {
-    if (!EndHelpcodeIndirectActive() || (ch != L'`' && ch != L';'))
+    const auto snapshot = CurrentConfigSnapshot();
+    if (!EndHelpcodeIndirectActive(*snapshot) || (ch != L'`' && ch != L';'))
     {
         return false;
     }
     const HelpcodeTriggerPair keys = HelpcodeTriggerKeys(static_cast<char>(ch));
-    return *keys.end_value && !(MidSentenceHelpcodeIndirectActive() && *keys.mid_value);
+    return ((*snapshot).*keys.end_field) &&
+           !(MidSentenceHelpcodeIndirectActive(*snapshot) && ((*snapshot).*keys.mid_field));
 }
 
 bool IsConfiguredEndHelpcodeUppercaseTrigger()
 {
-    return EndHelpcodeIndirectActive() && g_shuangpin_helpcode_trigger_uppercase &&
-           !IsConfiguredMidSentenceHelpcodeUppercaseTrigger();
+    const auto snapshot = CurrentConfigSnapshot();
+    const bool mid_upper = snapshot->shuangpin_mid_sentence_helpcode_enabled &&
+                           snapshot->shuangpin_mid_sentence_helpcode_uppercase &&
+                           !snapshot->shuangpin_direct_helpcode_enabled;
+    return EndHelpcodeIndirectActive(*snapshot) && snapshot->shuangpin_helpcode_trigger_uppercase && !mid_upper;
 }
 
 std::wstring FormatEndHelpcodeTriggersWorkerPayload()
@@ -551,32 +573,32 @@ std::wstring FormatEndHelpcodeTriggersWorkerPayload()
 
 bool GetConfiguredShuangpinMidSentenceHelpcodeEnabled()
 {
-    return g_shuangpin_mid_sentence_helpcode_enabled;
+    return CurrentConfigSnapshot()->shuangpin_mid_sentence_helpcode_enabled;
 }
 
 bool SetConfiguredShuangpinMidSentenceHelpcodeEnabled(bool enabled)
 {
     // 句中辅助码与直接辅助码互斥：开这个就先关掉那个，设置页随回推的配置快照一起更新。先关后开，
     // 写到一半失败时最多两个都关着，不会出现两个都开着。
-    if (enabled && g_shuangpin_direct_helpcode_enabled)
+    if (enabled && CurrentConfigSnapshot()->shuangpin_direct_helpcode_enabled)
     {
         if (!WriteConfiguredValue("helpcode", "shuangpin_direct_helpcode", "false"))
         {
             return false;
         }
-        g_shuangpin_direct_helpcode_enabled = false;
+        UpdateConfigSnapshot([](ImeConfigSnapshot &s) { s.shuangpin_direct_helpcode_enabled = false; });
     }
     if (!WriteConfiguredValue("helpcode", "shuangpin_mid_sentence_helpcode", enabled ? "true" : "false"))
     {
         return false;
     }
-    g_shuangpin_mid_sentence_helpcode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.shuangpin_mid_sentence_helpcode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredShuangpinMidSentenceHelpcodeBacktick()
 {
-    return g_shuangpin_mid_sentence_helpcode_backtick;
+    return CurrentConfigSnapshot()->shuangpin_mid_sentence_helpcode_backtick;
 }
 
 bool SetConfiguredShuangpinMidSentenceHelpcodeBacktick(bool enabled)
@@ -586,7 +608,7 @@ bool SetConfiguredShuangpinMidSentenceHelpcodeBacktick(bool enabled)
 
 bool GetConfiguredShuangpinMidSentenceHelpcodeSemicolon()
 {
-    return g_shuangpin_mid_sentence_helpcode_semicolon;
+    return CurrentConfigSnapshot()->shuangpin_mid_sentence_helpcode_semicolon;
 }
 
 bool SetConfiguredShuangpinMidSentenceHelpcodeSemicolon(bool enabled)
@@ -596,7 +618,7 @@ bool SetConfiguredShuangpinMidSentenceHelpcodeSemicolon(bool enabled)
 
 bool GetConfiguredShuangpinMidSentenceHelpcodeUppercase()
 {
-    return g_shuangpin_mid_sentence_helpcode_uppercase;
+    return CurrentConfigSnapshot()->shuangpin_mid_sentence_helpcode_uppercase;
 }
 
 bool SetConfiguredShuangpinMidSentenceHelpcodeUppercase(bool enabled)
@@ -607,8 +629,9 @@ bool SetConfiguredShuangpinMidSentenceHelpcodeUppercase(bool enabled)
 bool IsConfiguredMidSentenceHelpcodeUppercaseTrigger()
 {
     // 与反引号、分号同一套门控：直接辅助码接管辅码时句中辅助码的触发键都不生效。
-    return g_shuangpin_mid_sentence_helpcode_enabled && g_shuangpin_mid_sentence_helpcode_uppercase &&
-           !g_shuangpin_direct_helpcode_enabled;
+    const auto snapshot = CurrentConfigSnapshot();
+    return snapshot->shuangpin_mid_sentence_helpcode_enabled && snapshot->shuangpin_mid_sentence_helpcode_uppercase &&
+           !snapshot->shuangpin_direct_helpcode_enabled;
 }
 
 std::wstring FormatMidSentenceHelpcodeUppercaseWorkerPayload()
@@ -621,37 +644,37 @@ std::wstring FormatMidSentenceHelpcodeUppercaseWorkerPayload()
 
 bool GetConfiguredShuangpinDirectHelpcodeEnabled()
 {
-    return g_shuangpin_direct_helpcode_enabled;
+    return CurrentConfigSnapshot()->shuangpin_direct_helpcode_enabled;
 }
 
 bool SetConfiguredShuangpinDirectHelpcodeEnabled(bool enabled)
 {
     // 与句中辅助码互斥，规则同 SetConfiguredShuangpinMidSentenceHelpcodeEnabled。
-    if (enabled && g_shuangpin_mid_sentence_helpcode_enabled)
+    if (enabled && CurrentConfigSnapshot()->shuangpin_mid_sentence_helpcode_enabled)
     {
         if (!WriteConfiguredValue("helpcode", "shuangpin_mid_sentence_helpcode", "false"))
         {
             return false;
         }
-        g_shuangpin_mid_sentence_helpcode_enabled = false;
+        UpdateConfigSnapshot([](ImeConfigSnapshot &s) { s.shuangpin_mid_sentence_helpcode_enabled = false; });
     }
     if (!WriteConfiguredValue("helpcode", "shuangpin_direct_helpcode", enabled ? "true" : "false"))
     {
         return false;
     }
-    g_shuangpin_direct_helpcode_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.shuangpin_direct_helpcode_enabled = enabled; });
     return true;
 }
 
 bool GetConfiguredShuangpinDirectHelpcodeSlash()
 {
-    return g_shuangpin_direct_helpcode_slash;
+    return CurrentConfigSnapshot()->shuangpin_direct_helpcode_slash;
 }
 
 bool SetConfiguredShuangpinDirectHelpcodeSlash(bool enabled)
 {
     // 至少留一个：设置页取消不掉最后一个，这里同样不收。
-    if (!enabled && !g_shuangpin_direct_helpcode_uppercase)
+    if (!enabled && !CurrentConfigSnapshot()->shuangpin_direct_helpcode_uppercase)
     {
         return false;
     }
@@ -659,18 +682,18 @@ bool SetConfiguredShuangpinDirectHelpcodeSlash(bool enabled)
     {
         return false;
     }
-    g_shuangpin_direct_helpcode_slash = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.shuangpin_direct_helpcode_slash = enabled; });
     return true;
 }
 
 bool GetConfiguredShuangpinDirectHelpcodeUppercase()
 {
-    return g_shuangpin_direct_helpcode_uppercase;
+    return CurrentConfigSnapshot()->shuangpin_direct_helpcode_uppercase;
 }
 
 bool SetConfiguredShuangpinDirectHelpcodeUppercase(bool enabled)
 {
-    if (!enabled && !g_shuangpin_direct_helpcode_slash)
+    if (!enabled && !CurrentConfigSnapshot()->shuangpin_direct_helpcode_slash)
     {
         return false;
     }
@@ -678,26 +701,29 @@ bool SetConfiguredShuangpinDirectHelpcodeUppercase(bool enabled)
     {
         return false;
     }
-    g_shuangpin_direct_helpcode_uppercase = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.shuangpin_direct_helpcode_uppercase = enabled; });
     return true;
 }
 
 std::wstring FormatDirectHelpcodeWorkerPayload()
 {
-    const bool enabled =
-        g_shuangpin_direct_helpcode_enabled && GetConfiguredActiveInputScheme() == SchemeType::Shuangpin;
-    return std::wstring(1, FanyImeDirectHelpcode::PayloadFor(enabled, g_shuangpin_direct_helpcode_slash));
+    const auto snapshot = CurrentConfigSnapshot();
+    const SchemeType active_scheme =
+        GetActiveInputMode() == "japanese" ? SchemeType::JapaneseRomaji : snapshot->input_scheme;
+    const bool enabled = snapshot->shuangpin_direct_helpcode_enabled && active_scheme == SchemeType::Shuangpin;
+    return std::wstring(1, FanyImeDirectHelpcode::PayloadFor(enabled, snapshot->shuangpin_direct_helpcode_slash));
 }
 
 bool IsConfiguredMidSentenceHelpcodeTrigger(wchar_t ch)
 {
     // 直接辅助码开着时引擎不收反引号段（两套辅码会把同一个音节约束两遍），触发键跟着失效。
-    if (!g_shuangpin_mid_sentence_helpcode_enabled || g_shuangpin_direct_helpcode_enabled)
+    const auto snapshot = CurrentConfigSnapshot();
+    if (!snapshot->shuangpin_mid_sentence_helpcode_enabled || snapshot->shuangpin_direct_helpcode_enabled)
     {
         return false;
     }
-    return (ch == L'`' && g_shuangpin_mid_sentence_helpcode_backtick) ||
-           (ch == L';' && g_shuangpin_mid_sentence_helpcode_semicolon);
+    return (ch == L'`' && snapshot->shuangpin_mid_sentence_helpcode_backtick) ||
+           (ch == L';' && snapshot->shuangpin_mid_sentence_helpcode_semicolon);
 }
 
 std::wstring FormatMidSentenceHelpcodeWorkerPayload()
@@ -715,9 +741,9 @@ std::wstring FormatMidSentenceHelpcodeSemicolonWorkerPayload()
                : L"0";
 }
 
-const std::string &GetConfiguredShuangpinHelpcodeSchema()
+std::string GetConfiguredShuangpinHelpcodeSchema()
 {
-    return g_shuangpin_helpcode_schema;
+    return CurrentConfigSnapshot()->shuangpin_helpcode_schema;
 }
 
 bool SetConfiguredShuangpinHelpcodeSchema(const std::string &schema)
@@ -726,13 +752,13 @@ bool SetConfiguredShuangpinHelpcodeSchema(const std::string &schema)
         return false;
     if (!WriteConfiguredValue("helpcode", "shuangpin_helpcode_schema", EscapeTomlBasicString(schema)))
         return false;
-    g_shuangpin_helpcode_schema = schema;
+    UpdateConfigSnapshot([&schema](ImeConfigSnapshot &s) { s.shuangpin_helpcode_schema = schema; });
     return true;
 }
 
 bool GetConfiguredQuanpinHelpcodeEnabled()
 {
-    return g_quanpin_helpcode_enabled;
+    return g_quanpin_helpcode_enabled.load(std::memory_order_relaxed);
 }
 
 bool SetConfiguredQuanpinHelpcodeEnabled(bool enabled)
@@ -741,13 +767,13 @@ bool SetConfiguredQuanpinHelpcodeEnabled(bool enabled)
     {
         return false;
     }
-    g_quanpin_helpcode_enabled = enabled;
+    g_quanpin_helpcode_enabled.store(enabled, std::memory_order_relaxed);
     return true;
 }
 
 bool GetConfiguredQuanpinAutocorrectTransposition()
 {
-    return g_quanpin_autocorrect_transposition;
+    return CurrentConfigSnapshot()->quanpin_autocorrect_transposition;
 }
 
 bool SetConfiguredQuanpinAutocorrectTransposition(bool enabled)
@@ -756,13 +782,13 @@ bool SetConfiguredQuanpinAutocorrectTransposition(bool enabled)
     {
         return false;
     }
-    g_quanpin_autocorrect_transposition = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quanpin_autocorrect_transposition = enabled; });
     return true;
 }
 
 bool GetConfiguredQuanpinAutocorrectNeighbor()
 {
-    return g_quanpin_autocorrect_neighbor;
+    return CurrentConfigSnapshot()->quanpin_autocorrect_neighbor;
 }
 
 bool SetConfiguredQuanpinAutocorrectNeighbor(bool enabled)
@@ -771,13 +797,13 @@ bool SetConfiguredQuanpinAutocorrectNeighbor(bool enabled)
     {
         return false;
     }
-    g_quanpin_autocorrect_neighbor = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quanpin_autocorrect_neighbor = enabled; });
     return true;
 }
 
 bool GetConfiguredQuanpinAutocorrectMarker()
 {
-    return g_quanpin_autocorrect_marker;
+    return CurrentConfigSnapshot()->quanpin_autocorrect_marker;
 }
 
 bool SetConfiguredQuanpinAutocorrectMarker(bool enabled)
@@ -786,13 +812,13 @@ bool SetConfiguredQuanpinAutocorrectMarker(bool enabled)
     {
         return false;
     }
-    g_quanpin_autocorrect_marker = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quanpin_autocorrect_marker = enabled; });
     return true;
 }
 
 bool GetConfiguredFuzzyPinyinEnabled()
 {
-    return g_fuzzy_pinyin_enabled;
+    return CurrentConfigSnapshot()->fuzzy_pinyin_enabled;
 }
 
 bool SetConfiguredFuzzyPinyinEnabled(bool enabled)
@@ -801,7 +827,7 @@ bool SetConfiguredFuzzyPinyinEnabled(bool enabled)
     // 任何翻动只写总开关一个键，用户修剪过的选择在临时停用/恢复间原样保留。不能拿
     // 「规则位全零」当首次信号——用户故意全部取消勾选后位图同样是零，无标记会把每次
     // 开启都误判成首次启用，反复改写用户的空选择。
-    if (enabled && !g_fuzzy_seeded)
+    if (enabled && !CurrentConfigSnapshot()->fuzzy_seeded)
     {
         std::vector<ConfigValueUpdate> updates;
         updates.reserve(std::size(kFuzzyPinyinRuleKeys) + 2);
@@ -812,15 +838,17 @@ bool SetConfiguredFuzzyPinyinEnabled(bool enabled)
         // 一次批量写：WriteConfiguredValues 走单文件临时改名，无部分失败态。
         if (!WriteConfiguredValues(updates))
             return false;
-        g_fuzzy_pinyin_enabled = true;
-        g_fuzzy_seeded = true;
-        for (const auto &entry : kFuzzyPinyinRuleKeys)
-            g_fuzzy_pinyin_rules |= static_cast<std::uint32_t>(entry.rule);
+        UpdateConfigSnapshot([](ImeConfigSnapshot &s) {
+            s.fuzzy_pinyin_enabled = true;
+            s.fuzzy_seeded = true;
+            for (const auto &entry : kFuzzyPinyinRuleKeys)
+                s.fuzzy_pinyin_rules |= static_cast<std::uint32_t>(entry.rule);
+        });
         return true;
     }
     if (!WriteConfiguredValue("input", "fuzzy_pinyin", enabled ? "true" : "false"))
         return false;
-    g_fuzzy_pinyin_enabled = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.fuzzy_pinyin_enabled = enabled; });
     return true;
 }
 
@@ -828,16 +856,17 @@ bool SetConfiguredFuzzyPinyinEnabled(bool enabled)
 // off, and the cached rule bits survive the toggle so re-enabling restores the prior choice.
 metasequoia::FuzzyPinyinOptions GetConfiguredFuzzyPinyinOptions()
 {
+    const auto snapshot = CurrentConfigSnapshot();
     metasequoia::FuzzyPinyinOptions options;
-    if (g_fuzzy_pinyin_enabled)
-        options.rules = g_fuzzy_pinyin_rules;
+    if (snapshot->fuzzy_pinyin_enabled)
+        options.rules = snapshot->fuzzy_pinyin_rules;
     return options;
 }
 
 metasequoia::FuzzyPinyinOptions GetConfiguredFuzzyPinyinRuleStates()
 {
     metasequoia::FuzzyPinyinOptions options;
-    options.rules = g_fuzzy_pinyin_rules;
+    options.rules = CurrentConfigSnapshot()->fuzzy_pinyin_rules;
     return options;
 }
 
@@ -857,16 +886,18 @@ bool SetConfiguredFuzzyPinyinRule(const std::string &key, bool enabled)
     const auto bit = static_cast<std::uint32_t>(entry->rule);
     if (!WriteConfiguredValue("input", entry->key, enabled ? "true" : "false"))
         return false;
-    if (enabled)
-        g_fuzzy_pinyin_rules |= bit;
-    else
-        g_fuzzy_pinyin_rules &= ~bit;
+    UpdateConfigSnapshot([bit, enabled](ImeConfigSnapshot &s) {
+        if (enabled)
+            s.fuzzy_pinyin_rules |= bit;
+        else
+            s.fuzzy_pinyin_rules &= ~bit;
+    });
     return true;
 }
 
-const std::string &GetConfiguredQuanpinHelpcodeSchema()
+std::string GetConfiguredQuanpinHelpcodeSchema()
 {
-    return g_quanpin_helpcode_schema;
+    return CurrentConfigSnapshot()->quanpin_helpcode_schema;
 }
 
 bool SetConfiguredQuanpinHelpcodeSchema(const std::string &schema)
@@ -875,7 +906,7 @@ bool SetConfiguredQuanpinHelpcodeSchema(const std::string &schema)
         return false;
     if (!WriteConfiguredValue("helpcode", "quanpin_helpcode_schema", EscapeTomlBasicString(schema)))
         return false;
-    g_quanpin_helpcode_schema = schema;
+    UpdateConfigSnapshot([&schema](ImeConfigSnapshot &s) { s.quanpin_helpcode_schema = schema; });
     return true;
 }
 
@@ -899,7 +930,7 @@ std::string GetCustomHelpcodeDirectory()
 
 bool GetConfiguredShowShuangpinHelpcodeInCandidateWindow()
 {
-    return g_show_shuangpin_helpcode_in_candidate_window;
+    return CurrentConfigSnapshot()->show_shuangpin_helpcode_in_candidate_window;
 }
 
 bool SetConfiguredShowShuangpinHelpcodeInCandidateWindow(bool enabled)
@@ -908,13 +939,13 @@ bool SetConfiguredShowShuangpinHelpcodeInCandidateWindow(bool enabled)
     {
         return false;
     }
-    g_show_shuangpin_helpcode_in_candidate_window = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.show_shuangpin_helpcode_in_candidate_window = enabled; });
     return true;
 }
 
 bool GetConfiguredShowQuanpinHelpcodeInCandidateWindow()
 {
-    return g_show_quanpin_helpcode_in_candidate_window;
+    return CurrentConfigSnapshot()->show_quanpin_helpcode_in_candidate_window;
 }
 
 bool SetConfiguredShowQuanpinHelpcodeInCandidateWindow(bool enabled)
@@ -923,13 +954,13 @@ bool SetConfiguredShowQuanpinHelpcodeInCandidateWindow(bool enabled)
     {
         return false;
     }
-    g_show_quanpin_helpcode_in_candidate_window = enabled;
+    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.show_quanpin_helpcode_in_candidate_window = enabled; });
     return true;
 }
 
-const std::string &GetConfiguredInputMode()
+std::string GetConfiguredInputMode()
 {
-    return g_input_mode;
+    return CurrentConfigSnapshot()->input_mode;
 }
 
 bool SetConfiguredInputMode(const std::string &mode)
@@ -942,12 +973,12 @@ bool SetConfiguredInputMode(const std::string &mode)
     {
         return false;
     }
-    g_input_mode = mode;
+    const auto snapshot = UpdateConfigSnapshot([&mode](ImeConfigSnapshot &s) { s.input_mode = mode; });
     g_configured_input_mode_japanese.store(mode == "japanese", std::memory_order_relaxed);
     // Choosing a language in settings is where the next cycle starts from;
     // the cycle switch itself is independent of it.
     g_active_input_mode.store(ActiveInputMode::Configured, std::memory_order_relaxed);
-    RefreshEffectiveTsfPreeditStyle();
+    RefreshEffectiveTsfPreeditStyle(*snapshot);
     NotifyImeServerInputSchemeChanged();
     return true;
 }
@@ -998,9 +1029,9 @@ bool SetActiveInputMode(const std::string &mode)
     return true;
 }
 
-const std::string &GetConfiguredJapaneseSchema()
+std::string GetConfiguredJapaneseSchema()
 {
-    return g_japanese_schema;
+    return CurrentConfigSnapshot()->japanese_schema;
 }
 
 bool SetConfiguredJapaneseSchema(const std::string &schema)
@@ -1013,13 +1044,13 @@ bool SetConfiguredJapaneseSchema(const std::string &schema)
     {
         return false;
     }
-    g_japanese_schema = schema;
+    UpdateConfigSnapshot([&schema](ImeConfigSnapshot &s) { s.japanese_schema = schema; });
     return true;
 }
 
-const FrequencyAdjustmentConfig &GetConfiguredFrequencyAdjustment()
+FrequencyAdjustmentConfig GetConfiguredFrequencyAdjustment()
 {
-    return g_frequency_adjustment;
+    return CurrentConfigSnapshot()->frequency_adjustment;
 }
 
 bool SetConfiguredFrequencyAdjustmentString(const std::string &key, const std::string &value)
@@ -1028,7 +1059,7 @@ bool SetConfiguredFrequencyAdjustmentString(const std::string &key, const std::s
         (value != "disabled" && value != "pin" && value != "halve" && value != "linear" && value != "promote") ||
         !WriteConfiguredValue("frequency_adjustment", key, EscapeTomlBasicString(value)))
         return false;
-    g_frequency_adjustment.mode = value;
+    UpdateConfigSnapshot([&value](ImeConfigSnapshot &s) { s.frequency_adjustment.mode = value; });
     return true;
 }
 
@@ -1037,9 +1068,11 @@ bool SetConfiguredFrequencyAdjustmentInt(const std::string &key, int value)
     if ((key != "trigger_count" && key != "linear_step") || value < 1 || value > 10 ||
         !WriteConfiguredValue("frequency_adjustment", key, std::to_string(value)))
         return false;
-    if (key == "trigger_count")
-        g_frequency_adjustment.trigger_count = value;
-    else
-        g_frequency_adjustment.linear_step = value;
+    UpdateConfigSnapshot([&key, value](ImeConfigSnapshot &s) {
+        if (key == "trigger_count")
+            s.frequency_adjustment.trigger_count = value;
+        else
+            s.frequency_adjustment.linear_step = value;
+    });
     return true;
 }

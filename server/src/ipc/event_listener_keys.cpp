@@ -910,7 +910,7 @@ void HandleCreatingWordEscape(uint64_t client_id, uint64_t activation_epoch, uin
         composition.restored_selection_highlight = {};
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
         Global::candidate_ui.selected_text =
-            BuildCreateWordPipePayload(std::string{}, composition.creating_word.word) + L"\t0";
+            BuildCreateWordPipePayload(std::string{}, composition.creating_word.word, L"\t0");
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
         if (GetConfiguredCandidateWindowPreeditStyle() == "empty")
         {
@@ -926,7 +926,7 @@ void HandleCreatingWordEscape(uint64_t client_id, uint64_t activation_epoch, uin
         return;
     }
 
-    PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+    PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
     ClearState();
     Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
     Global::candidate_ui.selected_text = L"\t\t\t0";
@@ -994,7 +994,7 @@ void HandleTrilingualCycleKey(uint64_t client_id, uint64_t activation_epoch, uin
     const int packed_state = ((remembered >= 0 ? remembered : 0) & ~0x4) | (g_authoritative_cn_mode << 2);
     RememberClientStatusSnapshot(client_id, packed_state);
     PublishStatusSnapshotValue(packed_state);
-    PostMessage(::global_hwnd_ftb, UPDATE_FTB_INPUT_MODE, GetActiveInputMode() == "japanese" ? 1 : 0, 0);
+    PostToFtbWindow(UPDATE_FTB_INPUT_MODE, GetActiveInputMode() == "japanese" ? 1 : 0, 0);
     // The originating client takes its native-language state from the main
     // reply, after committing. Other hosts still receive the global language.
     if (native_mode_changed)
@@ -1028,10 +1028,10 @@ void HandleToolbarLanguageToggle(bool from_ime_enabled)
     if (wanted_mode != GetActiveInputMode() && SetActiveInputMode(wanted_mode))
     {
         SetEnglishInputMode(false);
-        PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+        PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
         ClearState();
         SwitchSessionForLanguageCycle();
-        PostMessage(::global_hwnd_ftb, UPDATE_FTB_INPUT_MODE, wanted_mode == "japanese" ? 1 : 0, 0);
+        PostToFtbWindow(UPDATE_FTB_INPUT_MODE, wanted_mode == "japanese" ? 1 : 0, 0);
         // Every client, the focused one included: no key reply carries this change.
         BroadcastConfiguredInputModeState();
     }
@@ -1077,11 +1077,15 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         {
             if (GetConfiguredSentenceTranslationEnabled() && !g_english_input_mode)
                 SetEnglishInputMode(false);
-            ToggleOutputLanguage(client_id, activation_epoch, Global::Point[0], Global::Point[1]);
+            ToggleOutputLanguage(client_id, activation_epoch, namedpipeData.point[0], namedpipeData.point[1]);
             if (SentenceModeForClient(client_id))
             {
                 UpdateSentenceTranslationPreview();
-                RefreshSentenceTranslationPreview();
+                if (!RefreshSentenceTranslationPreview() &&
+                    (!GlobalIme::composition.creating_word.word.empty() || !Global::candidate_ui.items.empty()))
+                {
+                    RefreshCandidatePageUi(true);
+                }
             }
             else if (g_english_input_mode && g_inputSession &&
                      !g_inputSession->get_pinyin_sequence_with_cases().empty())
@@ -1153,11 +1157,10 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         return;
     }
 
-    if (SentenceModeForClient(client_id) && Global::Keycode >= 'A' && Global::Keycode <= 'Z' &&
-        (!GlobalIme::composition.creating_word.word.empty() ||
-         (g_inputSession && !g_inputSession->get_pinyin_sequence_with_cases().empty())) &&
-        ((Global::ModifiersDown & 0b00000111u) == 0b00000001u ||
-         ((Global::ModifiersDown & 0b00000111u) == 0 && Global::Wch >= L'A' && Global::Wch <= L'Z')))
+    const bool has_raw_input_for_sentence = g_inputSession && !g_inputSession->get_pinyin_sequence_with_cases().empty();
+    if (FanyImeIpc::ShouldRouteSentenceUppercaseAbbreviation(
+            SentenceModeForClient(client_id), !GlobalIme::composition.creating_word.word.empty(),
+            has_raw_input_for_sentence, Global::Keycode, Global::ModifiersDown, Global::Wch))
     {
         if (HandleSentencePunctuation(client_id, activation_epoch, request_id, static_cast<WCHAR>(Global::Keycode)))
             return;
@@ -1312,7 +1315,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         // TSF completes/cancels the composition locally. Keep every backend in
         // lockstep, invalidate async candidates, and do not manufacture a
         // reply for this locally consumed key.
-        PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+        PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
         ClearState();
         return;
     }
@@ -1339,10 +1342,17 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         Global::Keycode, Global::Wch, Global::ModifiersDown,
         GetConfiguredWordToCharacterEnabled() && !is_v_mode_input_key,
         GetConfiguredWordToCharacterKeys() == "minus_equal", is_japanese_long_vowel);
+    const bool is_unshifted_paging_key =
+        is_paging_key && (Global::ModifiersDown & 0b00000111u) == 0 && !input_before_key.empty();
+    const bool sentence_punctuation_allowed = FanyImeIpc::IsSentencePunctuationAllowed(
+        SentenceModeForClient(client_id), is_unshifted_paging_key, is_manual_pinyin_separator,
+        is_microsoft_shuangpin_ing_key, is_mid_sentence_helpcode_marker, is_direct_helpcode_slash,
+        is_date_time_input_key, is_v_mode_input_key, is_v_mode_shift_digit_selection, word_character_direction);
+    const bool is_sentence_punctuation_or_digit =
+        sentence_punctuation_allowed && (IsSentencePunctuationCharacter(Global::Wch) ||
+                                         IsSentenceNumericInputKey(client_id, Global::Keycode, Global::Wch));
     const bool is_commit_with_highlighted_candidate_punctuation =
-        (SentenceModeForClient(client_id) && (IsSentencePunctuationCharacter(Global::Wch) ||
-                                              IsSentenceNumericInputKey(client_id, Global::Keycode, Global::Wch))) ||
-        word_character_direction != 0 ||
+        is_sentence_punctuation_or_digit || word_character_direction != 0 ||
         (!is_manual_pinyin_separator && !is_microsoft_shuangpin_ing_key && !is_mid_sentence_helpcode_marker &&
          !is_direct_helpcode_slash && !is_date_time_input_key && !is_v_mode_input_key &&
          !is_v_mode_shift_digit_selection &&
@@ -1361,7 +1371,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     // Punctuation needs a synchronous highlighted-candidate response on the TSF pipe.
     // Reply before cloud-query and candidate recomputation work so the TSF-side
     // timeout sentinel keeps its original meaning instead of masking latency here.
-    if (is_commit_with_highlighted_candidate_punctuation &&
+    if (is_sentence_punctuation_or_digit &&
         HandleSentencePunctuation(client_id, activation_epoch, request_id, Global::Wch))
         return;
 
@@ -1584,7 +1594,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         push_auto_commit.Stop();
         // UILess 与 pinyin 预编辑样式会为字母键等一帧回复（上限 50ms）：给它们一帧免得空等；
         // raw 样式不读回复，塞一帧反而变成死帧。
-        if (IsUiLessMode() || GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
+        if (IsUiLessMode() || GlobalSettings::getTsfPreeditStyleCode() == GlobalSettings::TsfPreeditStyleCode::Pinyin)
         {
             SendCurrentDataToClient(client_id, activation_epoch, request_id);
         }
@@ -1660,7 +1670,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         {
             SendUiLessCompositionToClient(client_id, activation_epoch, request_id);
         }
-        else if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
+        else if (GlobalSettings::getTsfPreeditStyleCode() == GlobalSettings::TsfPreeditStyleCode::Pinyin)
         {
             Global::MsgTypeToTsf = Global::DataFromServerMsgType::Preedit;
             Global::candidate_ui.selected_text = GetTsfPreedit();
@@ -1708,12 +1718,35 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         Global::Keycode == VK_BACK && FanyImeIpc::HasRetreatBackspaceShape(GlobalIme::composition.creating_word.active,
                                                                            IsUiLessMode(), client_supports_restore);
 
+    // In sentence mode, TSF classifies punctuation-shaped edit keys (', ;, `, /, T/V-mode)
+    // and Shift+A..Z uppercase letters as FUNCTION_SERVER_CANDIDATE_KEY and waits for a
+    // reply instead of inserting locally. Answer with CompositionRestored so both buffers
+    // stay in exact lockstep without a 50ms/1500ms timeout.
+    const bool is_sentence_uppercase_edit_key =
+        letter_key && (!input_before_key.empty() || !GlobalIme::composition.creating_word.word.empty()) &&
+        (shift_only || ((Global::ModifiersDown & 0b00000111u) == 0 && Global::Wch >= L'A' && Global::Wch <= L'Z'));
+    const bool sentence_server_edit_needs_restore =
+        !IsUiLessMode() && request_id != 0 && SentenceModeForClient(client_id) &&
+        ClientNegotiatedCompositionRestore(client_id) &&
+        (is_manual_pinyin_separator || is_microsoft_shuangpin_ing_key || is_mid_sentence_helpcode_marker ||
+         is_direct_helpcode_slash || is_date_time_input_key || is_v_mode_input_key || is_sentence_uppercase_edit_key);
+
+    if (sentence_server_edit_needs_restore)
+    {
+        Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
+        Global::candidate_ui.selected_text = BuildCreateWordPipePayload(
+            GlobalIme::composition.raw_input_with_cases, GlobalIme::composition.creating_word.word,
+            L'\t' + std::to_wstring(GlobalIme::composition.caret_position));
+        SendCurrentDataToClient(client_id, activation_epoch, request_id);
+        ScopedKeyStage publish_sentence_edit{client_id, activation_epoch, request_id, L"handle-candidates"};
+        PublishRestoredCompositionCandidates(client_id, activation_epoch);
+    }
     //
     // 普通的拼音字符，发送 preedit 到 TSF 端
     //
-    if (FanyImeIpc::ShouldSendCompositionReply(Global::Keycode >= 'A' && Global::Keycode <= 'Z',
-                                               is_manual_pinyin_separator, is_microsoft_shuangpin_ing_key,
-                                               is_japanese_long_vowel, is_date_time_input_key || is_v_mode_input_key))
+    else if (FanyImeIpc::ShouldSendCompositionReply(
+                 Global::Keycode >= 'A' && Global::Keycode <= 'Z', is_manual_pinyin_separator,
+                 is_microsoft_shuangpin_ing_key, is_japanese_long_vowel, is_date_time_input_key || is_v_mode_input_key))
     {
         if (IsUiLessMode())
         {
@@ -1724,7 +1757,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         }
         else
         {
-            if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
+            if (GlobalSettings::getTsfPreeditStyleCode() == GlobalSettings::TsfPreeditStyleCode::Pinyin)
             {
                 std::wstring preedit = GetTsfPreedit();
                 Global::MsgTypeToTsf = Global::DataFromServerMsgType::Preedit;
@@ -1776,14 +1809,14 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
             // ApplyCompositionEditKey ran -- which is what the hold applies in
             // every outcome. The candidate page follows it below.
             Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
-            Global::candidate_ui.selected_text = BuildCreateWordPipePayload(GlobalIme::composition.raw_input_with_cases,
-                                                                            GlobalIme::composition.creating_word.word) +
-                                                 L'\t' + std::to_wstring(GlobalIme::composition.caret_position);
+            Global::candidate_ui.selected_text = BuildCreateWordPipePayload(
+                GlobalIme::composition.raw_input_with_cases, GlobalIme::composition.creating_word.word,
+                L'\t' + std::to_wstring(GlobalIme::composition.caret_position));
             SendCurrentDataToClient(client_id, activation_epoch, request_id);
             ScopedKeyStage publish_restored{client_id, activation_epoch, request_id, L"handle-candidates"};
             PublishRestoredCompositionCandidates(client_id, activation_epoch);
         }
-        else if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
+        else if (GlobalSettings::getTsfPreeditStyleCode() == GlobalSettings::TsfPreeditStyleCode::Pinyin)
         {
             if (!g_inputSession->get_pinyin_sequence().empty())
             {

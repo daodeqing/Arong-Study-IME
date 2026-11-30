@@ -364,7 +364,8 @@ void CachePendingReply(const FanyImeNamedpipeDataToTsf &reply)
     StorePendingReply(reply.request_id, reply);
 }
 
-bool WriteOverlappedWithTimeout(HANDLE hPipeHandle, const void *data, DWORD size, DWORD &bytesWritten)
+bool WriteOverlappedWithTimeout(HANDLE hPipeHandle, const void *data, DWORD size, DWORD &bytesWritten,
+                                DWORD timeoutMs = 50)
 {
     OVERLAPPED overlapped = {};
     overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -376,7 +377,7 @@ bool WriteOverlappedWithTimeout(HANDLE hPipeHandle, const void *data, DWORD size
     BOOL writeResult = WriteFile(hPipeHandle, data, size, &bytesWritten, &overlapped);
     if (!writeResult && GetLastError() == ERROR_IO_PENDING)
     {
-        const DWORD waitResult = WaitForSingleObject(overlapped.hEvent, 50);
+        const DWORD waitResult = WaitForSingleObject(overlapped.hEvent, timeoutMs);
         if (waitResult == WAIT_OBJECT_0)
         {
             writeResult = GetOverlappedResult(hPipeHandle, &overlapped, &bytesWritten, FALSE);
@@ -440,9 +441,30 @@ OverlappedReadResult ReadOverlappedWithTimeout(HANDLE hPipeHandle, void *data, D
     return readResult ? OverlappedReadResult::Completed : OverlappedReadResult::Failed;
 }
 
-bool WaitForReplyPipeReady(HANDLE hPipeHandle)
+constexpr DWORD kMaxConnectStepWaitMs = 50;
+constexpr DWORD kMaxConnectAllBudgetMs = 120;
+
+DWORD BoundedConnectStepTimeout(ULONGLONG budgetDeadline)
 {
-    constexpr DWORD readyTimeoutMs = 250;
+    if (budgetDeadline == 0)
+    {
+        return kMaxConnectStepWaitMs;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (now >= budgetDeadline)
+    {
+        return 0;
+    }
+    return static_cast<DWORD>((std::min)(static_cast<ULONGLONG>(kMaxConnectStepWaitMs), budgetDeadline - now));
+}
+
+bool WaitForReplyPipeReady(HANDLE hPipeHandle, ULONGLONG budgetDeadline = 0)
+{
+    const DWORD readyTimeoutMs = BoundedConnectStepTimeout(budgetDeadline);
+    if (readyTimeoutMs == 0)
+    {
+        return false;
+    }
     const ULONGLONG deadline = GetTickCount64() + readyTimeoutMs;
 
     while (true)
@@ -475,9 +497,13 @@ bool WaitForReplyPipeReady(HANDLE hPipeHandle)
     }
 }
 
-bool WaitForWorkerPipeReady(HANDLE hPipeHandle)
+bool WaitForWorkerPipeReady(HANDLE hPipeHandle, ULONGLONG budgetDeadline = 0)
 {
-    constexpr DWORD readyTimeoutMs = 250;
+    const DWORD readyTimeoutMs = BoundedConnectStepTimeout(budgetDeadline);
+    if (readyTimeoutMs == 0)
+    {
+        return false;
+    }
     FanyImeNamedpipeDataToTsfWorkerThread reply = {};
     DWORD bytesRead = 0;
     const OverlappedReadResult result =
@@ -486,13 +512,18 @@ bool WaitForWorkerPipeReady(HANDLE hPipeHandle)
            reply.msg_type == Global::DataToTsfWorkerThreadMsgType::PipeReady && reply.data[0] == L'\0';
 }
 
-bool WaitForProtocolReady(uint64_t requestId)
+bool WaitForProtocolReady(uint64_t requestId, ULONGLONG budgetDeadline = 0)
 {
     negotiatedServerCapabilities = 0;
     // Do not clear the temporary R-mode policy here: the worker pipe registers
     // before Main and may already hold this connection's policy. CloseNamedpipe
     // and the worker's disconnect path clear it for a replaced Server.
-    const ULONGLONG deadline = GetTickCount64() + 250;
+    const DWORD readyTimeoutMs = BoundedConnectStepTimeout(budgetDeadline);
+    if (readyTimeoutMs == 0)
+    {
+        return false;
+    }
+    const ULONGLONG deadline = GetTickCount64() + readyTimeoutMs;
     while (GetTickCount64() < deadline)
     {
         FanyImeNamedpipeDataToTsf reply{};
@@ -516,7 +547,7 @@ bool WaitForProtocolReady(uint64_t requestId)
     return false;
 }
 
-bool WritePipeHello(HANDLE hPipeHandle, UINT pipeRole)
+bool WritePipeHello(HANDLE hPipeHandle, UINT pipeRole, ULONGLONG budgetDeadline = 0)
 {
     DWORD bytesWritten = 0;
     if (pipeRole == FanyImePipeRole::Main)
@@ -531,16 +562,21 @@ bool WritePipeHello(HANDLE hPipeHandle, UINT pipeRole)
         BOOL ret = WriteFile(hPipeHandle, &hello, sizeof(hello), &bytesWritten, NULL);
         // Never authorize keys from merely writing a hello. An old Server
         // without negotiation times out into the existing raw-input fallback.
-        return ret && bytesWritten == sizeof(hello) && WaitForProtocolReady(hello.request_id);
+        return ret && bytesWritten == sizeof(hello) && WaitForProtocolReady(hello.request_id, budgetDeadline);
     }
 
     FanyImePipeHello hello = {};
     hello.client_id = GetPipeClientId();
     hello.pipe_role = pipeRole;
-    return WriteOverlappedWithTimeout(hPipeHandle, &hello, sizeof(hello), bytesWritten);
+    const DWORD writeTimeoutMs = BoundedConnectStepTimeout(budgetDeadline);
+    if (writeTimeoutMs == 0)
+    {
+        return false;
+    }
+    return WriteOverlappedWithTimeout(hPipeHandle, &hello, sizeof(hello), bytesWritten, writeTimeoutMs);
 }
 
-bool TryOpenClientPipe(HANDLE &hPipeHandle, const wchar_t *pipeName, UINT pipeRole)
+bool TryOpenClientPipe(HANDLE &hPipeHandle, const wchar_t *pipeName, UINT pipeRole, ULONGLONG budgetDeadline = 0)
 {
     if (IsValidPipeHandle(hPipeHandle))
     {
@@ -579,6 +615,11 @@ bool TryOpenClientPipe(HANDLE &hPipeHandle, const wchar_t *pipeName, UINT pipeRo
         }
     }
 
+    if (budgetDeadline != 0 && GetTickCount64() >= budgetDeadline)
+    {
+        return false;
+    }
+
     // The pipe name lives in the machine-global namespace, so whichever
     // process answers is not necessarily the Server, nor even the same
     // account. SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION lets it check
@@ -598,7 +639,9 @@ bool TryOpenClientPipe(HANDLE &hPipeHandle, const wchar_t *pipeName, UINT pipeRo
 
     if (openedPipe == INVALID_HANDLE_VALUE)
     {
-        if (GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(pipeName, 10))
+        const DWORD waitBusyMs =
+            budgetDeadline != 0 ? (std::min)(10UL, BoundedConnectStepTimeout(budgetDeadline)) : 10UL;
+        if (GetLastError() == ERROR_PIPE_BUSY && waitBusyMs > 0 && WaitNamedPipeW(pipeName, waitBusyMs))
         {
             openedPipe = CreateFileW(pipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, flags, nullptr);
         }
@@ -618,12 +661,12 @@ bool TryOpenClientPipe(HANDLE &hPipeHandle, const wchar_t *pipeName, UINT pipeRo
         ClosePipeHandleIfValid(hPipeHandle);
         return false;
     }
-    if (!WritePipeHello(hPipeHandle, pipeRole))
+    if (!WritePipeHello(hPipeHandle, pipeRole, budgetDeadline))
     {
         ClosePipeHandleIfValid(hPipeHandle);
         return false;
     }
-    if (pipeRole == FanyImePipeRole::ToTsf && !WaitForReplyPipeReady(hPipeHandle))
+    if (pipeRole == FanyImePipeRole::ToTsf && !WaitForReplyPipeReady(hPipeHandle, budgetDeadline))
     {
         // A successful CreateFile/hello write does not mean the Server has
         // registered this reverse endpoint yet. Do not allow a key request to
@@ -631,7 +674,7 @@ bool TryOpenClientPipe(HANDLE &hPipeHandle, const wchar_t *pipeName, UINT pipeRo
         ClosePipeHandleIfValid(hPipeHandle);
         return false;
     }
-    if (pipeRole == FanyImePipeRole::ToTsfWorkerThread && !WaitForWorkerPipeReady(hPipeHandle))
+    if (pipeRole == FanyImePipeRole::ToTsfWorkerThread && !WaitForWorkerPipeReady(hPipeHandle, budgetDeadline))
     {
         // Do not publish a worker handle until the Server has installed the
         // exact endpoint. This prevents Main/Activated from overtaking the
@@ -903,12 +946,16 @@ int InitNamedpipe()
 
 int ConnectToAllNamedpipe()
 {
-    if (!TryOpenClientPipe(hFromServerPipe, FANY_IME_TO_TSF_NAMED_PIPE, FanyImePipeRole::ToTsf))
+    // Cap the combined connect/handshake budget across all three channels so a
+    // hung or restarting Server cannot chain multi-250ms UI-thread freezes; any
+    // unfinished step retries on TIMER_CONNECT_ALL_NAMEDPIPE.
+    const ULONGLONG budgetDeadline = GetTickCount64() + kMaxConnectAllBudgetMs;
+    if (!TryOpenClientPipe(hFromServerPipe, FANY_IME_TO_TSF_NAMED_PIPE, FanyImePipeRole::ToTsf, budgetDeadline))
     {
         return 0;
     }
     if (!TryOpenClientPipe(hToTsfWorkerThreadPipe, FANY_IME_TO_TSF_WORKER_THREAD_NAMED_PIPE,
-                           FanyImePipeRole::ToTsfWorkerThread))
+                           FanyImePipeRole::ToTsfWorkerThread, budgetDeadline))
     {
         return 0;
     }
@@ -924,7 +971,7 @@ int ConnectToAllNamedpipe()
 
     // Open Main last. Once it exists, a key may be sent immediately, so both
     // reverse channels must already have completed their hello handshakes.
-    return TryOpenClientPipe(hPipe, FANY_IME_NAMED_PIPE, FanyImePipeRole::Main) ? 1 : 0;
+    return TryOpenClientPipe(hPipe, FANY_IME_NAMED_PIPE, FanyImePipeRole::Main, budgetDeadline) ? 1 : 0;
 }
 
 int ConnectToTsfNamedpipe()
@@ -956,22 +1003,6 @@ int CloseIpc()
         hMapFile = nullptr;
     }
     canUseSharedMemory = false;
-
-    //
-    // Events
-    //
-    for (const auto &eventName : FANY_IME_EVENT_ARRAY)
-    {
-        HANDLE hEvent = OpenEventW( //
-            EVENT_ALL_ACCESS,       //
-            FALSE,                  //
-            eventName.c_str()       //
-        );                          //
-        if (hEvent)
-        {
-            CloseHandle(hEvent);
-        }
-    }
 
     return result;
 }
@@ -1348,7 +1379,7 @@ bool SendToNamedpipe(bool *deliveryAmbiguous = nullptr)
     }
     if ((packet.event_type == FanyImePipeEventType::KeyEvent ||
          packet.event_type == FanyImePipeEventType::InputStateAction) &&
-        Global::SensitiveInputField)
+        Global::AiContextUploadEnabled.load(std::memory_order_relaxed) && Global::SensitiveInputField)
     {
         packet.modifiers_down |= FanyImePipeFlags::SensitiveField;
     }
@@ -1598,13 +1629,18 @@ static struct FanyImeNamedpipeDataToTsf *TryReadDataFromServerPipeWithDeadline(u
     }
 
     const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    const bool cooperativeSlice = notReady != nullptr && timeoutMs == 0;
+    constexpr size_t kMaxCooperativeSliceFrames = MaxPendingReplyCount;
+    constexpr ULONGLONG kMaxCooperativeSliceMs = 4;
+    const ULONGLONG cooperativeSliceDeadline = cooperativeSlice ? (GetTickCount64() + kMaxCooperativeSliceMs) : 0;
+    size_t cooperativeFramesRead = 0;
 
     while (true)
     {
         DWORD bytesRead = 0;
         namedpipeDataFromServer = {};
         const ULONGLONG now = GetTickCount64();
-        const DWORD remainingMs = now >= deadline ? 0 : static_cast<DWORD>(deadline - now);
+        const DWORD remainingMs = (cooperativeSlice || now >= deadline) ? 0 : static_cast<DWORD>(deadline - now);
         const OverlappedReadResult readResult = ReadOverlappedWithTimeout(
             hFromServerPipe, &namedpipeDataFromServer, sizeof(namedpipeDataFromServer), remainingMs, bytesRead);
         if (readResult == OverlappedReadResult::TimedOut)
@@ -1674,6 +1710,17 @@ static struct FanyImeNamedpipeDataToTsf *TryReadDataFromServerPipeWithDeadline(u
             }
             if (result == FanyImeLongCommit::Assembler::Result::Pending)
             {
+                if (cooperativeSlice)
+                {
+                    ++cooperativeFramesRead;
+                    if (cooperativeFramesRead < kMaxCooperativeSliceFrames &&
+                        GetTickCount64() < cooperativeSliceDeadline && HasCommitReplyToRead(expectedRequestId))
+                    {
+                        continue;
+                    }
+                    *notReady = true;
+                    return nullptr;
+                }
                 if (notReady && GetTickCount64() >= deadline)
                 {
                     *notReady = true;
@@ -1708,6 +1755,17 @@ static struct FanyImeNamedpipeDataToTsf *TryReadDataFromServerPipeWithDeadline(u
         // that session retrieve it by its explicit request ID later.
         CachePendingReply(namedpipeDataFromServer);
 
+        if (cooperativeSlice)
+        {
+            ++cooperativeFramesRead;
+            if (cooperativeFramesRead < kMaxCooperativeSliceFrames && GetTickCount64() < cooperativeSliceDeadline &&
+                HasCommitReplyToRead(expectedRequestId))
+            {
+                continue;
+            }
+            break;
+        }
+
         if (GetTickCount64() >= deadline)
         {
             break;
@@ -1737,6 +1795,90 @@ static struct FanyImeNamedpipeDataToTsf *TryReadDataFromServerPipeWithDeadline(u
     return transportUnavailable();
 }
 
+static bool SendToAuxNamedpipeWithTimeout(const std::wstring &pipeData, bool waitForAcknowledgement, DWORD budgetMs)
+{
+    const ULONGLONG deadline = GetTickCount64() + budgetMs;
+    HANDLE hAuxPipe = INVALID_HANDLE_VALUE;
+
+    for (int retry = 0; retry < 3; ++retry)
+    {
+        hAuxPipe = CreateFileW(                                                     //
+            FANY_IME_AUX_NAMED_PIPE,                                                //
+            GENERIC_READ | GENERIC_WRITE,                                           //
+            0,                                                                      //
+            nullptr,                                                                //
+            OPEN_EXISTING,                                                          //
+            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED, //
+            nullptr                                                                 //
+        );
+        if (hAuxPipe != INVALID_HANDLE_VALUE)
+        {
+            break;
+        }
+        const DWORD openErr = GetLastError();
+        if (openErr == ERROR_FILE_NOT_FOUND || openErr != ERROR_PIPE_BUSY)
+        {
+            // Server is not running (or access denied); abort immediately instead
+            // of stalling the host UI thread with sleep retries.
+            break;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline)
+        {
+            break;
+        }
+        const DWORD waitMs = static_cast<DWORD>((std::min)(static_cast<ULONGLONG>(10), deadline - now));
+        if (!WaitNamedPipeW(FANY_IME_AUX_NAMED_PIPE, waitMs))
+        {
+            if (GetLastError() == ERROR_FILE_NOT_FOUND)
+            {
+                break;
+            }
+        }
+    }
+    if (!hAuxPipe || hAuxPipe == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+
+    DWORD pipeMode = PIPE_READMODE_MESSAGE | PIPE_WAIT;
+    if (!SetNamedPipeHandleState(hAuxPipe, &pipeMode, nullptr, nullptr))
+    {
+        CloseHandle(hAuxPipe);
+        return false;
+    }
+
+    const ULONGLONG beforeWrite = GetTickCount64();
+    const DWORD writeTimeoutMs =
+        beforeWrite >= deadline ? 1
+                                : static_cast<DWORD>((std::min)(static_cast<ULONGLONG>(50), deadline - beforeWrite));
+    DWORD bytesWritten = 0;
+    // The payload is a single control message, orders of magnitude below DWORD range.
+    const DWORD bytesToWrite = static_cast<DWORD>(pipeData.length() * sizeof(wchar_t));
+    const bool sent =
+        WriteOverlappedWithTimeout(hAuxPipe, pipeData.c_str(), bytesToWrite, bytesWritten, writeTimeoutMs);
+    if (!sent || !waitForAcknowledgement)
+    {
+        CloseHandle(hAuxPipe);
+        return sent;
+    }
+
+    const ULONGLONG beforeRead = GetTickCount64();
+    const DWORD ackTimeoutMs = beforeRead >= deadline ? 0 : static_cast<DWORD>(deadline - beforeRead);
+    bool acknowledged = false;
+    if (ackTimeoutMs > 0)
+    {
+        wchar_t acknowledgement[2] = {};
+        DWORD bytesRead = 0;
+        const OverlappedReadResult readResult =
+            ReadOverlappedWithTimeout(hAuxPipe, acknowledgement, sizeof(acknowledgement), ackTimeoutMs, bytesRead);
+        acknowledged = readResult == OverlappedReadResult::Completed && bytesRead == sizeof(acknowledgement) &&
+                       acknowledgement[0] == L'O' && acknowledgement[1] == L'K';
+    }
+    CloseHandle(hAuxPipe);
+    return acknowledged;
+}
+
 /**
  * @brief 即用即断，不要求一直连接，但是，要让 Server 端的管道一直在 connect 状态阻塞住等待连接
  *
@@ -1744,77 +1886,7 @@ static struct FanyImeNamedpipeDataToTsf *TryReadDataFromServerPipeWithDeadline(u
  */
 bool SendToAuxNamedpipe(const std::wstring &pipeData, bool waitForAcknowledgement)
 {
-    HANDLE hAuxPipe = INVALID_HANDLE_VALUE;
-
-    // 重试几次，等待 Server 准备好
-    for (int retry = 0; retry < 5; ++retry)
-    {
-        hAuxPipe = CreateFileW(                              //
-            FANY_IME_AUX_NAMED_PIPE,                         //
-            GENERIC_READ | GENERIC_WRITE,                    //
-            0,                                               //
-            nullptr,                                         //
-            OPEN_EXISTING,                                   //
-            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, //
-            nullptr                                          //
-        );
-        if (hAuxPipe && hAuxPipe != INVALID_HANDLE_VALUE)
-        {
-            break;
-        }
-        /* 为了解决 Windows Media Player 会在启动时调用两次 kill 并且第二次失败的问题
-         * TODO: 在 msg wnd proc 中去处理打开程序会调用两次 kill 的问题，将其优化成一次
-         */
-        Sleep(20); // 等待 20ms 再重试
-    }
-    if (!hAuxPipe || hAuxPipe == INVALID_HANDLE_VALUE)
-    {
-        return false;
-    }
-    DWORD bytesWritten = 0;
-    // The payload is a single control message, orders of magnitude below DWORD range.
-    const DWORD bytesToWrite = static_cast<DWORD>(pipeData.length() * sizeof(wchar_t));
-    BOOL ret = WriteFile( //
-        hAuxPipe,         //
-        pipeData.c_str(), //
-        bytesToWrite,     //
-        &bytesWritten,    //
-        NULL              //
-    );
-    const bool sent = ret && bytesWritten == bytesToWrite;
-    if (!sent || !waitForAcknowledgement)
-    {
-        CloseHandle(hAuxPipe);
-        return sent;
-    }
-
-    DWORD pipeMode = PIPE_READMODE_MESSAGE | PIPE_NOWAIT;
-    if (!SetNamedPipeHandleState(hAuxPipe, &pipeMode, nullptr, nullptr))
-    {
-        CloseHandle(hAuxPipe);
-        return false;
-    }
-
-    bool acknowledged = false;
-    const ULONGLONG deadline = GetTickCount64() + 150;
-    while (GetTickCount64() < deadline)
-    {
-        wchar_t acknowledgement[2] = {};
-        DWORD bytesRead = 0;
-        if (ReadFile(hAuxPipe, acknowledgement, sizeof(acknowledgement), &bytesRead, nullptr))
-        {
-            acknowledged =
-                bytesRead == sizeof(acknowledgement) && acknowledgement[0] == L'O' && acknowledgement[1] == L'K';
-            break;
-        }
-        if (GetLastError() != ERROR_NO_DATA)
-        {
-            break;
-        }
-        Sleep(1);
-    }
-    CloseHandle(hAuxPipe);
-    return acknowledged;
+    return SendToAuxNamedpipeWithTimeout(pipeData, waitForAcknowledgement, waitForAcknowledgement ? 50 : 25);
 }
 
 /**
@@ -1977,14 +2049,19 @@ bool FlushNamedpipeImeDeactivation(uint64_t focusToken)
     {
         focusToken = boundExpectedWorkerFocusToken->load(std::memory_order_acquire);
     }
-    if (SendClientDeactivatedEventToServerViaNamedPipe(focusToken) != 0)
+    // Only write ClientDeactivated on Main if Main is already open; never
+    // trigger a fresh synchronous reconnect/handshake during Deactivate().
+    const bool mainSent = IsValidPipeHandle(hPipe) && SendClientDeactivatedEventToServerViaNamedPipe(focusToken) == 0;
+    if (!mainSent)
     {
         // Deactivate is about to destroy the message window and all persistent
         // pipes, so its normal reconnect path cannot repair this final write.
-        // Use a PID-validated, focus-token-checked Aux request and wait briefly
-        // for the Server to confirm that it fenced the exact old session.
+        // Use a PID-validated, focus-token-checked Aux request with a tight
+        // <= 10ms cap so a stalled or dead Server never blocks Deactivate().
+        constexpr DWORD kDeactivationAuxBudgetMs = 10;
         if (focusToken == 0 ||
-            !SendToAuxNamedpipe(fmt::format(L"TerminalDeactivation|{}|{}", GetPipeClientId(), focusToken), true))
+            !SendToAuxNamedpipeWithTimeout(fmt::format(L"TerminalDeactivation|{}|{}", GetPipeClientId(), focusToken),
+                                           true, kDeactivationAuxBudgetMs))
         {
             return false;
         }

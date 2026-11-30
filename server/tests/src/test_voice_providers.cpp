@@ -47,6 +47,7 @@ TEST_CASE(voice_providers_resolve_openai_compatible_defaults)
     }
     REQUIRE_EQ(VoiceInput::DefaultPolishEndpoint("deepseek"), "https://api.deepseek.com/chat/completions");
     REQUIRE_EQ(VoiceInput::DefaultPolishModel("openai"), "gpt-4o-mini");
+    REQUIRE_EQ(VoiceInput::DefaultPolishModel("groq"), "qwen/qwen3.8-27b");
 }
 
 // The new console issues one API Key sent as X-Api-Key; the legacy console needs App ID +

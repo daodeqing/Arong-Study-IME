@@ -710,7 +710,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     static LRESULT CALLBACK _BareShiftKeyboardHookProc(int code, WPARAM wParam, LPARAM lParam);
     static thread_local CMetasequoiaIME *_bareShiftHookOwner;
 
-    void _StartComposition(_In_ ITfContext *pContext);
+    BOOL _StartComposition(_In_ ITfContext *pContext);
     HRESULT _EndComposition(_In_opt_ ITfContext *pContext, _In_opt_ ITfComposition *expectedComposition = nullptr,
                             bool bypassFocusValidation = false);
     BOOL _IsComposing();
@@ -918,7 +918,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     bool _sentencePunctuationKnown = false;
     bool _sentencePunctuationEnabled = false;
     bool _sentencePunctuationEnglish = false;
-    bool _optimisticOutputLanguagePending = false;
+    UINT _optimisticOutputLanguagePendingCount = 0;
     bool _optimisticOutputLanguageEnglish = false;
     SentenceAutoCommitState _sentenceCommit;
     SentenceAutoCommitState::Session _SentenceSession() const;
@@ -928,7 +928,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     void _ReceiveSentenceTranslationResult(UINT token, bool failed);
     void _TrySentenceTranslationCommit();
 
-    HWND _msgWndHandle;
+    std::atomic<HWND> _msgWndHandle{nullptr};
     HKEY _themeRegKey;
     HANDLE _themeRegEvent;
     std::thread *_pThemeWatcherThread;

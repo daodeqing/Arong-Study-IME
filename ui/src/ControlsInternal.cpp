@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <utility>
 
 namespace msimeui
@@ -28,14 +29,7 @@ RectF MakeInsetRect(const RectF &rect, float insetX, float insetY)
 
 IDWriteFactory *GetSharedDWriteFactory()
 {
-    static ComPtr<IDWriteFactory> factory;
-    if (!factory)
-    {
-        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                            reinterpret_cast<IUnknown **>(factory.GetAddressOf()));
-    }
-
-    return factory.Get();
+    return SharedDWriteFactory();
 }
 
 bool PointInRect(const RectF &rect, const PointF &point)
@@ -125,6 +119,7 @@ ComPtr<IDWriteTextLayout> CreateCachedTextLayout(IDWriteFactory *factory, const 
     ComPtr<IDWriteTextFormat> format;
     struct TextFormatKey
     {
+        IDWriteFactory *factory = nullptr;
         std::wstring family;
         std::vector<std::wstring> fallbackFamilies;
         float size = 0.0f;
@@ -134,42 +129,57 @@ ComPtr<IDWriteTextLayout> CreateCachedTextLayout(IDWriteFactory *factory, const 
         DWRITE_WORD_WRAPPING wordWrapping = DWRITE_WORD_WRAPPING_NO_WRAP;
         ComPtr<IDWriteTextFormat> format;
     };
-    static std::vector<TextFormatKey> formatCache;
-    for (auto &entry : formatCache)
+    constexpr size_t kMaxFormatCacheEntries = 128;
     {
-        if (entry.family == fontFamily && entry.fallbackFamilies == fallbackFamilies && entry.size == fontSize &&
-            entry.weight == fontWeight && entry.textAlignment == textAlignment &&
-            entry.paragraphAlignment == paragraphAlignment && entry.wordWrapping == wordWrapping && entry.format)
+        static std::mutex cacheMutex;
+        static std::vector<TextFormatKey> formatCache;
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        for (auto it = formatCache.begin(); it != formatCache.end(); ++it)
         {
-            format = entry.format;
-            break;
-        }
-    }
-    if (!format)
-    {
-        if (FAILED(factory->CreateTextFormat(fontFamily.c_str(), nullptr, fontWeight, DWRITE_FONT_STYLE_NORMAL,
-                                             DWRITE_FONT_STRETCH_NORMAL, fontSize, L"", format.GetAddressOf())))
-        {
-            if (FAILED(factory->CreateTextFormat(UiFontFallbackFamily(), nullptr, fontWeight, DWRITE_FONT_STYLE_NORMAL,
-                                                 DWRITE_FONT_STRETCH_NORMAL, fontSize, L"", format.GetAddressOf())))
+            if (it->factory == factory && it->family == fontFamily && it->fallbackFamilies == fallbackFamilies &&
+                it->size == fontSize && it->weight == fontWeight && it->textAlignment == textAlignment &&
+                it->paragraphAlignment == paragraphAlignment && it->wordWrapping == wordWrapping && it->format)
             {
-                return layout;
+                if (it + 1 != formatCache.end())
+                {
+                    std::rotate(it, it + 1, formatCache.end());
+                }
+                format = formatCache.back().format;
+                break;
             }
         }
-        format->SetTextAlignment(textAlignment);
-        format->SetParagraphAlignment(paragraphAlignment);
-        format->SetWordWrapping(wordWrapping);
-        ApplyFontFallback(factory, format.Get(), fallbackFamilies);
-        TextFormatKey entry;
-        entry.fallbackFamilies = fallbackFamilies;
-        entry.family = fontFamily;
-        entry.size = fontSize;
-        entry.weight = fontWeight;
-        entry.textAlignment = textAlignment;
-        entry.paragraphAlignment = paragraphAlignment;
-        entry.wordWrapping = wordWrapping;
-        entry.format = format;
-        formatCache.push_back(std::move(entry));
+        if (!format)
+        {
+            if (FAILED(factory->CreateTextFormat(fontFamily.c_str(), nullptr, fontWeight, DWRITE_FONT_STYLE_NORMAL,
+                                                 DWRITE_FONT_STRETCH_NORMAL, fontSize, L"", format.GetAddressOf())))
+            {
+                if (FAILED(factory->CreateTextFormat(UiFontFallbackFamily(), nullptr, fontWeight,
+                                                     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize,
+                                                     L"", format.GetAddressOf())))
+                {
+                    return layout;
+                }
+            }
+            format->SetTextAlignment(textAlignment);
+            format->SetParagraphAlignment(paragraphAlignment);
+            format->SetWordWrapping(wordWrapping);
+            ApplyFontFallback(factory, format.Get(), fallbackFamilies);
+            TextFormatKey entry;
+            entry.factory = factory;
+            entry.fallbackFamilies = fallbackFamilies;
+            entry.family = fontFamily;
+            entry.size = fontSize;
+            entry.weight = fontWeight;
+            entry.textAlignment = textAlignment;
+            entry.paragraphAlignment = paragraphAlignment;
+            entry.wordWrapping = wordWrapping;
+            entry.format = format;
+            if (formatCache.size() >= kMaxFormatCacheEntries)
+            {
+                formatCache.erase(formatCache.begin());
+            }
+            formatCache.push_back(std::move(entry));
+        }
     }
 
     if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format.Get(), width, height,

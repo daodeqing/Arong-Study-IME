@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -60,6 +61,7 @@ constexpr UINT kScanSkinCatalog = WM_APP + 3;
 constexpr UINT kWorkerCompleted = WM_APP + 4;
 // Sent by settings_launcher.cpp (the Server exiting) and by the installer: close for real.
 constexpr UINT kQuitSettings = WM_APP + 5;
+constexpr UINT kNetworkWorkerCompleted = WM_APP + 6;
 // Timer 1 is msimeui's caret blink in the Direct2D window, so ours start elsewhere.
 constexpr UINT_PTR kConfigReloadTimer = 0x5301;
 constexpr UINT_PTR kLingerTimer = 0x5302;
@@ -73,6 +75,8 @@ HWND g_settings_hwnd = nullptr;
 std::optional<CandidateSkinCatalog::ScanResult> g_candidate_skin_catalog;
 uint64_t g_candidate_skin_catalog_revision = 0;
 std::unique_ptr<SerialTaskQueue> g_worker;
+std::unique_ptr<SerialTaskQueue> g_network_worker;
+std::shared_ptr<std::atomic_bool> g_network_cancel;
 bool g_closing = false;
 bool g_lingering = false;
 bool g_reload_pending = false;
@@ -737,6 +741,8 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredCandidatePageSize(static_cast<int>(data.at("value").as_int64()));
     if (path == "appearance.font")
         return SetConfiguredCandidateFont(json::value_to<std::string>(data.at("value")));
+    if (path == "appearance.default_font")
+        return SetConfiguredCandidateDefaultFont(json::value_to<std::string>(data.at("value")));
     if (path == "appearance.fallback_fonts")
         return SetConfiguredCandidateFallbackFonts(
             json::value_to<std::vector<std::string>>(json::parse(json::value_to<std::string>(data.at("value")))));
@@ -1371,11 +1377,16 @@ void HandleClientMessage(HWND hwnd, const std::string &raw)
                 if (item.is_string())
                     request.config.emplace(std::string(key), json::value_to<std::string>(item));
             }
-            g_worker->Submit([request_id, request = std::move(request)]() -> SerialTaskQueue::Completion {
+            auto cancel_flag = g_network_cancel;
+            auto &target_worker = g_network_worker ? g_network_worker : g_worker;
+            target_worker->Submit([request_id, request = std::move(request),
+                                   cancel_flag = std::move(cancel_flag)]() -> SerialTaskQueue::Completion {
                 ApiCredentialTest::Result result;
                 try
                 {
-                    result = ApiCredentialTest::Run(request);
+                    result = ApiCredentialTest::Run(request, [cancel_flag]() {
+                        return cancel_flag && cancel_flag->load(std::memory_order_acquire);
+                    });
                 }
                 catch (...)
                 {
@@ -1403,11 +1414,16 @@ void HandleClientMessage(HWND hwnd, const std::string &raw)
                 if (item.is_string())
                     request.config.emplace(std::string(key), json::value_to<std::string>(item));
             }
-            g_worker->Submit([request_id, request = std::move(request)]() -> SerialTaskQueue::Completion {
+            auto cancel_flag = g_network_cancel;
+            auto &target_worker = g_network_worker ? g_network_worker : g_worker;
+            target_worker->Submit([request_id, request = std::move(request),
+                                   cancel_flag = std::move(cancel_flag)]() -> SerialTaskQueue::Completion {
                 ApiCredentialTest::ModelListResult result;
                 try
                 {
-                    result = ApiCredentialTest::FetchModels(request);
+                    result = ApiCredentialTest::FetchModels(request, [cancel_flag]() {
+                        return cancel_flag && cancel_flag->load(std::memory_order_acquire);
+                    });
                 }
                 catch (...)
                 {
@@ -1444,19 +1460,24 @@ void HandleClientMessage(HWND hwnd, const std::string &raw)
                 entry.model = json::value_to<std::string>(object.at("model"));
                 entries.push_back(std::move(entry));
             }
-            const bool ok = SetAiAssistantProviders(entries);
-            const std::string result_message = ok ? "已保存 " + std::to_string(entries.size()) + " 个服务商"
-                                                  : "保存失败：服务商列表为空或包含无效条目。";
-            json::value response = {{"type", "aiProviderSyncResult"},
-                                    {"requestId", request_id},
-                                    {"ok", ok},
-                                    {"message", result_message},
-                                    {"protocolVersion", metasequoia::webview::Version}};
-            if (!metasequoia::webview::Validate(response, "server"))
-                throw std::runtime_error("Invalid AI provider sync response");
-            auto message = string_to_wstring(json::serialize(response));
-            g_worker->Submit([message = std::move(message)]() -> SerialTaskQueue::Completion {
-                return [message] { PostToPage(message); };
+            g_worker->Submit([request_id, entries = std::move(entries)]() -> SerialTaskQueue::Completion {
+                const bool ok = SetAiAssistantProviders(entries);
+                const std::string result_message = ok ? "已保存 " + std::to_string(entries.size()) + " 个服务商"
+                                                      : "保存失败：服务商列表为空或包含无效条目。";
+                json::value response = {{"type", "aiProviderSyncResult"},
+                                        {"requestId", request_id},
+                                        {"ok", ok},
+                                        {"message", result_message},
+                                        {"protocolVersion", metasequoia::webview::Version}};
+                if (!metasequoia::webview::Validate(response, "server"))
+                    throw std::runtime_error("Invalid AI provider sync response");
+                auto message = string_to_wstring(json::serialize(response));
+                auto config_completion = ok ? ConfigCompletion(false, false) : SerialTaskQueue::Completion{};
+                return [message = std::move(message), config_completion = std::move(config_completion)] {
+                    PostToPage(message);
+                    if (config_completion)
+                        config_completion();
+                };
             });
         }
         else if (type == "openKeyboardPanel")
@@ -1703,6 +1724,13 @@ void HideSettings(HWND hwnd)
         SetTimer(hwnd, kLingerTimer, *linger_ms, nullptr);
 }
 
+bool AllWorkersStopped()
+{
+    const bool main_stopped = !g_worker || g_worker->Stopped();
+    const bool net_stopped = !g_network_worker || g_network_worker->Stopped();
+    return main_stopped && net_stopped;
+}
+
 void CloseSettings(HWND hwnd)
 {
     if (g_closing)
@@ -1713,10 +1741,14 @@ void CloseSettings(HWND hwnd)
     KillTimer(hwnd, kConfigReloadTimer);
     ReleaseMouseCapture(hwnd);
     ShowWindow(hwnd, SW_HIDE);
+    if (g_network_cancel)
+        g_network_cancel->store(true, std::memory_order_release);
+    if (g_network_worker)
+        g_network_worker->Stop();
     if (g_worker)
         g_worker->Stop();
-    else
-        DestroyWindow(hwnd);
+    if (AllWorkersStopped())
+        PostQuitMessage(0);
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM l_param)
@@ -1731,13 +1763,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM l_pa
     }
     switch (message)
     {
-    case WM_SYSCOMMAND:
-        if ((w_param & 0xFFF0) == SC_MINIMIZE)
-        {
-            HideSettings(hwnd);
-            return 0;
-        }
-        break;
     case kActivateExistingWindow:
         ActivateWindow(hwnd);
         return 0;
@@ -1833,15 +1858,19 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM l_pa
         return 0;
     case kWorkerCompleted:
         if (g_worker)
-        {
             g_worker->Drain(!g_closing);
-            if (g_closing && g_worker->Stopped())
-            {
-                // The settings window leaves without destroying its window: see the
-                // end of wWinMain for why the process must skip the TSF teardown.
-                PostQuitMessage(0);
-            }
+        if (g_closing && AllWorkersStopped())
+        {
+            // The settings window leaves without destroying its window: see the
+            // end of wWinMain for why the process must skip the TSF teardown.
+            PostQuitMessage(0);
         }
+        return 0;
+    case kNetworkWorkerCompleted:
+        if (g_network_worker)
+            g_network_worker->Drain(!g_closing);
+        if (g_closing && AllWorkersStopped())
+            PostQuitMessage(0);
         return 0;
     case WM_CLOSE:
         HideSettings(hwnd);
@@ -1852,6 +1881,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM l_pa
     case WM_DESTROY:
         g_closing = true;
         g_lingering = false;
+        if (g_network_cancel)
+            g_network_cancel->store(true, std::memory_order_release);
+        if (g_network_worker)
+            g_network_worker->Stop();
         if (g_worker)
             g_worker->Stop();
         KillTimer(hwnd, kLingerTimer);
@@ -1931,6 +1964,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show_
             if (g_worker_com_initialized)
                 CoUninitialize();
         });
+    g_network_cancel = std::make_shared<std::atomic_bool>(false);
+    g_network_worker =
+        std::make_unique<SerialTaskQueue>([hwnd] { PostMessageW(hwnd, kNetworkWorkerCompleted, 0, 0); }, [] {}, [] {});
     auto initial_config = std::make_shared<std::promise<bool>>();
     std::future<bool> initial_light = initial_config->get_future();
     g_worker->Submit([initial_config] {
@@ -1996,6 +2032,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show_
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    if (g_network_cancel)
+        g_network_cancel->store(true, std::memory_order_release);
+    g_network_worker.reset();
     g_worker.reset(); // Drain accepted writes even if the window was destroyed externally.
     // The Direct2D window is a focused Win32 window, so this thread is an ordinary
     // input client of the IME. Destroying the window or uninitializing COM lets TSF

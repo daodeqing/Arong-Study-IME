@@ -4,10 +4,14 @@
 #include <namedpipeapi.h>
 #include <string>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <cstdint>
 #include <iterator>
+#include <memory>
+#include <mutex>
 #include <thread>
+#include <vector>
 #include "ipc.h"
 #include "ipc/focus_session_policy.h"
 #include "defines/defines.h"
@@ -39,7 +43,12 @@ class ScopedPipeClientHandler
 
     ~ScopedPipeClientHandler()
     {
-        EndPipeClientHandler(handler_id_);
+        EndPipeClientHandler(handler_id_, disconnect_on_end_);
+    }
+
+    void ReleaseWithoutDisconnect()
+    {
+        disconnect_on_end_ = false;
     }
 
     ScopedPipeClientHandler(const ScopedPipeClientHandler &) = delete;
@@ -47,6 +56,7 @@ class ScopedPipeClientHandler
 
   private:
     uint64_t handler_id_ = 0;
+    bool disconnect_on_end_ = true;
 };
 
 bool SetPipeWaitMode(HANDLE pipe, bool wait)
@@ -205,13 +215,78 @@ void SendInputModeState(const PipeClientActivation &activation)
     // authoritative mode at focus/activation boundaries so a background host
     // that missed the original broadcast cannot retain a stale Japanese or
     // Chinese icon indefinitely.
-    SendToTsfWorkerThreadClientViaNamedpipe(activation.client_id, activation.epoch,
-                                            Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
-                                            GetActiveInputMode() == "japanese" ? L"1" : L"0");
-    SendOutputLanguageState(activation.client_id, activation.epoch);
-    FanyNamedPipe::SendSentenceTranslationState(activation.client_id, activation.epoch);
-    SendTemporaryJapanesePolicy(activation);
-    SendTrilingualCycleState(activation.client_id, activation.epoch);
+    const auto scheme = GetConfiguredActiveInputScheme();
+    const bool sentence_enabled =
+        GetConfiguredSentenceTranslationEnabled() && (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
+    std::vector<WorkerPipeNotification> notifications;
+    notifications.reserve(5);
+    notifications.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
+                             GetActiveInputMode() == "japanese" ? L"1" : L"0"});
+    notifications.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::OutputLanguageChanged,
+                             IsEnglishOutputEnabled() ? L"1" : L"0"});
+    notifications.push_back({FanyImeWorkerReplyType::SentenceTranslationChanged, sentence_enabled ? L"1" : L"0"});
+    notifications.push_back(
+        {FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged, FanyNamedPipe::TemporaryJapanesePolicyPayload()});
+    notifications.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged,
+                             GetConfiguredTrilingualCycleEnabled() ? L"1" : L"0"});
+    SendToTsfWorkerThreadNotificationsViaNamedpipe(activation.client_id, activation.epoch, true, notifications);
+}
+
+void SendInitialWorkerPolicies(uint64_t client_id)
+{
+    // Batch initial policy notifications under a single registry lock and omit
+    // un-negotiated capability frames so registration does not burst individual
+    // locked writes into the worker pipe before the client reader drains it.
+    std::vector<WorkerPipeNotification> policies;
+    policies.reserve(24);
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::PagingCommaPeriodChanged,
+                        FormatPagingCommaPeriodWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationChanged,
+                        GetConfiguredSmartPunctuationEnabled() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationSpaceConvertChanged,
+                        GetConfiguredSmartPunctuationSpaceConvertEnabled() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationDirectDigitChanged,
+                        GetConfiguredSmartPunctuationDirectDigitEnabled() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationDirectLetterChanged,
+                        GetConfiguredSmartPunctuationDirectLetterEnabled() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationRepeatToChineseChanged,
+                        GetConfiguredSmartPunctuationRepeatToChineseEnabled() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::PairedPunctuationChanged,
+                        GetConfiguredPairedPunctuationEnabled() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::EnumerationCommaKeysChanged,
+                        FormatEnumerationCommaWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::HorizontalArrowSelectionChanged,
+                        FormatHorizontalArrowSelectionWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MicrosoftShuangpinChanged,
+                        IsConfiguredShuangpinSemicolonFinal() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeChanged,
+                        FormatMidSentenceHelpcodeWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeSemicolonChanged,
+                        FormatMidSentenceHelpcodeSemicolonWorkerPayload()});
+    policies.push_back(
+        {Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeChanged, FormatDirectHelpcodeWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged, FormatVModeWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeUppercaseChanged,
+                        FormatMidSentenceHelpcodeUppercaseWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::EndHelpcodeTriggersChanged,
+                        FormatEndHelpcodeTriggersWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
+                        GetActiveInputMode() == "japanese" ? L"1" : L"0"});
+    policies.push_back(
+        {FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged, FanyNamedPipe::TemporaryJapanesePolicyPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged,
+                        GetConfiguredTrilingualCycleEnabled() ? L"1" : L"0"});
+    policies.push_back(
+        {Global::DataFromServerMsgTypeToTsfWorkerThread::CapsLockChanged, GetServerCapsLockState() != 0 ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::TsfDiagnosticLogChanged,
+                        GetConfiguredTsfDiagnosticLogEnabled() ? L"1" : L"0"});
+    policies.push_back(
+        {Global::DataFromServerMsgTypeToTsfWorkerThread::PunctuationLockChanged, FormatPunctuationLockWorkerPayload()});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::StatisticsEnabledChanged,
+                        GetConfiguredStatisticsEnabled() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::AiContextUploadChanged,
+                        GetConfiguredAiAssistant().enabled ? L"1" : L"0"});
+    SendToTsfWorkerThreadNotificationsViaNamedpipe(client_id, 0, false, policies);
 }
 
 bool IsKnownMainPipeEvent(UINT event_type)
@@ -325,6 +400,362 @@ void WakePipeListener(const wchar_t *pipe_name)
         WaitNamedPipeW(pipe_name, 10);
     }
 }
+class ScopedPipeHandle
+{
+  public:
+    explicit ScopedPipeHandle(HANDLE handle) : handle_(handle)
+    {
+    }
+    ~ScopedPipeHandle()
+    {
+        if (handle_ && handle_ != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(handle_);
+        }
+    }
+    ScopedPipeHandle(const ScopedPipeHandle &) = delete;
+    ScopedPipeHandle &operator=(const ScopedPipeHandle &) = delete;
+
+    HANDLE get() const
+    {
+        return handle_;
+    }
+
+  private:
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+};
+
+struct MonitoredReversePipe
+{
+    uint64_t client_id = 0;
+    UINT pipe_role = 0;
+    uint64_t registration_id = 0;
+    HANDLE client_pipe = INVALID_HANDLE_VALUE;
+    std::shared_ptr<ScopedPipeHandle> monitor_pipe;
+};
+
+// Single consolidated health monitor for all reverse pipes (ToTsf and ToTsfWorkerThread).
+// Replaces 2N per-client 50 Hz polling threads with 1 shared thread that sleeps indefinitely
+// when no clients are connected, wakes immediately on Main-pipe disconnect or shutdown, and
+// performs a single batched validity check + PeekNamedPipe sweep at 4 Hz while clients exist.
+class ReversePipeMonitor
+{
+  public:
+    void Register(uint64_t client_id, UINT pipe_role, uint64_t registration_id, HANDLE client_pipe,
+                  std::shared_ptr<ScopedPipeHandle> monitor_pipe)
+    {
+        std::shared_ptr<ScopedPipeHandle> replaced_handle;
+        {
+            std::lock_guard lock(mutex_);
+            if (stopping_ || !pipe_running)
+            {
+                return;
+            }
+            bool replaced = false;
+            for (auto &entry : entries_)
+            {
+                if (entry.client_id == client_id && entry.pipe_role == pipe_role)
+                {
+                    replaced_handle = std::move(entry.monitor_pipe);
+                    entry = {client_id, pipe_role, registration_id, client_pipe, std::move(monitor_pipe)};
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced)
+            {
+                entries_.push_back({client_id, pipe_role, registration_id, client_pipe, std::move(monitor_pipe)});
+            }
+            if (!started_)
+            {
+                started_ = true;
+                thread_ = std::thread([this] { Run(); });
+            }
+        }
+        cv_.notify_one();
+    }
+
+    void Notify()
+    {
+        {
+            std::lock_guard lock(mutex_);
+            ++wake_epoch_;
+        }
+        cv_.notify_all();
+    }
+
+    void Stop()
+    {
+        std::thread to_join;
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+            ++wake_epoch_;
+            to_join = std::move(thread_);
+        }
+        cv_.notify_all();
+        if (to_join.joinable())
+        {
+            to_join.join();
+        }
+        std::vector<MonitoredReversePipe> remaining;
+        {
+            std::lock_guard lock(mutex_);
+            remaining.swap(entries_);
+        }
+    }
+
+  private:
+    static constexpr auto kHealthSweepInterval = std::chrono::milliseconds(250);
+
+    void Run()
+    {
+        uint64_t observed_epoch = 0;
+        for (;;)
+        {
+            std::vector<MonitoredReversePipe> snapshot;
+            {
+                std::unique_lock lock(mutex_);
+                if (stopping_ || !pipe_running)
+                {
+                    break;
+                }
+                if (entries_.empty())
+                {
+                    cv_.wait(lock, [&] { return stopping_ || !pipe_running || !entries_.empty(); });
+                }
+                else
+                {
+                    cv_.wait_for(lock, kHealthSweepInterval,
+                                 [&] { return stopping_ || !pipe_running || wake_epoch_ != observed_epoch; });
+                }
+                if (stopping_ || !pipe_running)
+                {
+                    break;
+                }
+                observed_epoch = wake_epoch_;
+                snapshot = entries_;
+            }
+
+            if (snapshot.empty())
+            {
+                continue;
+            }
+
+            std::vector<PipeRegistrationKey> keys;
+            keys.reserve(snapshot.size());
+            for (const auto &entry : snapshot)
+            {
+                keys.push_back({entry.client_id, entry.pipe_role, entry.registration_id});
+            }
+            const std::vector<bool> current_mask = CheckPipeClientRegistrationsCurrent(keys);
+
+            struct DeadEntry
+            {
+                uint64_t client_id;
+                UINT pipe_role;
+                uint64_t registration_id;
+                HANDLE client_pipe;
+                bool broken;
+            };
+            std::vector<DeadEntry> dead;
+            for (size_t i = 0; i < snapshot.size(); ++i)
+            {
+                const auto &entry = snapshot[i];
+                if (!current_mask[i])
+                {
+                    dead.push_back({entry.client_id, entry.pipe_role, entry.registration_id, entry.client_pipe, false});
+                    continue;
+                }
+                DWORD bytesAvailable = 0;
+                if (!entry.monitor_pipe ||
+                    !PeekNamedPipe(entry.monitor_pipe->get(), nullptr, 0, nullptr, &bytesAvailable, nullptr))
+                {
+                    const wchar_t *pipeName =
+                        entry.pipe_role == FanyImePipeRole::ToTsf ? L"to-tsf-pipe" : L"to-tsf-worker-pipe";
+                    LogPipeReadFailure(pipeName, 0);
+                    dead.push_back({entry.client_id, entry.pipe_role, entry.registration_id, entry.client_pipe, true});
+                }
+            }
+
+            if (dead.empty())
+            {
+                continue;
+            }
+
+            {
+                std::lock_guard lock(mutex_);
+                for (const auto &d : dead)
+                {
+                    for (auto it = entries_.begin(); it != entries_.end(); ++it)
+                    {
+                        if (it->client_id == d.client_id && it->pipe_role == d.pipe_role &&
+                            it->registration_id == d.registration_id)
+                        {
+                            entries_.erase(it);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            for (const auto &d : dead)
+            {
+                if (d.broken)
+                {
+                    const PipeClientUnregisterResult result =
+                        UnregisterPipeClientHandle(d.client_id, d.pipe_role, d.client_pipe, d.registration_id);
+                    FanyNamedPipe::EnqueuePipeSessionInvalidatedTask(d.client_id, result.deactivation_epoch);
+                    const wchar_t *pipeName =
+                        d.pipe_role == FanyImePipeRole::ToTsf ? L"to-tsf-pipe" : L"to-tsf-worker-pipe";
+                    LogPipeDisconnect(pipeName);
+                }
+            }
+        }
+
+        std::vector<MonitoredReversePipe> remaining;
+        {
+            std::lock_guard lock(mutex_);
+            remaining.swap(entries_);
+        }
+        for (const auto &entry : remaining)
+        {
+            const PipeClientUnregisterResult result =
+                UnregisterPipeClientHandle(entry.client_id, entry.pipe_role, entry.client_pipe, entry.registration_id);
+            FanyNamedPipe::EnqueuePipeSessionInvalidatedTask(entry.client_id, result.deactivation_epoch);
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::thread thread_;
+    bool started_ = false;
+    bool stopping_ = false;
+    uint64_t wake_epoch_ = 0;
+    std::vector<MonitoredReversePipe> entries_;
+};
+
+ReversePipeMonitor g_reverse_pipe_monitor;
+
+bool CompleteReversePipeRegistration(HANDLE clientPipe, UINT pipeRole, const FanyImePipeHello &hello)
+{
+    HANDLE monitorPipeRaw = INVALID_HANDLE_VALUE;
+    if (!DuplicateHandle(GetCurrentProcess(), clientPipe, GetCurrentProcess(), &monitorPipeRaw, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS))
+    {
+        monitorPipeRaw = INVALID_HANDLE_VALUE;
+    }
+    auto monitorPipe = monitorPipeRaw && monitorPipeRaw != INVALID_HANDLE_VALUE
+                           ? std::make_shared<ScopedPipeHandle>(monitorPipeRaw)
+                           : nullptr;
+
+    uint64_t registrationId = 0;
+    if (pipeRole == FanyImePipeRole::ToTsf)
+    {
+        registrationId = RegisterToTsfPipeClient(hello.client_id, clientPipe);
+    }
+    else if (pipeRole == FanyImePipeRole::ToTsfWorkerThread)
+    {
+        registrationId = RegisterToTsfWorkerThreadPipeClient(hello.client_id, clientPipe);
+        if (registrationId != 0)
+        {
+            SendInitialWorkerPolicies(hello.client_id);
+        }
+    }
+
+    if (registrationId == 0)
+    {
+        DisconnectNamedPipe(clientPipe);
+        CloseHandle(clientPipe);
+        return false;
+    }
+
+    if (!monitorPipe)
+    {
+        const PipeClientUnregisterResult result =
+            UnregisterPipeClientHandle(hello.client_id, pipeRole, clientPipe, registrationId);
+        FanyNamedPipe::EnqueuePipeSessionInvalidatedTask(hello.client_id, result.deactivation_epoch);
+        return false;
+    }
+
+    g_reverse_pipe_monitor.Register(hello.client_id, pipeRole, registrationId, clientPipe, std::move(monitorPipe));
+    return true;
+}
+
+void ReversePipeHandshakeThread(HANDLE clientPipe, UINT pipeRole, uint64_t handlerId)
+{
+    ScopedPipeClientHandler handler(handlerId);
+    FanyImePipeHello hello = {};
+    if (!ReadPipeHello(clientPipe, pipeRole, hello))
+    {
+        LogPipeReadFailure(pipeRole == FanyImePipeRole::ToTsf ? L"to-tsf-pipe" : L"to-tsf-worker-pipe", 0);
+        DisconnectNamedPipe(clientPipe);
+        CloseHandle(clientPipe);
+        return;
+    }
+    if (CompleteReversePipeRegistration(clientPipe, pipeRole, hello))
+    {
+        // Ownership of clientPipe now lives in PipeEndpoint + ReversePipeMonitor;
+        // do not call DisconnectNamedPipe on the duplicated control handle when
+        // this short-lived handshake thread exits.
+        handler.ReleaseWithoutDisconnect();
+    }
+}
+
+void AcceptReversePipeClient(HANDLE clientPipe, UINT pipeRole)
+{
+    // Fast path: if the client already wrote its Hello frame, register inline
+    // without spawning any helper thread.
+    if (SetPipeWaitMode(clientPipe, false))
+    {
+        FanyImePipeHello hello = {};
+        DWORD bytesRead = 0;
+        const BOOL readResult = ReadFile(clientPipe, &hello, sizeof(hello), &bytesRead, nullptr);
+        if (readResult)
+        {
+            if (bytesRead == sizeof(hello) && pipe_running && hello.client_id != 0 && hello.pipe_role == pipeRole &&
+                PipeClientIdMatchesConnectedProcess(clientPipe, hello.client_id))
+            {
+                CompleteReversePipeRegistration(clientPipe, pipeRole, hello);
+            }
+            else
+            {
+                LogPipeReadFailure(pipeRole == FanyImePipeRole::ToTsf ? L"to-tsf-pipe" : L"to-tsf-worker-pipe",
+                                   bytesRead);
+                DisconnectNamedPipe(clientPipe);
+                CloseHandle(clientPipe);
+            }
+            return;
+        }
+        if (GetLastError() != ERROR_NO_DATA)
+        {
+            LogPipeReadFailure(pipeRole == FanyImePipeRole::ToTsf ? L"to-tsf-pipe" : L"to-tsf-worker-pipe", 0);
+            DisconnectNamedPipe(clientPipe);
+            CloseHandle(clientPipe);
+            return;
+        }
+    }
+
+    // Slow path: Hello has not arrived yet; hand off to a short-lived bounded
+    // handshake thread so this listener returns immediately to ConnectNamedPipe.
+    const uint64_t handlerId = BeginPipeClientHandler(clientPipe);
+    if (handlerId == 0)
+    {
+        DisconnectNamedPipe(clientPipe);
+        CloseHandle(clientPipe);
+        return;
+    }
+    try
+    {
+        std::thread(ReversePipeHandshakeThread, clientPipe, pipeRole, handlerId).detach();
+    }
+    catch (...)
+    {
+        EndPipeClientHandler(handlerId);
+        DisconnectNamedPipe(clientPipe);
+        CloseHandle(clientPipe);
+    }
+}
 } // namespace
 
 namespace event_listener_detail
@@ -336,19 +767,27 @@ void WakeNamedPipeListenersForShutdown()
     WakePipeListener(FANY_IME_TO_TSF_WORKER_THREAD_NAMED_PIPE);
     WakePipeListener(FANY_IME_AUX_NAMED_PIPE);
     WakePipeListener(FANY_IME_TSF_DIAGNOSTIC_NAMED_PIPE);
-    WakePipeListener(FANY_IME_VOICE_CONTROL_NAMED_PIPE);
     // The statistics listener blocks in ConnectNamedPipe on a PIPE_WAIT
     // instance just like the others, but its name carries the session id.
     // Without this wake a Server that never saw a statistics client would hang
     // in stats_pipe_listener.join() forever.
     WakePipeListener(MsimeStats::BuildStatsPipeName(MsimeStats::CurrentStatsSessionId()).c_str());
 }
+
+void NotifyReversePipeMonitor()
+{
+    g_reverse_pipe_monitor.Notify();
+}
 } // namespace event_listener_detail
 
 namespace FanyNamedPipe
 {
 void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId);
-void RegisteredPipeMonitorThread(HANDLE clientPipe, UINT pipeRole, uint64_t handlerId);
+
+void StopReversePipeMonitor()
+{
+    g_reverse_pipe_monitor.Stop();
+}
 
 void EventListenerLoopThread()
 {
@@ -685,6 +1124,7 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
         EnqueueTask(TaskType::ClientSuspended, disconnectData, disconnectEpoch);
     }
     LogPipeDisconnect(L"main-pipe");
+    NotifyReversePipeMonitor();
     DisconnectNamedPipe(clientPipe);
     CloseHandle(clientPipe);
 }
@@ -725,25 +1165,7 @@ void ToTsfPipeEventListenerLoopThread()
             }
             HANDLE clientPipe = listeningPipe;
             listeningPipe = CreateToTsfNamedPipeInstance();
-            const uint64_t handlerId = BeginPipeClientHandler(clientPipe);
-            if (handlerId == 0)
-            {
-                DisconnectNamedPipe(clientPipe);
-                CloseHandle(clientPipe);
-            }
-            else
-            {
-                try
-                {
-                    std::thread(RegisteredPipeMonitorThread, clientPipe, FanyImePipeRole::ToTsf, handlerId).detach();
-                }
-                catch (...)
-                {
-                    EndPipeClientHandler(handlerId);
-                    DisconnectNamedPipe(clientPipe);
-                    CloseHandle(clientPipe);
-                }
-            }
+            AcceptReversePipeClient(clientPipe, FanyImePipeRole::ToTsf);
         }
         else
         {
@@ -795,26 +1217,7 @@ void ToTsfWorkerThreadPipeEventListenerLoopThread()
             }
             HANDLE clientPipe = listeningPipe;
             listeningPipe = CreateToTsfWorkerThreadNamedPipeInstance();
-            const uint64_t handlerId = BeginPipeClientHandler(clientPipe);
-            if (handlerId == 0)
-            {
-                DisconnectNamedPipe(clientPipe);
-                CloseHandle(clientPipe);
-            }
-            else
-            {
-                try
-                {
-                    std::thread(RegisteredPipeMonitorThread, clientPipe, FanyImePipeRole::ToTsfWorkerThread, handlerId)
-                        .detach();
-                }
-                catch (...)
-                {
-                    EndPipeClientHandler(handlerId);
-                    DisconnectNamedPipe(clientPipe);
-                    CloseHandle(clientPipe);
-                }
-            }
+            AcceptReversePipeClient(clientPipe, FanyImePipeRole::ToTsfWorkerThread);
         }
         else
         {
@@ -827,146 +1230,6 @@ void ToTsfWorkerThreadPipeEventListenerLoopThread()
     {
         CloseHandle(listeningPipe);
     }
-}
-
-void RegisteredPipeMonitorThread(HANDLE clientPipe, UINT pipeRole, uint64_t handlerId)
-{
-    ScopedPipeClientHandler handler(handlerId);
-    FanyImePipeHello hello = {};
-    if (!ReadPipeHello(clientPipe, pipeRole, hello))
-    {
-        LogPipeReadFailure(pipeRole == FanyImePipeRole::ToTsf ? L"to-tsf-pipe" : L"to-tsf-worker-pipe", 0);
-        DisconnectNamedPipe(clientPipe);
-        CloseHandle(clientPipe);
-        return;
-    }
-
-    HANDLE monitorPipe = INVALID_HANDLE_VALUE;
-    if (!DuplicateHandle(GetCurrentProcess(), clientPipe, GetCurrentProcess(), &monitorPipe, 0, FALSE,
-                         DUPLICATE_SAME_ACCESS))
-    {
-        monitorPipe = INVALID_HANDLE_VALUE;
-    }
-
-    uint64_t registrationId = 0;
-    if (pipeRole == FanyImePipeRole::ToTsf)
-    {
-        registrationId = RegisterToTsfPipeClient(hello.client_id, clientPipe);
-    }
-    else if (pipeRole == FanyImePipeRole::ToTsfWorkerThread)
-    {
-        registrationId = RegisterToTsfWorkerThreadPipeClient(hello.client_id, clientPipe);
-        if (registrationId != 0)
-        {
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::PagingCommaPeriodChanged,
-                FormatPagingCommaPeriodWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationChanged,
-                GetConfiguredSmartPunctuationEnabled() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationSpaceConvertChanged,
-                GetConfiguredSmartPunctuationSpaceConvertEnabled() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationDirectDigitChanged,
-                GetConfiguredSmartPunctuationDirectDigitEnabled() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationDirectLetterChanged,
-                GetConfiguredSmartPunctuationDirectLetterEnabled() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::SmartPunctuationRepeatToChineseChanged,
-                GetConfiguredSmartPunctuationRepeatToChineseEnabled() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::PairedPunctuationChanged,
-                GetConfiguredPairedPunctuationEnabled() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::EnumerationCommaKeysChanged,
-                FormatEnumerationCommaWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::HorizontalArrowSelectionChanged,
-                FormatHorizontalArrowSelectionWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::MicrosoftShuangpinChanged,
-                IsConfiguredShuangpinSemicolonFinal() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeChanged,
-                FormatMidSentenceHelpcodeWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeSemicolonChanged,
-                FormatMidSentenceHelpcodeSemicolonWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeChanged,
-                FormatDirectHelpcodeWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
-                                                    Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged,
-                                                    FormatVModeWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeUppercaseChanged,
-                FormatMidSentenceHelpcodeUppercaseWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::EndHelpcodeTriggersChanged,
-                FormatEndHelpcodeTriggersWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
-                                                    Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
-                                                    GetActiveInputMode() == "japanese" ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
-                                                    FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged,
-                                                    FanyNamedPipe::TemporaryJapanesePolicyPayload());
-            SendTrilingualCycleState(hello.client_id);
-            SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
-                                                    Global::DataFromServerMsgTypeToTsfWorkerThread::CapsLockChanged,
-                                                    GetServerCapsLockState() != 0 ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::TsfDiagnosticLogChanged,
-                GetConfiguredTsfDiagnosticLogEnabled() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::PunctuationLockChanged,
-                FormatPunctuationLockWorkerPayload());
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::StatisticsEnabledChanged,
-                GetConfiguredStatisticsEnabled() ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(
-                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::AiContextUploadChanged,
-                GetConfiguredAiAssistant().enabled ? L"1" : L"0");
-        }
-    }
-
-    if (registrationId == 0)
-    {
-        if (monitorPipe && monitorPipe != INVALID_HANDLE_VALUE)
-        {
-            CloseHandle(monitorPipe);
-        }
-        DisconnectNamedPipe(clientPipe);
-        CloseHandle(clientPipe);
-        return;
-    }
-
-    if (!monitorPipe || monitorPipe == INVALID_HANDLE_VALUE)
-    {
-        const PipeClientUnregisterResult result =
-            UnregisterPipeClientHandle(hello.client_id, pipeRole, clientPipe, registrationId);
-        EnqueuePipeSessionInvalidatedTask(hello.client_id, result.deactivation_epoch);
-        return;
-    }
-
-    const wchar_t *pipeName = pipeRole == FanyImePipeRole::ToTsf ? L"to-tsf-pipe" : L"to-tsf-worker-pipe";
-    while (pipe_running && IsPipeClientRegistrationCurrent(hello.client_id, pipeRole, registrationId))
-    {
-        DWORD bytesAvailable = 0;
-        if (!PeekNamedPipe(monitorPipe, nullptr, 0, nullptr, &bytesAvailable, nullptr))
-        {
-            LogPipeReadFailure(pipeName, 0);
-            break;
-        }
-        Sleep(20);
-    }
-
-    const PipeClientUnregisterResult result =
-        UnregisterPipeClientHandle(hello.client_id, pipeRole, clientPipe, registrationId);
-    EnqueuePipeSessionInvalidatedTask(hello.client_id, result.deactivation_epoch);
-    LogPipeDisconnect(pipeName);
-    CloseHandle(monitorPipe);
 }
 
 void AuxPipeEventListenerLoopThread()
@@ -1051,9 +1314,9 @@ void AuxPipeEventListenerLoopThread()
                     // the config notifications use. The Watchdog relaunches us.
                     constexpr wchar_t acknowledgement[] = {L'O', L'K'};
                     DWORD bytesWritten = 0;
-                    // Acknowledging before ExitProcess lets the Settings UI report
-                    // that the request reached the running Server instead of
-                    // treating a successful pipe write as a fire-and-forget guess.
+                    // Acknowledging before requesting graceful shutdown/restart lets the
+                    // Settings UI report that the request reached the running Server
+                    // instead of treating a successful pipe write as fire-and-forget.
                     // The handle is PIPE_NOWAIT. Never flush here: flushing a
                     // pipe waits indefinitely for a client that does not read.
                     WriteFile(listeningPipe, acknowledgement, sizeof(acknowledgement), &bytesWritten, nullptr);

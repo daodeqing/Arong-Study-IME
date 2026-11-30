@@ -33,3 +33,28 @@ TEST_CASE(sentence_learning_words_are_local_deduplicated_and_bounded)
     REQUIRE_EQ(EnglishAbbreviations::Canonical("github"), std::string("GitHub"));
     REQUIRE(EnglishAbbreviations::Canonical("a").empty());
 }
+
+TEST_CASE(sentence_vocabulary_format_handles_empty_pos_and_shared_dictionary)
+{
+    const SentenceVocabulary::Entry empty_pos{"environment", "CET4", "ɪnˈvaɪrənmənt", "", "环境"};
+    const std::string single = SentenceVocabulary::Format(empty_pos);
+    REQUIRE(single.find("    ") == std::string::npos);
+    REQUIRE_EQ(single, std::string("四六级重点词 · 常见义\nenvironment  [CET4]  /ɪnˈvaɪrənmənt/  环境"));
+
+    const SentenceVocabulary::Entry bare{"algorithm", "CET6", "", "", "算法"};
+    const std::string batch = SentenceVocabulary::Format(std::vector<SentenceVocabulary::Entry>{empty_pos, bare});
+    REQUIRE(batch.find("    ") == std::string::npos);
+    REQUIRE_EQ(
+        batch,
+        std::string("四六级重点词 · 常见义\nenvironment  [CET4]  /ɪnˈvaɪrənmənt/  环境\nalgorithm  [CET6]  算法"));
+
+    const auto path = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets" /
+                      "vocabulary" / "cet.json";
+    const auto loaded = SentenceVocabulary::LoadSharedDictionary(path);
+    REQUIRE(loaded != nullptr);
+    const auto tried = SentenceVocabulary::TrySharedDictionary();
+    REQUIRE(tried.get() == loaded.get());
+    const auto second = SentenceVocabulary::LoadSharedDictionary(path / "missing");
+    REQUIRE(second.get() == loaded.get());
+    REQUIRE(loaded->Lookup("environment").has_value());
+}

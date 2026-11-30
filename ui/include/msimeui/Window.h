@@ -42,6 +42,8 @@ class Window
     RECT DipsToClientPixels(const RectF &rect) const;
     void Invalidate();
     void Invalidate(const RectF &rect);
+    bool ConsumeVisualDirty();
+    void OnVisualDetached(Visual *visual);
     void InvalidateMeasure();
     void InvalidateMeasure(Visual *source);
     void InvalidateArrange();
@@ -123,6 +125,8 @@ class Window
     bool painting_ = false;
     bool composition_ = false;
     bool animationRequested_ = false;
+    bool visualDirty_ = false;
+    int deviceLostRetries_ = 0;
     double frameTimeMs_ = 0.0;
 };
 } // namespace msimeui

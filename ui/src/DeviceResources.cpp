@@ -518,8 +518,12 @@ bool DeviceResources::EnsureFactories()
 
     if (!dwriteFactory_)
     {
-        if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                       reinterpret_cast<IUnknown **>(dwriteFactory_.GetAddressOf()))))
+        if (IDWriteFactory *shared = SharedDWriteFactory())
+        {
+            dwriteFactory_ = shared;
+        }
+        else if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                            reinterpret_cast<IUnknown **>(dwriteFactory_.GetAddressOf()))))
         {
             return false;
         }
@@ -766,10 +770,17 @@ bool DeviceResources::GrowDrawingSurface(UINT width, UINT height)
     {
         return surface_ != nullptr;
     }
-    pixelWidth_ = (std::max)(pixelWidth_, width);
-    pixelHeight_ = (std::max)(pixelHeight_, height);
-    return SUCCEEDED(surface_->surface->Resize({static_cast<LONG>(pixelWidth_), static_cast<LONG>(pixelHeight_)})) &&
-           SUCCEEDED(surface_->content->put_Size({static_cast<FLOAT>(pixelWidth_), static_cast<FLOAT>(pixelHeight_)}));
+    const UINT nextWidth = (std::max)(pixelWidth_, width);
+    const UINT nextHeight = (std::max)(pixelHeight_, height);
+    if (FAILED(surface_->surface->Resize({static_cast<LONG>(nextWidth), static_cast<LONG>(nextHeight)})) ||
+        FAILED(surface_->content->put_Size({static_cast<FLOAT>(nextWidth), static_cast<FLOAT>(nextHeight)})))
+    {
+        DiscardTarget();
+        return false;
+    }
+    pixelWidth_ = nextWidth;
+    pixelHeight_ = nextHeight;
+    return true;
 }
 
 void DeviceResources::SetBackdropMaterial(const BackdropMaterial &material)
@@ -974,7 +985,7 @@ bool DeviceResources::EnsureForComposition(HWND hwnd)
         composition_ = true;
         if (!CreateCompositionDevice())
         {
-            composition_ = false;
+            DiscardTarget();
             return false;
         }
 
@@ -983,7 +994,7 @@ bool DeviceResources::EnsureForComposition(HWND hwnd)
         if (FAILED(dxgiDevice_->GetAdapter(adapter.GetAddressOf())) ||
             FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf()))))
         {
-            composition_ = false;
+            DiscardTarget();
             return false;
         }
 
@@ -999,7 +1010,7 @@ bool DeviceResources::EnsureForComposition(HWND hwnd)
         desc.Scaling = DXGI_SCALING_STRETCH;
         if (FAILED(factory->CreateSwapChainForComposition(d3dDevice_.Get(), &desc, nullptr, swapChain_.GetAddressOf())))
         {
-            composition_ = false;
+            DiscardTarget();
             return false;
         }
 
@@ -1008,31 +1019,33 @@ bool DeviceResources::EnsureForComposition(HWND hwnd)
             FAILED(dcompDevice_->CreateVisual(dcompVisual_.GetAddressOf())) ||
             FAILED(dcompVisual_->SetContent(swapChain_.Get())) || FAILED(dcompTarget_->SetRoot(dcompVisual_.Get())))
         {
-            composition_ = false;
+            DiscardTarget();
+            return false;
+        }
+        if (!BindCompositionSurface())
+        {
+            DiscardTarget();
             return false;
         }
         pixelWidth_ = width;
         pixelHeight_ = height;
-        if (!BindCompositionSurface())
-        {
-            composition_ = false;
-            return false;
-        }
         dcompDevice_->Commit();
         return true;
     }
 
     const UINT newWidth = (std::max)(pixelWidth_, width);
     const UINT newHeight = (std::max)(pixelHeight_, height);
-    pixelWidth_ = newWidth;
-    pixelHeight_ = newHeight;
     deviceContext_->SetTarget(nullptr);
     dxgiBitmap_.Reset();
-    if (FAILED(swapChain_->ResizeBuffers(0, newWidth, newHeight, DXGI_FORMAT_B8G8R8A8_UNORM, 0)))
+    if (FAILED(swapChain_->ResizeBuffers(0, newWidth, newHeight, DXGI_FORMAT_B8G8R8A8_UNORM, 0)) ||
+        !BindCompositionSurface())
     {
+        DiscardTarget();
         return false;
     }
-    return BindCompositionSurface();
+    pixelWidth_ = newWidth;
+    pixelHeight_ = newHeight;
+    return true;
 }
 
 void DeviceResources::Resize(UINT width, UINT height)
@@ -1041,9 +1054,15 @@ void DeviceResources::Resize(UINT width, UINT height)
     height = (std::max)(height, 1U);
     if (hwndRenderTarget_)
     {
-        hwndRenderTarget_->Resize(D2D1::SizeU(width, height));
-        pixelWidth_ = width;
-        pixelHeight_ = height;
+        if (SUCCEEDED(hwndRenderTarget_->Resize(D2D1::SizeU(width, height))))
+        {
+            pixelWidth_ = width;
+            pixelHeight_ = height;
+        }
+        else
+        {
+            DiscardTarget();
+        }
         return;
     }
     if (composition_ && surface_)
@@ -1059,13 +1078,19 @@ void DeviceResources::Resize(UINT width, UINT height)
         {
             return;
         }
-        pixelWidth_ = (std::max)(pixelWidth_, neededW);
-        pixelHeight_ = (std::max)(pixelHeight_, neededH);
+        const UINT nextW = (std::max)(pixelWidth_, neededW);
+        const UINT nextH = (std::max)(pixelHeight_, neededH);
         deviceContext_->SetTarget(nullptr);
         dxgiBitmap_.Reset();
-        if (SUCCEEDED(swapChain_->ResizeBuffers(0, pixelWidth_, pixelHeight_, DXGI_FORMAT_B8G8R8A8_UNORM, 0)))
+        if (SUCCEEDED(swapChain_->ResizeBuffers(0, nextW, nextH, DXGI_FORMAT_B8G8R8A8_UNORM, 0)) &&
+            BindCompositionSurface())
         {
-            BindCompositionSurface();
+            pixelWidth_ = nextW;
+            pixelHeight_ = nextH;
+        }
+        else
+        {
+            DiscardTarget();
         }
     }
 }
@@ -1186,13 +1211,17 @@ IDWriteTextFormat *DeviceResources::GetTextFormat(const std::wstring &fontFamily
         return nullptr;
     }
 
-    for (auto &entry : textFormatCache_)
+    for (auto it = textFormatCache_.begin(); it != textFormatCache_.end(); ++it)
     {
-        if (entry.fontFamily == fontFamily && entry.fontSize == fontSize && entry.fontWeight == fontWeight &&
-            entry.textAlignment == textAlignment && entry.paragraphAlignment == paragraphAlignment &&
-            entry.wordWrapping == wordWrapping && entry.format)
+        if (it->fontFamily == fontFamily && it->fontSize == fontSize && it->fontWeight == fontWeight &&
+            it->textAlignment == textAlignment && it->paragraphAlignment == paragraphAlignment &&
+            it->wordWrapping == wordWrapping && it->format)
         {
-            return entry.format.Get();
+            if (std::next(it) != textFormatCache_.end())
+            {
+                std::rotate(it, std::next(it), textFormatCache_.end());
+            }
+            return textFormatCache_.back().format.Get();
         }
     }
 
@@ -1219,6 +1248,10 @@ IDWriteTextFormat *DeviceResources::GetTextFormat(const std::wstring &fontFamily
     entry.format->SetParagraphAlignment(entry.paragraphAlignment);
     entry.format->SetWordWrapping(entry.wordWrapping);
     ApplyUiFontFallback(dwriteFactory_.Get(), entry.format.Get());
+    if (textFormatCache_.size() >= kMaxCachedTextFormats)
+    {
+        textFormatCache_.erase(textFormatCache_.begin());
+    }
     textFormatCache_.push_back(std::move(entry));
     return textFormatCache_.back().format.Get();
 }

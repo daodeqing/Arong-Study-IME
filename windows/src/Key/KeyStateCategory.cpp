@@ -51,8 +51,9 @@ void CKeyStateCategoryFactory::Release()
 {
     if (_instance)
     {
-        delete _instance;
+        CKeyStateCategoryFactory *instance = _instance;
         _instance = nullptr;
+        delete instance;
     }
 }
 

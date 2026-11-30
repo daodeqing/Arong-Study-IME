@@ -46,16 +46,23 @@ void RescoreWorker::set_ready_callback(Ready ready)
 void RescoreWorker::clear()
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    ++generation_;
     done_.clear();
     pending_.clear();
 }
 
-std::optional<std::vector<std::size_t>> RescoreWorker::order_for(const SentenceModel &model, const std::string &context,
+std::optional<std::vector<std::size_t>> RescoreWorker::order_for(std::shared_ptr<const SentenceModel> model,
+                                                                 const std::string &context,
                                                                  const std::vector<std::string> &sentences,
                                                                  const std::vector<double> &static_scores,
                                                                  const RerankOptions &options)
 {
-    std::string key = make_key(model, context, sentences);
+    if (!model)
+    {
+        return std::nullopt;
+    }
+    const SentenceModel *model_ptr = model.get();
+    std::string key = make_key(*model_ptr, context, sentences);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_)
@@ -67,10 +74,10 @@ std::optional<std::vector<std::size_t>> RescoreWorker::order_for(const SentenceM
         {
             return found->second;
         }
-        const auto active = active_keys_.find(&model);
-        if (active != active_keys_.end() && active->second == key)
+        const auto active = active_keys_.find(model_ptr);
+        if (active != active_keys_.end() && active->second.key == key && active->second.generation == generation_)
         {
-            // 正在算的就是这一批，算完自会进表并回调，所以不必再排一份。
+            // 正在算的就是这一批且未被 clear() 失效，算完自会进表并回调，所以不必再排一份。
             // 刻意不碰 pending_：这一批在算的这些工夫里，用户完全可能已经打到了更新的输入，
             // pending_ 里那个才是当前请求。抹掉它就再没有人排它了——本次调用拿到 nullopt 也
             // 不会有回调，失败模式是那次重排永久缺失，而不只是延迟。pending_ 按模型留一格、
@@ -78,41 +85,76 @@ std::optional<std::vector<std::size_t>> RescoreWorker::order_for(const SentenceM
             return std::nullopt;
         }
         Job job;
-        job.model = &model;
+        job.model = std::move(model);
         job.key = std::move(key);
         job.context = context;
         job.sentences = sentences;
         job.static_scores = static_scores;
         job.options = options;
-        pending_[&model] = std::move(job);
-        ensure_threads();
+        job.generation = generation_;
+        pending_[model_ptr] = std::move(job);
+        if (!ensure_threads())
+        {
+            pending_.erase(model_ptr);
+            return std::nullopt;
+        }
     }
     wake_.notify_one();
     return std::nullopt;
+}
+
+std::optional<std::vector<std::size_t>> RescoreWorker::order_for(const SentenceModel &model, const std::string &context,
+                                                                 const std::vector<std::string> &sentences,
+                                                                 const std::vector<double> &static_scores,
+                                                                 const RerankOptions &options)
+{
+    std::shared_ptr<const SentenceModel> non_owning(std::shared_ptr<const SentenceModel>{}, &model);
+    return order_for(std::move(non_owning), context, sentences, static_scores, options);
 }
 
 void RescoreWorker::shutdown()
 {
     std::unique_lock<std::mutex> lock(mutex_);
     stopping_ = true;
+    ++generation_;
     ready_ = nullptr; // 目标很可能已经析构了，这之后一律不再回调
     pending_.clear(); // 排着队还没开始的，直接不要了
+    done_.clear();
     wake_.notify_all();
     idle_.wait(lock, [this] { return busy_workers_ == 0; });
 }
 
-void RescoreWorker::ensure_threads()
+bool RescoreWorker::ensure_threads()
 {
     // 调用方持有 mutex_。两个执行槽让速度优先模型不必等效果优先模型打完分。
     // 线程只在第一次真有活干时才起，没开神经重排的用户不会平白多线程。
     if (threads_started_)
     {
-        return;
+        return true;
+    }
+    std::size_t spawned = 0;
+    try
+    {
+        for (std::size_t i = 0; i < kWorkerCount; ++i)
+        {
+            std::thread([this] { run(); }).detach();
+            ++spawned;
+        }
+    }
+    catch (...)
+    {
+        if (spawned == 0)
+        {
+            return false;
+        }
     }
     threads_started_ = true;
-    for (std::size_t i = 0; i < kWorkerCount; ++i)
-        std::thread([this] { run(); }).detach();
-    std::atexit([] { instance().shutdown(); });
+    if (!atexit_registered_)
+    {
+        atexit_registered_ = true;
+        std::atexit([] { instance().shutdown(); });
+    }
+    return true;
 }
 
 void RescoreWorker::run()
@@ -152,8 +194,9 @@ void RescoreWorker::run()
                 // emplace 是这三行里唯一可抛的（map 节点和键的副本要分配，会抛 bad_alloc），必须走
                 // 在凭据前面：它一抛，busy_model 还是空，整轮跳过收尾，busy_workers_ 压根没加过。反
                 // 过来先置凭据，一次分配失败就会让收尾去减一个没加过的计数，shutdown() 等不到归零。
-                active_keys_.emplace(job.model, job.key);
-                busy_model = job.model;
+                const SentenceModel *model_ptr = job.model.get();
+                active_keys_.emplace(model_ptr, ActiveJob{job.key, job.generation});
+                busy_model = model_ptr;
                 ++busy_workers_;
             }
 
@@ -164,13 +207,16 @@ void RescoreWorker::run()
             Ready ready;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                // 期间可能又来了新请求，说明用户还在打字，这一份存下来留给「他退回来」的情况。
-                if (done_.size() >= kMaxResults)
+                if (!stopping_ && job.generation == generation_)
                 {
-                    done_.clear();
+                    // 期间可能又来了新请求，说明用户还在打字，这一份存下来留给「他退回来」的情况。
+                    if (done_.size() >= kMaxResults)
+                    {
+                        done_.clear();
+                    }
+                    done_.emplace(std::move(job.key), std::move(order));
+                    ready = ready_; // shutdown 已经清过就是空的，那就不叫了
                 }
-                done_.emplace(std::move(job.key), std::move(order));
-                ready = ready_; // shutdown 已经清过就是空的，那就不叫了
             }
 
             // 回调在锁外发：它会一路走到重查，重查又会调 order_for，在锁内发就是自锁。busy_ 要压

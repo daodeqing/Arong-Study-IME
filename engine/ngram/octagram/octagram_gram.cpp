@@ -1,9 +1,17 @@
 #include "octagram_gram.h"
 
+#ifdef _WIN32
 #include <Windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 
@@ -164,38 +172,70 @@ std::string last_codepoints(std::string_view utf8, size_t n)
     return std::string(utf8.substr(i));
 }
 
-// ---- gram_db.cc 的移植（装载换成 Win32 mmap）--------------------------------
+// ---- gram_db.cc 的移植（装载换成只读 mmap）----------------------------------
+
+void GramDb::close()
+{
+    trie_.clear();
+    array_size_ = 0;
+#ifdef _WIN32
+    if (view_ != nullptr)
+    {
+        UnmapViewOfFile(view_);
+        view_ = nullptr;
+    }
+    if (mapping_handle_ != nullptr)
+    {
+        CloseHandle(mapping_handle_);
+        mapping_handle_ = nullptr;
+    }
+    if (file_handle_ != nullptr)
+    {
+        CloseHandle(file_handle_);
+        file_handle_ = nullptr;
+    }
+#else
+    if (view_ != nullptr)
+    {
+        munmap(const_cast<char *>(view_), view_bytes_);
+        view_ = nullptr;
+    }
+#endif
+    view_bytes_ = 0;
+}
 
 GramDb::~GramDb()
 {
-    if (view_ != nullptr)
-        UnmapViewOfFile(view_);
-    if (mapping_handle_ != nullptr)
-        CloseHandle(mapping_handle_);
-    if (file_handle_ != nullptr)
-        CloseHandle(file_handle_);
+    close();
 }
 
 bool GramDb::open(const std::filesystem::path &file)
 {
+    close();
     error_.clear();
 
+#ifdef _WIN32
     // std::filesystem::path 在 Windows 上是宽字符，直接喂 Create*W，不经窄化。
-    file_handle_ = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file_handle_ == INVALID_HANDLE_VALUE)
+    HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
     {
-        // 归一成 void* 空值：INVALID_HANDLE_VALUE 不是 nullptr，但语义上就是没打开。
-        CloseHandle(file_handle_);
-        file_handle_ = nullptr;
         error_ = "cannot open file";
         return false;
     }
+    file_handle_ = handle;
 
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(file_handle_, &size) || size.QuadPart <= 0)
     {
+        close();
         error_ = "empty file";
+        return false;
+    }
+    if (static_cast<uint64_t>(size.QuadPart) > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+    {
+        close();
+        error_ = "file too large";
         return false;
     }
     view_bytes_ = static_cast<size_t>(size.QuadPart);
@@ -203,15 +243,50 @@ bool GramDb::open(const std::filesystem::path &file)
     mapping_handle_ = CreateFileMappingW(file_handle_, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (mapping_handle_ == nullptr)
     {
+        close();
         error_ = "cannot create mapping";
         return false;
     }
     view_ = static_cast<const char *>(MapViewOfFile(mapping_handle_, FILE_MAP_READ, 0, 0, 0));
     if (view_ == nullptr)
     {
+        close();
         error_ = "cannot map view";
         return false;
     }
+#else
+    const int fd = ::open(file.c_str(), O_RDONLY);
+    if (fd < 0)
+    {
+        error_ = "cannot open file";
+        return false;
+    }
+    struct stat status
+    {
+    };
+    if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0)
+    {
+        ::close(fd);
+        error_ = "empty file";
+        return false;
+    }
+    if (static_cast<uint64_t>(status.st_size) > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+    {
+        ::close(fd);
+        error_ = "file too large";
+        return false;
+    }
+    view_bytes_ = static_cast<size_t>(status.st_size);
+    void *mapped = mmap(nullptr, view_bytes_, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (mapped == MAP_FAILED)
+    {
+        view_bytes_ = 0;
+        error_ = "cannot map view";
+        return false;
+    }
+    view_ = static_cast<const char *>(mapped);
+#endif
 
     // 头部布局（rime MappedFile 上的 Metadata，偏移 0）：format char[32]、
     // uint32 checksum、uint32 double_array_size（单位数，非字节）、
@@ -222,26 +297,36 @@ bool GramDb::open(const std::filesystem::path &file)
     constexpr size_t kHeaderBytes = 44;
     if (view_bytes_ < kHeaderBytes)
     {
+        close();
         error_ = "file too small for Metadata";
         return false;
     }
     const std::string_view format(view_ + kFormatOffset, 14);
     if (format != "Rime::Grammar/")
     {
-        error_ = "format magic mismatch: " + std::string(format);
+        const std::string bad_format(format);
+        close();
+        error_ = "format magic mismatch: " + bad_format;
         return false;
     }
-    array_size_ = read_u32(view_ + kArraySizeOffset);
+    const uint32_t parsed_array_size = read_u32(view_ + kArraySizeOffset);
     const int32_t offset = static_cast<int32_t>(read_u32(view_ + kOffsetPtrOffset));
-    const char *self = view_ + kOffsetPtrOffset;
-    const char *array = self + offset;
-    // darts 单元 4 字节；镜像必须完整落在映射内。
-    if (offset < 0 || array < view_ || array_size_ > (view_bytes_ - static_cast<size_t>(array - view_)) / 4)
+    if (offset < 0)
     {
+        close();
         error_ = "double-array image out of bounds";
         return false;
     }
-    trie_.set_array(array, array_size_);
+    const size_t array_off = kOffsetPtrOffset + static_cast<size_t>(offset);
+    // darts 单元 4 字节；镜像必须完整落在映射内。先检查 array_off <= view_bytes_ 避免无符号下溢。
+    if (array_off > view_bytes_ || parsed_array_size > (view_bytes_ - array_off) / 4)
+    {
+        close();
+        error_ = "double-array image out of bounds";
+        return false;
+    }
+    array_size_ = parsed_array_size;
+    trie_.set_array(view_ + array_off, array_size_);
     return true;
 }
 
@@ -272,7 +357,7 @@ double GramDb::query(const std::string &context, const std::string &word, bool i
         return result;
 
     const std::string context_tail = last_codepoints(context, static_cast<size_t>(n));
-    int remaining_windows = codepoint_count(context_tail);
+    int remaining_windows = static_cast<int>(codepoint_count(context_tail));
     const std::string context_query = encode(context_tail);
     const std::string word_head = first_codepoints(word, static_cast<size_t>(n));
     const int word_head_len = static_cast<int>(codepoint_count(word_head));

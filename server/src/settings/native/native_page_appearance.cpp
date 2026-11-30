@@ -1,3 +1,4 @@
+#include "settings/native/native_page_help_widgets.h"
 #include "settings/native/native_page_skin_common.h"
 #include "settings/native/native_settings_pages.h"
 
@@ -265,6 +266,14 @@ class FallbackFontEditor
         panel_->SetMargin({0.0f, 8.0f, 0.0f, 8.0f});
     }
 
+    ~FallbackFontEditor()
+    {
+        if (HWND hwnd = host_.Hwnd())
+            KillTimer(hwnd, kRebuildTimer);
+        if (Instance() == this)
+            Instance() = nullptr;
+    }
+
     const std::shared_ptr<FlowPanel> &Panel() const
     {
         return panel_;
@@ -519,6 +528,7 @@ VisualPtr BuildAppearancePage(PageContext &context)
     }
 
     // 候选窗样式
+    std::shared_ptr<FallbackFontEditor> fallbackEditor;
     {
         auto rows = std::make_shared<Column>(0.0f);
         auto addRow = [&rows](VisualPtr row, bool divider = true) {
@@ -551,8 +561,8 @@ VisualPtr BuildAppearancePage(PageContext &context)
         addRow(MakeRow(L"候选窗主字体", L"", fontDropdown));
 
         addRow(MakeRow(L"候选窗补充字体", L"主字体缺字时按以下顺序回落，最后使用系统字体。", nullptr));
-        auto fallback = std::make_shared<FallbackFontEditor>(context.model, context.host);
-        rows->Add(fallback->Panel());
+        fallbackEditor = std::make_shared<FallbackFontEditor>(context.model, context.host);
+        rows->Add(fallbackEditor->Panel());
 
         addRow(MakeRow(L"候选窗字号", L"",
                        BindDropdown(context, "appearance.font_size", NumberOptions(12, 32), Dropdown::Options{true},
@@ -597,7 +607,8 @@ VisualPtr BuildAppearancePage(PageContext &context)
         std::weak_ptr<Dropdown> weakFont = fontDropdown;
         std::weak_ptr<ColorSwatch> weakSwatch = swatch;
         std::weak_ptr<Button> weakReset = reset;
-        context.OnConfig([model, weakFont, weakSwatch, weakReset, fallback]() {
+        std::weak_ptr<FallbackFontEditor> weakFallback = fallbackEditor;
+        context.OnConfig([model, weakFont, weakSwatch, weakReset, weakFallback]() {
             std::vector<std::wstring> fontList = StringArray(model->Find("appearance.system_fonts"));
             if (fontList.empty())
                 fontList = DefaultFontList();
@@ -613,17 +624,27 @@ VisualPtr BuildAppearancePage(PageContext &context)
                 for (const auto &name : fontList)
                     options.push_back(
                         {name, Narrow(name), false, name == selected && !selectedCss.empty() ? selectedCss : name});
-                if (options.size() != font->GetOptions().size())
+                const auto &current = font->GetOptions();
+                const bool same = current.size() == options.size() &&
+                                  std::equal(current.begin(), current.end(), options.begin(),
+                                             [](const DropdownOption &a, const DropdownOption &b) {
+                                                 return a.label == b.label && a.value == b.value &&
+                                                        a.disabled == b.disabled && a.previewFamily == b.previewFamily;
+                                             });
+                if (!same)
                     font->SetOptions(std::move(options));
                 font->SetValue(Narrow(selected));
             }
-            std::vector<std::wstring> fallbacks;
-            if (model->Find("appearance.fallback_fonts"))
-                fallbacks = StringArray(model->Find("appearance.fallback_fonts"));
-            else
-                fallbacks = {Widen(model->GetString("appearance.font", "Noto Sans SC")),
-                             Widen(model->GetString("appearance.default_font", "Microsoft YaHei"))};
-            fallback->Sync(fallbacks, fontList);
+            if (auto fallback = weakFallback.lock())
+            {
+                std::vector<std::wstring> fallbacks;
+                if (model->Find("appearance.fallback_fonts"))
+                    fallbacks = StringArray(model->Find("appearance.fallback_fonts"));
+                else
+                    fallbacks = {Widen(model->GetString("appearance.font", "Noto Sans SC")),
+                                 Widen(model->GetString("appearance.default_font", "Microsoft YaHei"))};
+                fallback->Sync(fallbacks, fontList);
+            }
 
             const std::string color = model->GetString("appearance.cand_text_color", "auto");
             D2D1_COLOR_F parsed{};
@@ -688,6 +709,6 @@ VisualPtr BuildAppearancePage(PageContext &context)
                 BindToggle(context, "appearance.candidate_window_preedit_shuangpin_quanpin")),
     }));
 
-    return page.Build();
+    return std::make_shared<OwnerBox>(page.Build(), std::move(fallbackEditor));
 }
 } // namespace native_settings

@@ -421,7 +421,15 @@ bool CMetasequoiaIME::_QueueInputHotkey(_In_ ITfContext *pContext, REFGUID hotke
         // Sentence translation always needs the Chinese pinyin lane, even if
         // the taskbar's ordinary English button closed it earlier.
         if (_pCompositionProcessorEngine)
+        {
             _pCompositionProcessorEngine->SetIMEMode(_pThreadMgr, _tfClientId, TRUE);
+            if (_deferredKeyProjectionValid)
+            {
+                _deferredProjectedImeOpen = true;
+                _deferredProjectedPunctuationOpen =
+                    Global::ResolveFollowedPunctuationOpen(TRUE, _deferredProjectedOutputLanguageEnglish) != FALSE;
+            }
+        }
         _KEYSTROKE_STATE state = {};
         state.Category = CATEGORY_COMPOSING;
         state.Function = FUNCTION_TOGGLE_OUTPUT_LANGUAGE;

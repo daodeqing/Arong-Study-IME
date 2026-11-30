@@ -1,5 +1,6 @@
 #include "tencent_tmt.h"
 
+#include "ai/bearer_auth_header.h"
 #include "translation_gloss.h"
 #include <Windows.h>
 #include <bcrypt.h>
@@ -98,10 +99,26 @@ std::string UtcDate(time_t timestamp)
     return buf;
 }
 
+constexpr size_t kMaxResponseBytes = 1024 * 1024;
+
+struct ResponseBuffer
+{
+    std::string text;
+    bool overflow = false;
+};
+
 size_t WriteResponse(char *data, size_t size, size_t count, void *user)
 {
-    static_cast<std::string *>(user)->append(data, size * count);
-    return size * count;
+    auto *buffer = static_cast<ResponseBuffer *>(user);
+    const size_t remaining = kMaxResponseBytes - (std::min)(buffer->text.size(), kMaxResponseBytes);
+    if (size != 0 && count > remaining / size)
+    {
+        buffer->overflow = true;
+        return 0;
+    }
+    const size_t bytes = size * count;
+    buffer->text.append(data, bytes);
+    return bytes;
 }
 
 std::string Tc3Authorization(const TencentTmt::Credentials &credentials, const std::string &payload, time_t timestamp)
@@ -128,11 +145,13 @@ std::string Tc3Authorization(const TencentTmt::Credentials &credentials, const s
 namespace TencentTmt
 {
 std::vector<std::string> TextTranslateBatch(const Credentials &credentials, const std::vector<std::string> &texts,
-                                            const std::string &source, const std::string &target)
+                                            const std::string &source, const std::string &target,
+                                            const std::function<bool()> &cancelled)
 {
     std::vector<std::string> results(texts.size());
     if (texts.empty() || !CloudTranslation::IsUsableSecret(credentials.secret_id) ||
-        !CloudTranslation::IsUsableSecret(credentials.secret_key) || source.empty() || target.empty())
+        !CloudTranslation::IsUsableSecret(credentials.secret_key) || source.empty() || target.empty() ||
+        BearerAuthHeader::ContainsHeaderControlChars(credentials.region) || (cancelled && cancelled()))
         return results;
 
     nlohmann::json body = {{"Source", source}, {"Target", target}, {"ProjectId", 0}, {"SourceTextList", texts}};
@@ -146,7 +165,7 @@ std::vector<std::string> TextTranslateBatch(const Credentials &credentials, cons
     if (!curl)
         return results;
 
-    std::string response;
+    ResponseBuffer response;
     curl_slist *headers = nullptr;
     const std::string content_type = "Content-Type: application/json; charset=utf-8";
     const std::string host = std::string("Host: ") + kHost;
@@ -174,18 +193,27 @@ std::vector<std::string> TextTranslateBatch(const Credentials &credentials, cons
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, kTimeoutMs);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, kTimeoutMs);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (cancelled)
+    {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancelled);
+        curl_easy_setopt(
+            curl, CURLOPT_XFERINFOFUNCTION, +[](void *context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+                return (*static_cast<const std::function<bool()> *>(context))() ? 1 : 0;
+            });
+    }
 
     const CURLcode performed = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
-    if (performed != CURLE_OK || status < 200 || status >= 300)
+    if (performed != CURLE_OK || response.overflow || status < 200 || status >= 300)
         return results;
 
     try
     {
-        const auto root = nlohmann::json::parse(response);
+        const auto root = nlohmann::json::parse(response.text);
         const auto &list = root.at("Response").at("TargetTextList");
         if (!list.is_array())
             return results;

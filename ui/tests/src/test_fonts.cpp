@@ -3,6 +3,9 @@
 #include "msimeui/Fonts.h"
 
 #include <cwchar>
+#include <thread>
+#include <vector>
+#include <wrl/client.h>
 
 namespace
 {
@@ -61,4 +64,37 @@ TEST_CASE(icon_glyph_resolution_is_stable)
     const msimeui::IconGlyph second = msimeui::ResolveIconGlyph(0xE76E);
     REQUIRE(first.family == second.family);
     REQUIRE(first.codepoint == second.codepoint);
+}
+
+TEST_CASE(concurrent_font_fallback_and_shared_factory_are_thread_safe)
+{
+    IDWriteFactory *const mainFactory = msimeui::SharedDWriteFactory();
+    REQUIRE(mainFactory != nullptr);
+
+    constexpr int kThreads = 8;
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t)
+    {
+        workers.emplace_back([t, mainFactory]() {
+            for (int iter = 0; iter < 16; ++iter)
+            {
+                IDWriteFactory *factory = msimeui::SharedDWriteFactory();
+                REQUIRE(factory == mainFactory);
+                Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
+                REQUIRE(SUCCEEDED(factory->CreateTextFormat(
+                    L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL, 14.0f + static_cast<float>(iter % 4), L"", format.GetAddressOf())));
+                msimeui::ApplyUiFontFallback(factory, format.Get());
+                std::vector<std::wstring> chain = (t + iter) % 2 == 0
+                                                      ? std::vector<std::wstring>{L"Microsoft YaHei", L"Segoe UI"}
+                                                      : std::vector<std::wstring>{L"SimSun", L"Arial"};
+                msimeui::ApplyFontFallback(factory, format.Get(), chain);
+            }
+        });
+    }
+    for (auto &worker : workers)
+    {
+        worker.join();
+    }
 }

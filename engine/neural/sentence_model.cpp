@@ -311,6 +311,10 @@ std::vector<float> read_f32(const std::uint8_t *data, std::size_t data_len, cons
         throw std::runtime_error("tensor offsets out of range");
     }
     std::size_t bytes = entry.off1 - entry.off0;
+    if (bytes % 4 != 0)
+    {
+        throw std::runtime_error("unaligned F32 tensor size");
+    }
     std::size_t count = bytes / 4;
     std::vector<float> out(count);
     const std::uint8_t *p = data + entry.off0;
@@ -328,6 +332,10 @@ std::vector<float> read_f16(const std::uint8_t *data, std::size_t data_len, cons
         throw std::runtime_error("tensor offsets out of range");
     }
     std::size_t bytes = entry.off1 - entry.off0;
+    if (bytes % 2 != 0)
+    {
+        throw std::runtime_error("unaligned F16 tensor size");
+    }
     std::size_t count = bytes / 2;
     std::vector<float> out(count);
     const std::uint8_t *p = data + entry.off0;
@@ -340,14 +348,39 @@ std::vector<float> read_f16(const std::uint8_t *data, std::size_t data_len, cons
     return out;
 }
 
+std::size_t checked_mul(std::size_t a, std::size_t b)
+{
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a)
+    {
+        throw std::runtime_error("tensor dimension overflow");
+    }
+    return a * b;
+}
+
 std::size_t product(const std::vector<std::size_t> &shape)
 {
     std::size_t total = 1;
     for (std::size_t d : shape)
     {
-        total *= d;
+        total = checked_mul(total, d);
     }
     return total;
+}
+
+std::size_t parse_non_negative_size(const json::Value &value, const std::string &what)
+{
+    if (!value.is_number() || !std::isfinite(value.number) || value.number < 0.0 ||
+        std::floor(value.number) != value.number)
+    {
+        throw std::runtime_error("invalid integer for " + what);
+    }
+    constexpr double kMaxExactDoubleInt = 9007199254740992.0; // 2^53
+    const double max_size = std::min(kMaxExactDoubleInt, static_cast<double>(std::numeric_limits<std::size_t>::max()));
+    if (value.number > max_size)
+    {
+        throw std::runtime_error("integer out of range for " + what);
+    }
+    return static_cast<std::size_t>(value.number);
 }
 
 } // namespace
@@ -432,11 +465,11 @@ std::unique_ptr<SentenceModel> SentenceModel::load(const std::vector<std::uint8_
         }
         std::uint64_t header_len = 0;
         std::memcpy(&header_len, bytes.data(), 8);
-        std::size_t header_end = 8 + static_cast<std::size_t>(header_len);
-        if (header_len == 0 || header_end > bytes.size())
+        if (header_len == 0 || header_len > static_cast<std::uint64_t>(bytes.size() - 8))
         {
             return nullptr;
         }
+        const std::size_t header_end = 8 + static_cast<std::size_t>(header_len);
         std::string header_text(reinterpret_cast<const char *>(bytes.data() + 8), static_cast<std::size_t>(header_len));
         json::Value header = json::parse(header_text);
         if (!header.is_object())
@@ -470,13 +503,17 @@ std::unique_ptr<SentenceModel> SentenceModel::load(const std::vector<std::uint8_
         auto model = std::unique_ptr<SentenceModel>(new SentenceModel());
 
         json::Value config_json = json::parse(*config_text);
+        if (!config_json.is_object())
+        {
+            return nullptr;
+        }
         auto config_uint = [&](const std::string &key) -> std::size_t {
             const json::Value *value = config_json.find(key);
-            if (value == nullptr || !value->is_number())
+            if (value == nullptr)
             {
                 throw std::runtime_error("config missing " + key);
             }
-            return static_cast<std::size_t>(value->number);
+            return parse_non_negative_size(*value, "config." + key);
         };
         model->config_.vocab = config_uint("vocab");
         model->config_.n_layer = config_uint("n_layer");
@@ -484,11 +521,18 @@ std::unique_ptr<SentenceModel> SentenceModel::load(const std::vector<std::uint8_
         model->config_.n_embd = config_uint("n_embd");
         model->config_.context = config_uint("context");
         const Config &config = model->config_;
-        if (config.n_head == 0 || config.n_embd == 0 || config.n_embd % config.n_head != 0 || config.vocab == 0 ||
-            config.n_layer == 0 || config.context == 0)
+        if (config.n_head == 0 || config.n_embd == 0 || config.n_embd % config.n_head != 0 || config.vocab <= kBos ||
+            config.vocab > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()) || config.n_layer == 0 ||
+            config.context == 0)
         {
             return nullptr;
         }
+        const std::size_t n_embd = config.n_embd;
+        const std::size_t qkv_dim = checked_mul(3, n_embd);
+        const std::size_t ff_dim = checked_mul(4, n_embd);
+        (void)checked_mul(config.vocab, n_embd);
+        (void)checked_mul(config.context, n_embd);
+        (void)checked_mul(ff_dim, n_embd);
 
         json::Value vocab_json = json::parse(*vocab_text);
         if (!vocab_json.is_array() || vocab_json.array.size() != config.vocab)
@@ -537,31 +581,33 @@ std::unique_ptr<SentenceModel> SentenceModel::load(const std::vector<std::uint8_
             const json::Value *dtype = desc.find("dtype");
             const json::Value *shape = desc.find("shape");
             const json::Value *offsets = desc.find("data_offsets");
-            if (dtype == nullptr || !dtype->is_string() || offsets == nullptr || !offsets->is_array() ||
-                offsets->array.size() != 2)
+            if (dtype == nullptr || !dtype->is_string() || shape == nullptr || !shape->is_array() ||
+                offsets == nullptr || !offsets->is_array() || offsets->array.size() != 2)
             {
                 return nullptr;
             }
             entry.dtype = dtype->string;
-            if (shape != nullptr && shape->is_array())
+            entry.shape.reserve(shape->array.size());
+            for (const json::Value &dim : shape->array)
             {
-                for (const json::Value &dim : shape->array)
-                {
-                    entry.shape.push_back(static_cast<std::size_t>(dim.number));
-                }
+                entry.shape.push_back(parse_non_negative_size(dim, field.first + ".shape"));
             }
-            entry.off0 = static_cast<std::size_t>(offsets->array[0].number);
-            entry.off1 = static_cast<std::size_t>(offsets->array[1].number);
+            entry.off0 = parse_non_negative_size(offsets->array[0], field.first + ".data_offsets[0]");
+            entry.off1 = parse_non_negative_size(offsets->array[1], field.first + ".data_offsets[1]");
             entries.emplace(field.first, std::move(entry));
         }
 
-        auto materialize = [&](const std::string &name) -> Matrix {
+        auto materialize = [&](const std::string &name, const std::vector<std::size_t> &expected_shape) -> Matrix {
             auto it = entries.find(name);
             if (it == entries.end())
             {
                 throw std::runtime_error("missing tensor " + name);
             }
             const Entry &entry = it->second;
+            if (entry.shape != expected_shape)
+            {
+                throw std::runtime_error(name + ": unexpected tensor shape");
+            }
             Matrix matrix;
             std::size_t expected = product(entry.shape);
             if (entry.dtype == "F32")
@@ -584,13 +630,23 @@ std::unique_ptr<SentenceModel> SentenceModel::load(const std::vector<std::uint8_
             }
             else if (entry.dtype == "I8")
             {
+                if (expected_shape.size() != 2)
+                {
+                    throw std::runtime_error(name + ": quantized tensor must be 2D");
+                }
                 auto scale_it = entries.find(name + ".scale");
                 if (scale_it == entries.end())
                 {
                     throw std::runtime_error(name + ": missing scale");
                 }
-                matrix.scales = read_f32(data, data_len, scale_it->second);
-                std::size_t rows = entry.shape.empty() ? 1 : entry.shape.front();
+                const Entry &scale_entry = scale_it->second;
+                if (scale_entry.dtype != "F32" || scale_entry.shape.size() != 1 ||
+                    scale_entry.shape[0] != expected_shape[0])
+                {
+                    throw std::runtime_error(name + ": invalid scale descriptor");
+                }
+                matrix.scales = read_f32(data, data_len, scale_entry);
+                const std::size_t rows = expected_shape[0];
                 if (rows == 0 || matrix.scales.size() != rows)
                 {
                     throw std::runtime_error(name + ": scale length does not match rows");
@@ -600,13 +656,13 @@ std::unique_ptr<SentenceModel> SentenceModel::load(const std::vector<std::uint8_
                     throw std::runtime_error(name + ": offsets out of range");
                 }
                 std::size_t count = entry.off1 - entry.off0;
-                matrix.ints.resize(count);
-                std::memcpy(matrix.ints.data(), data + entry.off0, count);
-                matrix.quantized = true;
-                if (matrix.ints.size() != expected)
+                if (count != expected)
                 {
                     throw std::runtime_error(name + ": shape does not match data");
                 }
+                matrix.ints.resize(count);
+                std::memcpy(matrix.ints.data(), data + entry.off0, count);
+                matrix.quantized = true;
             }
             else
             {
@@ -615,8 +671,9 @@ std::unique_ptr<SentenceModel> SentenceModel::load(const std::vector<std::uint8_
             return matrix;
         };
 
-        auto materialize_floats = [&](const std::string &name) -> std::vector<float> {
-            Matrix matrix = materialize(name);
+        auto materialize_floats = [&](const std::string &name,
+                                      const std::vector<std::size_t> &expected_shape) -> std::vector<float> {
+            Matrix matrix = materialize(name, expected_shape);
             if (matrix.quantized)
             {
                 throw std::runtime_error(name + " is quantized but must be float");
@@ -624,45 +681,29 @@ std::unique_ptr<SentenceModel> SentenceModel::load(const std::vector<std::uint8_
             return std::move(matrix.floats);
         };
 
-        model->token_ = materialize("tok.weight");
-        model->position_ = materialize_floats("pos.weight");
+        model->token_ = materialize("tok.weight", {config.vocab, n_embd});
+        model->position_ = materialize_floats("pos.weight", {config.context, n_embd});
         model->blocks_.reserve(config.n_layer);
         for (std::size_t layer = 0; layer < config.n_layer; ++layer)
         {
             std::string prefix = "blocks." + std::to_string(layer) + ".";
             Block block;
-            block.ln1_weight = materialize_floats(prefix + "ln1.weight");
-            block.ln1_bias = materialize_floats(prefix + "ln1.bias");
-            block.qkv_weight = materialize(prefix + "qkv.weight");
-            block.qkv_bias = materialize_floats(prefix + "qkv.bias");
-            block.proj_weight = materialize(prefix + "proj.weight");
-            block.proj_bias = materialize_floats(prefix + "proj.bias");
-            block.ln2_weight = materialize_floats(prefix + "ln2.weight");
-            block.ln2_bias = materialize_floats(prefix + "ln2.bias");
-            block.fc_weight = materialize(prefix + "fc.weight");
-            block.fc_bias = materialize_floats(prefix + "fc.bias");
-            block.out_weight = materialize(prefix + "out.weight");
-            block.out_bias = materialize_floats(prefix + "out.bias");
+            block.ln1_weight = materialize_floats(prefix + "ln1.weight", {n_embd});
+            block.ln1_bias = materialize_floats(prefix + "ln1.bias", {n_embd});
+            block.qkv_weight = materialize(prefix + "qkv.weight", {qkv_dim, n_embd});
+            block.qkv_bias = materialize_floats(prefix + "qkv.bias", {qkv_dim});
+            block.proj_weight = materialize(prefix + "proj.weight", {n_embd, n_embd});
+            block.proj_bias = materialize_floats(prefix + "proj.bias", {n_embd});
+            block.ln2_weight = materialize_floats(prefix + "ln2.weight", {n_embd});
+            block.ln2_bias = materialize_floats(prefix + "ln2.bias", {n_embd});
+            block.fc_weight = materialize(prefix + "fc.weight", {ff_dim, n_embd});
+            block.fc_bias = materialize_floats(prefix + "fc.bias", {ff_dim});
+            block.out_weight = materialize(prefix + "out.weight", {n_embd, ff_dim});
+            block.out_bias = materialize_floats(prefix + "out.bias", {n_embd});
             model->blocks_.push_back(std::move(block));
         }
-        model->final_weight_ = materialize_floats("ln_f.weight");
-        model->final_bias_ = materialize_floats("ln_f.bias");
-
-        // Geometry checks: any mismatch means a malformed file, so refuse it.
-        const std::size_t n_embd = config.n_embd;
-        if (model->token_.len() != config.vocab * n_embd || model->position_.size() != config.context * n_embd ||
-            model->final_weight_.size() != n_embd || model->final_bias_.size() != n_embd)
-        {
-            return nullptr;
-        }
-        for (const Block &block : model->blocks_)
-        {
-            if (block.qkv_weight.len() != 3 * n_embd * n_embd || block.proj_weight.len() != n_embd * n_embd ||
-                block.fc_weight.len() != 4 * n_embd * n_embd || block.out_weight.len() != 4 * n_embd * n_embd)
-            {
-                return nullptr;
-            }
-        }
+        model->final_weight_ = materialize_floats("ln_f.weight", {n_embd});
+        model->final_bias_ = materialize_floats("ln_f.bias", {n_embd});
         return model;
     }
     catch (const std::exception &)
@@ -937,12 +978,18 @@ std::vector<float> SentenceModel::target_log_probs(const std::vector<float> &hid
         return out;
     }
 
-    std::vector<float> logits(active_rows.size() * vocab, 0.0f);
+    thread_local std::vector<float> logits;
+    const std::size_t needed_logits = active_rows.size() * vocab;
+    if (logits.size() < needed_logits)
+    {
+        logits.resize(needed_logits);
+    }
 #if defined(MSIME_NEURAL_AVX2)
     static const bool use_avx2 = detail::supports_avx2_fma();
     if (token_.quantized && use_avx2)
     {
-        std::vector<float> active_hidden(active_rows.size() * n_embd);
+        thread_local std::vector<float> active_hidden;
+        active_hidden.resize(active_rows.size() * n_embd);
         for (std::size_t slot = 0; slot < active_rows.size(); ++slot)
         {
             std::memcpy(&active_hidden[slot * n_embd], &hidden[active_rows[slot] * n_embd], n_embd * sizeof(float));
@@ -954,7 +1001,11 @@ std::vector<float> SentenceModel::target_log_probs(const std::vector<float> &hid
 #endif
     {
         // The scalar path widens one vocabulary row once for all active rows.
-        std::vector<float> scratch(token_.quantized ? n_embd : 0, 0.0f);
+        thread_local std::vector<float> scratch;
+        if (token_.quantized && scratch.size() < n_embd)
+        {
+            scratch.resize(n_embd);
+        }
         for (std::size_t id = 0; id < vocab; ++id)
         {
             const float *weights;
@@ -996,6 +1047,11 @@ std::vector<float> SentenceModel::target_log_probs(const std::vector<float> &hid
             sum += std::exp(source[id] - highest);
         }
         out[row] = source[targets[row]] - (highest + std::log(sum));
+    }
+    constexpr std::size_t kMaxRetainedLogitFloats = 4u * 1024u * 1024u;
+    if (logits.capacity() > kMaxRetainedLogitFloats && needed_logits <= kMaxRetainedLogitFloats)
+    {
+        std::vector<float>().swap(logits);
     }
     return out;
 }
@@ -1087,17 +1143,27 @@ std::vector<double> SentenceModel::score_sentences(const std::string &context,
         }
     }
 
-    std::vector<float> scored;
+    std::shared_ptr<const PrefixCache> prefix;
     {
         std::lock_guard<std::mutex> lock(cache_mutex_);
-        if (cached_tokens_ != head)
+        if (cached_prefix_ && cached_tokens_ == head)
         {
-            cached_prefix_ = build_prefix(head);
-            cached_tokens_ = head;
+            prefix = cached_prefix_;
         }
-        std::vector<float> hidden = forward(flat, batch, width, &cached_prefix_, nullptr);
-        scored = target_log_probs(hidden, batch * width, targets);
     }
+    if (!prefix)
+    {
+        auto built = std::make_shared<PrefixCache>(build_prefix(head));
+        {
+            std::lock_guard<std::mutex> lock(cache_mutex_);
+            cached_tokens_ = head;
+            cached_prefix_ = built;
+        }
+        prefix = std::move(built);
+    }
+
+    std::vector<float> hidden = forward(flat, batch, width, prefix.get(), nullptr);
+    std::vector<float> scored = target_log_probs(hidden, batch * width, targets);
 
     std::vector<double> out(batch, 0.0);
     for (std::size_t row = 0; row < batch; ++row)

@@ -1,3 +1,4 @@
+#include "settings/native/native_page_help_widgets.h"
 #include "settings/native/native_page_voice_fields.h"
 
 #include "ai/jev_client.h"
@@ -32,13 +33,21 @@ const std::map<std::string, ProviderDefaults> &Defaults()
         {"openai", {"https://api.openai.com/v1/chat/completions", "gpt-4o-mini"}},
         {"siliconflow", {"https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen3-8B"}},
         {"groq", {"https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b"}},
+        {"minimax", {"https://api.minimax.cn/v1/chat/completions", "MiniMax-M3.1-Flash-Preview"}},
+        {"moonshot", {"https://api.moonshot.cn/v1/chat/completions", "kimi-k2-0905-preview"}},
+        {"zhipu", {"https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4-flash"}},
+        {"dashscope", {"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus"}},
+        {"volcengine", {"https://ark.cn-beijing.volces.com/api/v3/chat/completions", "doubao-seed-1.6-flash"}},
+        {"openrouter", {"https://openrouter.ai/api/v1/chat/completions", "openrouter/auto"}},
         {"custom", {"", ""}},
         {"jev", {Jev::kEndpoint, Jev::kModel}},
     };
     return defaults;
 }
 
-const std::vector<std::string> kProviders = {"local", "deepseek", "openai", "siliconflow", "groq", "custom", "jev"};
+const std::vector<std::string> kProviders = {"local",      "deepseek", "openai", "siliconflow", "groq",
+                                             "minimax",    "moonshot", "zhipu",  "dashscope",   "volcengine",
+                                             "openrouter", "custom",   "jev"};
 
 std::string EndpointForStorage(const std::string &provider, const std::string &value)
 {
@@ -262,6 +271,11 @@ class ModelCombo : public msimeui::Visual
         AdoptChild(input_);
         list_ = std::make_shared<ModelList>(this);
         popup_ = std::make_shared<ModelPopup>(list_);
+    }
+
+    ~ModelCombo() override
+    {
+        Close();
     }
 
     std::shared_ptr<InputBox> Input() const
@@ -502,18 +516,18 @@ std::vector<Preset> FallbackPresets()
         "translation, "
         "without notes, quotes or Markdown. ";
     return {
-        {"daily", L"????",
+        {"daily", L"日常交流",
          base + "Use natural conversational English and preserve the original tone. Avoid literal, mechanical, or "
                 "Chinese-style English; use idiomatic English."},
-        {"casual", L"????",
+        {"casual", L"口语模式",
          base + "Use natural, concise casual English for social media and everyday chat: casual but grammatically "
                 "correct, with normal English capitalization including a capital I. Avoid forced slang. Preserve the "
                 "exact spelling and case of URLs, email addresses, code, handles and case-sensitive identifiers. "
                 "Avoid literal, mechanical, or Chinese-style English; use idiomatic English."},
-        {"academic", L"????",
+        {"academic", L"学术科研",
          base + "Use precise academic English and standard terminology; do not strengthen claims. Avoid literal, "
                 "mechanical, or Chinese-style English; use idiomatic English."},
-        {"creative", L"????",
+        {"creative", L"写作创作",
          base + "Preserve imagery and voice with natural rhythm, but do not invent details. Avoid literal, mechanical, "
                 "or Chinese-style English; use idiomatic English."},
     };
@@ -840,6 +854,12 @@ struct AiPage : std::enable_shared_from_this<AiPage>
                                                      {"openai", L"OpenAI"},
                                                      {"siliconflow", L"SiliconFlow"},
                                                      {"groq", L"Groq"},
+                                                     {"minimax", L"MiniMax"},
+                                                     {"moonshot", L"Moonshot (Kimi)"},
+                                                     {"zhipu", L"智谱 AI"},
+                                                     {"dashscope", L"通义千问 (DashScope)"},
+                                                     {"volcengine", L"火山方舟 (豆包)"},
+                                                     {"openrouter", L"OpenRouter"},
                                                      {"custom", L"Custom"},
                                                      {"jev", L"Jev (TypeSafe)"}}));
             providerDropdown->SetOnChanged(
@@ -984,17 +1004,11 @@ struct AiPage : std::enable_shared_from_this<AiPage>
     }
 };
 
-std::vector<std::shared_ptr<AiPage>> &KeepAlive()
-{
-    static std::vector<std::shared_ptr<AiPage>> pages;
-    return pages;
-}
 } // namespace
 
 VisualPtr BuildAiPage(PageContext &context)
 {
     auto page = std::make_shared<AiPage>(context);
-    KeepAlive().push_back(page);
-    return page->Build();
+    return std::make_shared<OwnerBox>(page->Build(), page);
 }
 } // namespace native_settings

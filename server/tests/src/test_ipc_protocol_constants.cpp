@@ -10,11 +10,11 @@
 TEST_CASE(ipc_reverse_pipes_buffer_multiple_complete_frames)
 {
     REQUIRE(FANY_IME_TO_TSF_PIPE_FRAME_CAPACITY >= 64);
-    REQUIRE(FANY_IME_TO_TSF_WORKER_PIPE_FRAME_CAPACITY >= 16);
+    REQUIRE(FANY_IME_TO_TSF_WORKER_PIPE_FRAME_CAPACITY >= 128);
     REQUIRE(sizeof(FanyImeNamedpipeDataToTsf) * FANY_IME_TO_TSF_PIPE_FRAME_CAPACITY >=
             sizeof(FanyImeNamedpipeDataToTsf) * 64);
     REQUIRE(sizeof(FanyImeNamedpipeDataToTsfWorkerThread) * FANY_IME_TO_TSF_WORKER_PIPE_FRAME_CAPACITY >=
-            sizeof(FanyImeNamedpipeDataToTsfWorkerThread) * 16);
+            sizeof(FanyImeNamedpipeDataToTsfWorkerThread) * 128);
 }
 
 TEST_CASE(tsf_diagnostic_batches_have_a_bounded_versioned_frame)
@@ -73,6 +73,9 @@ TEST_CASE(ipc_pipe_ready_is_a_distinct_server_reply)
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::EnumerationCommaKeysChanged, 38u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::HorizontalArrowSelectionChanged, 39u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::OutputLanguageChanged, 40u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::SentenceTranslationChanged, 41u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::SentenceTranslationReady, 42u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::SentenceTranslationFailed, 43u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::MaxKnown, 43u);
     REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::FocusSessionReady >
             Global::DataFromServerMsgTypeToTsfWorkerThread::PagingCommaPeriodChanged);

@@ -41,9 +41,7 @@ struct Registrar
 #define REQUIRE_EQ(lhs, rhs)                                                                                           \
     do                                                                                                                 \
     {                                                                                                                  \
-        const auto &_lhs = (lhs);                                                                                      \
-        const auto &_rhs = (rhs);                                                                                      \
-        if (!(_lhs == _rhs))                                                                                           \
+        if (!((lhs) == (rhs)))                                                                                         \
         {                                                                                                              \
             throw std::runtime_error("Requirement failed: " #lhs " == " #rhs);                                         \
         }                                                                                                              \

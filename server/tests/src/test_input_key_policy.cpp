@@ -574,3 +574,79 @@ TEST_CASE(temporary_japanese_key_route_excludes_paging_and_word_conversion)
     REQUIRE_EQ(ResolveCompositionCaret(1, "Rko", "ko", true), std::size_t(1));
     REQUIRE_EQ(ResolveCompositionCaret(0, "R", "", true), std::size_t(0));
 }
+
+TEST_CASE(sentence_punctuation_never_hijacks_paging_separators_helpcodes_or_word_to_char)
+{
+    using namespace FanyImeIpc;
+    // Ordinary punctuation in sentence mode is allowed.
+    REQUIRE(IsSentencePunctuationAllowed(true, false, false, false, false, false, false, false, false, 0));
+    // Disabled sentence mode never allows sentence punctuation.
+    REQUIRE(!IsSentencePunctuationAllowed(false, false, false, false, false, false, false, false, false, 0));
+    // Active paging (- / = / , / . / [ / ]) must never be hijacked.
+    REQUIRE(!IsSentencePunctuationAllowed(true, true, false, false, false, false, false, false, false, 0));
+    // Manual pinyin separator (') must never be hijacked.
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, true, false, false, false, false, false, false, 0));
+    // Microsoft Shuangpin ';' (ing) must never be hijacked.
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, false, true, false, false, false, false, false, 0));
+    // Mid-sentence / end helpcode marker (` or ;) must never be hijacked.
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, false, false, true, false, false, false, false, 0));
+    // Direct helpcode slash (/) must never be hijacked.
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, false, false, false, true, false, false, false, 0));
+    // T-mode and V-mode input keys and V-mode Shift+digit selection must never be hijacked.
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, false, false, false, false, true, false, false, 0));
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, false, false, false, false, false, true, false, 0));
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, false, false, false, false, false, false, true, 0));
+    // Word-to-character extraction ([ / ] or - / =) must never be hijacked.
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, false, false, false, false, false, false, false, -1));
+    REQUIRE(!IsSentencePunctuationAllowed(true, false, false, false, false, false, false, false, false, 1));
+}
+
+TEST_CASE(sentence_uppercase_abbreviation_only_runs_when_raw_is_empty)
+{
+    using namespace FanyImeIpc;
+    // Sentence buffer has selected Chinese and no active raw spelling -> Shift+A..Z appends acronym.
+    REQUIRE(ShouldRouteSentenceUppercaseAbbreviation(true, true, false, 'C', kModifierShift, L'C'));
+    // CapsLock+A..Z with no modifiers also appends when raw is empty.
+    REQUIRE(ShouldRouteSentenceUppercaseAbbreviation(true, true, false, 'P', 0, L'P'));
+    // Active raw input (Shuangpin uppercase helpcode or mixed-case English like iPhone) must NOT be hijacked.
+    REQUIRE(!ShouldRouteSentenceUppercaseAbbreviation(true, true, true, 'P', kModifierShift, L'P'));
+    REQUIRE(!ShouldRouteSentenceUppercaseAbbreviation(true, false, true, 'P', kModifierShift, L'P'));
+    // No selected Chinese word -> never hijack.
+    REQUIRE(!ShouldRouteSentenceUppercaseAbbreviation(true, false, false, 'A', kModifierShift, L'A'));
+    // Ctrl/Alt modifiers or lowercase letter -> never hijack.
+    REQUIRE(!ShouldRouteSentenceUppercaseAbbreviation(true, true, false, 'C', kModifierControl | kModifierShift, L'C'));
+    REQUIRE(!ShouldRouteSentenceUppercaseAbbreviation(true, true, false, 'c', 0, L'c'));
+    REQUIRE(!ShouldRouteSentenceUppercaseAbbreviation(false, true, false, 'C', kModifierShift, L'C'));
+}
+
+TEST_CASE(fit_create_word_pipe_payload_enforces_capacity_and_preserves_authoritative_fields)
+{
+    using namespace FanyImeIpc;
+    // Normal short payload stays intact.
+    const std::wstring normal = FitCreateWordPipePayload(L"hao", L"ni", L"nihao", 199, L"\t3");
+    REQUIRE_EQ(normal, std::wstring(L"hao\tni\tnihao\t3"));
+
+    // Long 80-char word + 14-char raw + 105-char preedit + caret suffix would be 205 > 199.
+    const std::wstring raw(14, L'a');
+    const std::wstring word(80, static_cast<wchar_t>(0x4F60));
+    const std::wstring preedit = word + std::wstring(25, L'b');
+    const std::wstring caret = L"\t14";
+    const std::wstring fitted = FitCreateWordPipePayload(raw, word, preedit, 199, caret);
+    REQUIRE(fitted.size() <= 199u);
+    // Authoritative fields remaining_raw, word, and caret suffix must be preserved verbatim.
+    REQUIRE(fitted.rfind(raw + L"\t" + word + L"\t", 0) == 0u);
+    REQUIRE(fitted.size() >= caret.size());
+    REQUIRE(fitted.compare(fitted.size() - caret.size(), caret.size(), caret) == 0);
+
+    // Surrogate-pair boundary safety on preedit tail clipping (UTF-16 low surrogate skipped cleanly).
+    std::wstring surrogate_preedit(50, L'x');
+    surrogate_preedit.push_back(static_cast<wchar_t>(0xD83D));
+    surrogate_preedit.push_back(static_cast<wchar_t>(0xDE00));
+    surrogate_preedit.append(4, L'z');
+    // fixed_size = 10 + 1 + 10 + 1 = 22; max_chars = 28 -> avail = 6 -> ellipsis (1) + 5 tail units.
+    // Tail of length 5 would land on 0xDE00 (low surrogate), so it skips forward by 1 to avoid a lone low surrogate.
+    const std::wstring clipped =
+        FitCreateWordPipePayload(std::wstring(10, L'r'), std::wstring(10, L'w'), surrogate_preedit, 28);
+    REQUIRE(clipped.size() <= 28u);
+    REQUIRE(clipped.find(static_cast<wchar_t>(0xDE00)) == std::wstring::npos);
+}

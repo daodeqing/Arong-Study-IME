@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "config/ime_config.h"
+#include "config/ime_config_internal.h"
 #include "tests/includes/test_framework.h"
 #include <type_traits>
 #include <fstream>
@@ -554,4 +555,104 @@ TEST_CASE(shipped_credentials_survive_template_upgrade)
         REQUIRE_EQ(merged["ai_assistant"]["token"].value_or(std::string()), std::string("real-ai"));
         REQUIRE_EQ(merged["ai_assistant"]["token_openai"].value_or(std::string()), std::string("real-ai-openai"));
     }
+}
+
+TEST_CASE(shipped_config_templates_have_key_type_and_default_parity)
+{
+    std::ifstream default_in(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(default_in));
+    const std::string default_text((std::istreambuf_iterator<char>(default_in)), {});
+
+    const auto working_path =
+        std::filesystem::path(MSIME_DEFAULT_CONFIG_PATH).parent_path().parent_path().parent_path() /
+        "server/assets/config/config.toml";
+    std::ifstream working_in(working_path, std::ios::binary);
+    REQUIRE(static_cast<bool>(working_in));
+    const std::string working_text((std::istreambuf_iterator<char>(working_in)), {});
+
+    const toml::table default_tbl = toml::parse(default_text);
+    const toml::table working_tbl = toml::parse(working_text);
+    REQUIRE_EQ(default_tbl.size(), working_tbl.size());
+    for (const auto &[section_key, default_section_node] : default_tbl)
+    {
+        const auto *default_section = default_section_node.as_table();
+        const auto *working_section = working_tbl[section_key.str()].as_table();
+        REQUIRE(default_section != nullptr);
+        REQUIRE(working_section != nullptr);
+        REQUIRE_EQ(default_section->size(), working_section->size());
+        for (const auto &[k, default_val] : *default_section)
+        {
+            const toml::node *working_val = working_section->get(k.str());
+            REQUIRE(working_val != nullptr);
+            REQUIRE(default_val.type() == working_val->type());
+            if (default_val.is_string())
+            {
+                REQUIRE_EQ(default_val.as_string()->get(), working_val->as_string()->get());
+            }
+            else if (default_val.is_boolean())
+            {
+                REQUIRE_EQ(default_val.as_boolean()->get(), working_val->as_boolean()->get());
+            }
+            else if (default_val.is_integer())
+            {
+                REQUIRE_EQ(default_val.as_integer()->get(), working_val->as_integer()->get());
+            }
+            else if (default_val.is_floating_point())
+            {
+                REQUIRE_EQ(default_val.as_floating_point()->get(), working_val->as_floating_point()->get());
+            }
+        }
+    }
+}
+
+TEST_CASE(toml_scanner_ignores_commented_headers_and_multiline_strings)
+{
+    std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(input));
+    const std::string installed((std::istreambuf_iterator<char>(input)), {});
+
+    // Real config.default.toml mentions [translation] inside a comment under [association].
+    // Inserting a new key under [translation] must land in the real [translation] section.
+    std::string inserted = installed;
+    REQUIRE(ime_config_detail::InsertTomlValuePreservingFormatting(inserted, "translation", "probe_key", "\"ok\""));
+    const toml::table parsed_inserted = toml::parse(inserted);
+    REQUIRE_EQ(parsed_inserted["translation"]["probe_key"].value_or(std::string()), std::string("ok"));
+    REQUIRE(!parsed_inserted["association"]["probe_key"]);
+
+    // A fake section header inside a multiline basic/literal string must never fool section lookup.
+    std::string updated = "[ai_assistant]\n"
+                          "prompt_custom_1 = \"\"\"\n"
+                          "line 1\n"
+                          "[translation]\n"
+                          "provider = \"fake\"\n"
+                          "\"\"\"\n"
+                          "provider = \"deepseek\"\n"
+                          "\n"
+                          "[translation]\n"
+                          "provider = \"tencent\"\n";
+    REQUIRE(ime_config_detail::ReplaceTomlValuePreservingFormatting(updated, "translation", "provider", "\"ai\""));
+    const toml::table parsed_multi = toml::parse(updated);
+    REQUIRE_EQ(parsed_multi["translation"]["provider"].value_or(std::string()), std::string("ai"));
+    REQUIRE_EQ(parsed_multi["ai_assistant"]["provider"].value_or(std::string()), std::string("deepseek"));
+    REQUIRE(parsed_multi["ai_assistant"]["prompt_custom_1"].value_or(std::string()).find("provider = \"fake\"") !=
+            std::string::npos);
+
+    // Control characters 0x00-0x1F and 0x7F must be escaped cleanly as valid TOML basic string sequences.
+    std::string raw_ctrl("A");
+    raw_ctrl.push_back('\x00');
+    raw_ctrl.push_back('\x01');
+    raw_ctrl.push_back('\x08');
+    raw_ctrl.push_back('\x0C');
+    raw_ctrl.push_back('\x1F');
+    raw_ctrl.push_back('\x7F');
+    raw_ctrl += "Z";
+    const std::string escaped = ime_config_detail::EscapeTomlBasicString(raw_ctrl);
+    REQUIRE(escaped.find("\\u0000") != std::string::npos);
+    REQUIRE(escaped.find("\\u0001") != std::string::npos);
+    REQUIRE(escaped.find("\\b") != std::string::npos);
+    REQUIRE(escaped.find("\\f") != std::string::npos);
+    REQUIRE(escaped.find("\\u001f") != std::string::npos);
+    REQUIRE(escaped.find("\\u007f") != std::string::npos);
+    const toml::table parsed_ctrl = toml::parse("[s]\nv = " + escaped + "\n");
+    REQUIRE_EQ(parsed_ctrl["s"]["v"].value_or(std::string()), raw_ctrl);
 }

@@ -63,6 +63,7 @@ HRESULT CCompartment::_GetCompartmentBOOL(_Out_ BOOL &flag)
     if ((hr = _GetCompartment(&pCompartment)) == S_OK)
     {
         VARIANT var;
+        VariantInit(&var);
         if ((hr = pCompartment->GetValue(&var)) == S_OK)
         {
             if (var.vt == VT_I4) // Even VT_EMPTY, GetValue() can succeed
@@ -74,6 +75,7 @@ HRESULT CCompartment::_GetCompartmentBOOL(_Out_ BOOL &flag)
                 hr = S_FALSE;
             }
         }
+        VariantClear(&var);
         pCompartment->Release();
     }
 
@@ -116,6 +118,7 @@ HRESULT CCompartment::_GetCompartmentDWORD(_Out_ DWORD &dw)
     if (SUCCEEDED(hr))
     {
         VARIANT var;
+        VariantInit(&var);
         if ((hr = pCompartment->GetValue(&var)) == S_OK)
         {
             if (var.vt == VT_I4) // Even VT_EMPTY, GetValue() can succeed
@@ -127,6 +130,7 @@ HRESULT CCompartment::_GetCompartmentDWORD(_Out_ DWORD &dw)
                 hr = S_FALSE;
             }
         }
+        VariantClear(&var);
         pCompartment->Release();
     }
 
@@ -242,7 +246,7 @@ STDAPI CCompartmentEventSink::QueryInterface(REFIID riid, _Outptr_ void **ppvObj
 
 STDAPI_(ULONG) CCompartmentEventSink::AddRef()
 {
-    return ++_refCount;
+    return static_cast<ULONG>(InterlockedIncrement(&_refCount));
 }
 
 //+---------------------------------------------------------------------------
@@ -253,16 +257,16 @@ STDAPI_(ULONG) CCompartmentEventSink::AddRef()
 
 STDAPI_(ULONG) CCompartmentEventSink::Release()
 {
-    LONG cr = --_refCount;
+    LONG cr = InterlockedDecrement(&_refCount);
 
-    assert(_refCount >= 0);
+    assert(cr >= 0);
 
-    if (_refCount == 0)
+    if (cr == 0)
     {
         delete this;
     }
 
-    return cr;
+    return static_cast<ULONG>(cr);
 }
 
 //+---------------------------------------------------------------------------

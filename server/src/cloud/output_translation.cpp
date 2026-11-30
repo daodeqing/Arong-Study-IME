@@ -4,6 +4,7 @@
 #include "config/ime_config.h"
 #include "ipc/output_language_policy.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -25,7 +26,7 @@ struct WorkerState
     std::mutex mutex;
     std::condition_variable wake;
     std::thread worker;
-    bool running = false;
+    std::atomic<bool> running{false};
     std::deque<Job> batches;
     std::unordered_set<std::string> pending;
     OutputTranslation::TranslationCache cache;
@@ -51,7 +52,8 @@ void TranslateBatch(const Job &job)
     std::vector<std::string> translated;
     try
     {
-        translated = AiTranslation::TextTranslateBatch(job.config, job.candidates, "zh", "en");
+        translated = AiTranslation::TextTranslateBatch(job.config, job.candidates, "zh", "en",
+                                                       [] { return !g_state.running.load(std::memory_order_acquire); });
     }
     catch (...)
     {
@@ -59,6 +61,8 @@ void TranslateBatch(const Job &job)
             Forget(job.config, candidate);
         return;
     }
+    if (!g_state.running.load(std::memory_order_acquire))
+        return;
     for (size_t i = 0; i < job.candidates.size(); ++i)
     {
         if (i < translated.size() && OutputLanguagePolicy::IsEnglishTranslation(translated[i]))
@@ -79,8 +83,9 @@ void WorkerLoop()
         Job job;
         {
             std::unique_lock lock(g_state.mutex);
-            g_state.wake.wait(lock, [] { return !g_state.running || !g_state.batches.empty(); });
-            if (!g_state.running)
+            g_state.wake.wait(
+                lock, [] { return !g_state.running.load(std::memory_order_acquire) || !g_state.batches.empty(); });
+            if (!g_state.running.load(std::memory_order_acquire))
                 return;
             job = std::move(g_state.batches.front());
             g_state.batches.pop_front();
@@ -95,9 +100,9 @@ namespace OutputTranslation
 void Start()
 {
     std::lock_guard lock(g_state.mutex);
-    if (g_state.running)
+    if (g_state.running.load(std::memory_order_acquire))
         return;
-    g_state.running = true;
+    g_state.running.store(true, std::memory_order_release);
     g_state.worker = std::thread(WorkerLoop);
 }
 
@@ -105,9 +110,9 @@ void Stop()
 {
     {
         std::lock_guard lock(g_state.mutex);
-        if (!g_state.running)
+        if (!g_state.running.load(std::memory_order_acquire))
             return;
-        g_state.running = false;
+        g_state.running.store(false, std::memory_order_release);
         g_state.batches.clear();
         g_state.pending.clear();
     }
@@ -127,7 +132,7 @@ void Request(std::vector<std::string> candidates)
     if (config.provider != "local" || !AiTranslation::IsUsableConfig(config))
         return;
     std::lock_guard lock(g_state.mutex);
-    if (!g_state.running)
+    if (!g_state.running.load(std::memory_order_acquire))
         return;
     std::vector<std::string> batch;
     for (auto &candidate : candidates)

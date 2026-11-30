@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -76,6 +77,7 @@ class GramDb
     // 不校验：魔数加边界检查已足够。文件来源与字节摘要由下载器记录，见
     // server/src/settings/collocation_model.cpp。
     bool open(const std::filesystem::path &file);
+    void close();
 
     bool valid() const
     {
@@ -104,8 +106,10 @@ class GramDb
     // commonPrefixSearch。context_encoded 必须是 encode() 的产物。
     int lookup(const char *context_encoded, const std::string &word_encoded, Match *results) const;
 
+#ifdef _WIN32
     void *file_handle_ = nullptr; // HANDLE，按 void* 存避免在头文件拉 Windows.h
     void *mapping_handle_ = nullptr;
+#endif
     const char *view_ = nullptr;
     size_t view_bytes_ = 0;
     uint32_t array_size_ = 0;

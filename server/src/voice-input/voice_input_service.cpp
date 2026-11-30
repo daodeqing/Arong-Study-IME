@@ -4,6 +4,7 @@
 #include <limits>
 
 #include "voice_input_service.h"
+#include "ai/bearer_auth_header.h"
 #include "config/ime_config.h"
 #include "doubao_asr_client.h"
 #include "log/candidate_diag_log.h"
@@ -517,6 +518,9 @@ RecognitionResult Recognize(const std::vector<float> &samples, const VoiceInputC
     const std::string asr_token = VoiceInput::ResolveAsrToken(config);
     if (asr_token.empty() || config.asr_endpoint.empty())
         return {{}, "ASR Token 或接口地址为空。"};
+    const auto authorization = BearerAuthHeader::ForToken(asr_token);
+    if (!authorization)
+        return {{}, "ASR Token 包含非法字符。"};
     const std::string model_name = VoiceInput::ResolveAsrModel(config);
     if (model_name.empty())
         return {{}, "ASR 模型名为空。"};
@@ -547,7 +551,7 @@ RecognitionResult Recognize(const std::vector<float> &samples, const VoiceInputC
         if (!curl)
             return {{}, "无法初始化网络请求。"};
         curl_slist *headers = nullptr;
-        headers = curl_slist_append(headers, ("Authorization: Bearer " + asr_token).c_str());
+        headers = curl_slist_append(headers, authorization->c_str());
         // Some gateways 500 on libcurl's default Expect: 100-continue.
         headers = curl_slist_append(headers, "Expect:");
         headers = curl_slist_append(headers, ("Content-Type: " + payload.content_type).c_str());
@@ -613,6 +617,9 @@ std::string Polish(const std::string &text, const VoiceInputConfig &config)
     if (!ShouldPolish(text, config))
         return text;
     const std::string polish_token = VoiceInput::ResolvePolishToken(config);
+    const auto authorization = BearerAuthHeader::ForToken(polish_token);
+    if (!authorization)
+        return text;
     std::string payload;
     try
     {
@@ -628,7 +635,7 @@ std::string Polish(const std::string &text, const VoiceInputConfig &config)
     std::string response;
     curl_slist *headers = nullptr;
     headers = curl_slist_append(headers, "Content-Type: application/json");
-    headers = curl_slist_append(headers, ("Authorization: Bearer " + polish_token).c_str());
+    headers = curl_slist_append(headers, authorization->c_str());
     curl_easy_setopt(curl, CURLOPT_URL, config.polish_endpoint.c_str());
     NetworkProxy::ApplyToCurl(curl);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -1199,7 +1206,6 @@ bool VoiceInput::Initialize()
 {
     if (g_initialized)
         return true;
-    curl_global_init(CURL_GLOBAL_DEFAULT);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     if (!g_overlay.init(instance, [](WaveOverlay::Action action) {
             if (action == WaveOverlay::Action::Cancel)
@@ -1339,7 +1345,5 @@ void VoiceInput::Shutdown()
     g_ralt_lock_mode = false;
     if (release_ralt)
         ForceReleaseRAlt();
-    if (g_initialized)
-        curl_global_cleanup();
     g_initialized = false;
 }

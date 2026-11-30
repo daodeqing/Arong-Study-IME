@@ -36,20 +36,32 @@ D2D1_COLOR_F Mix(D2D1_COLOR_F color, float amount)
     return color;
 }
 
-std::map<UINT_PTR, std::function<void()>> &Timeouts()
+struct TimeoutEntry
 {
-    static std::map<UINT_PTR, std::function<void()>> timeouts;
+    HWND hwnd = nullptr;
+    std::function<void()> callback;
+};
+
+std::map<UINT_PTR, TimeoutEntry> &Timeouts()
+{
+    static std::map<UINT_PTR, TimeoutEntry> timeouts;
     return timeouts;
 }
 
-void CALLBACK TimeoutProc(HWND, UINT, UINT_PTR id, DWORD)
+UINT_PTR &NextTimeoutId()
 {
-    KillTimer(nullptr, id);
+    static UINT_PTR next = 0x7200;
+    return next;
+}
+
+void CALLBACK TimeoutProc(HWND hwnd, UINT, UINT_PTR id, DWORD)
+{
+    KillTimer(hwnd, id);
     auto &timeouts = Timeouts();
     const auto it = timeouts.find(id);
     if (it == timeouts.end())
         return;
-    auto callback = std::move(it->second);
+    auto callback = std::move(it->second.callback);
     timeouts.erase(it);
     if (callback)
         callback();
@@ -912,11 +924,17 @@ void StatusText::Clear()
     SetVisible(false);
 }
 
-UINT_PTR SetTimeout(UINT ms, std::function<void()> callback)
+UINT_PTR SetTimeout(HWND hwnd, UINT ms, std::function<void()> callback)
 {
-    const UINT_PTR id = SetTimer(nullptr, 0, ms, &TimeoutProc);
-    if (id)
-        Timeouts()[id] = std::move(callback);
+    if (!hwnd)
+        return 0;
+    const UINT_PTR id = NextTimeoutId()++;
+    Timeouts()[id] = {hwnd, std::move(callback)};
+    if (SetTimer(hwnd, id, ms, &TimeoutProc) == 0)
+    {
+        Timeouts().erase(id);
+        return 0;
+    }
     return id;
 }
 
@@ -924,8 +942,13 @@ void CancelTimeout(UINT_PTR id)
 {
     if (!id)
         return;
-    KillTimer(nullptr, id);
-    Timeouts().erase(id);
+    auto &timeouts = Timeouts();
+    const auto it = timeouts.find(id);
+    if (it != timeouts.end())
+    {
+        KillTimer(it->second.hwnd, id);
+        timeouts.erase(it);
+    }
 }
 
 CredentialTest::CredentialTest(PageContext &context, std::shared_ptr<PlainButton> button,
@@ -935,8 +958,15 @@ CredentialTest::CredentialTest(PageContext &context, std::shared_ptr<PlainButton
       readConfig_(std::move(readConfig))
 {
     idleLabel_ = button_->Text();
-    button_->SetOnClick([this]() { Start(); });
-    context.OnMessage("apiCredentialTestResult", [this](const Json &message) {
+    std::weak_ptr<bool> alive = alive_;
+    button_->SetOnClick([this, alive]() {
+        if (alive.expired())
+            return;
+        Start();
+    });
+    context.OnMessage("apiCredentialTestResult", [this, alive](const Json &message) {
+        if (alive.expired())
+            return;
         if (pendingId_.empty() || message.value("requestId", std::string()) != pendingId_)
             return;
         const bool configMatches = pendingService_ == service_() && pendingSnapshot_ == readConfig_();
@@ -950,6 +980,13 @@ CredentialTest::CredentialTest(PageContext &context, std::shared_ptr<PlainButton
     });
 }
 
+CredentialTest::~CredentialTest()
+{
+    CancelTimeout(timer_);
+    timer_ = 0;
+    alive_.reset();
+}
+
 void CredentialTest::Start()
 {
     if (!pendingId_.empty())
@@ -958,7 +995,10 @@ void CredentialTest::Start()
     pendingService_ = service_();
     pendingSnapshot_ = readConfig_();
     const std::string requestId = pendingId_;
-    timer_ = SetTimeout(30000, [this, requestId]() {
+    std::weak_ptr<bool> alive = alive_;
+    timer_ = SetTimeout(context_->host.Hwnd(), 30000, [this, alive, requestId]() {
+        if (alive.expired())
+            return;
         timer_ = 0;
         if (pendingId_ != requestId)
             return;

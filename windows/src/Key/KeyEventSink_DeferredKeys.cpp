@@ -165,7 +165,8 @@ void ApplyDeferredKeyState(DeferredShadowState &shadow, const _KEYSTROKE_STATE &
         // does not reset a user's punctuation choice either.
         if (shadow.imeOpen != wasImeOpen)
         {
-            shadow.punctuationOpen = Global::ResolveFollowedPunctuationOpen(shadow.imeOpen) != FALSE;
+            shadow.punctuationOpen =
+                Global::ResolveFollowedPunctuationOpen(shadow.imeOpen, shadow.outputLanguageEnglish) != FALSE;
         }
         clearComposition();
         break;
@@ -305,7 +306,7 @@ void CMetasequoiaIME::_EnsureDeferredKeyProjection()
     _deferredProjectedImeOpen = _pCompositionProcessorEngine && _pThreadMgr &&
                                 _pCompositionProcessorEngine->GetIMEMode(_pThreadMgr, _tfClientId) != FALSE;
     _deferredProjectedJapaneseMode = Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed);
-    _deferredProjectedOutputLanguageEnglish = _optimisticOutputLanguagePending
+    _deferredProjectedOutputLanguageEnglish = _optimisticOutputLanguagePendingCount > 0
                                                   ? _optimisticOutputLanguageEnglish
                                                   : Global::OutputLanguageEnglish.load(std::memory_order_relaxed);
     _deferredProjectedTemporaryJapanesePolicy = GetTemporaryJapanesePolicy();
@@ -468,16 +469,21 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
 
     // 同上：译文上屏（Ctrl+Enter 高亮那条、Ctrl+数字指定序号那条）也要在这条 Ctrl/Alt 拦截之前
     // 分类，否则这颗键会被交还给应用。
-    const bool projectedCandidateActive =
-        _deferredKeyProjectionValid ? _deferredProjectedCandidateActive : (_candidateMode == CANDIDATE_ORIGINAL);
+    // Normal typing uses CANDIDATE_INCREMENTAL rather than CANDIDATE_ORIGINAL;
+    // distinguish "candidate list present" (used by Ctrl+Enter/Ctrl+1..9,
+    // sentence live-composition, and horizontal arrows) from CANDIDATE_ORIGINAL.
     const bool projectedInputActive = _deferredKeyProjectionValid
                                           ? _deferredProjectedInputLength > 0
                                           : _pCompositionProcessorEngine->GetVirtualKeyLength() > 0;
+    const bool projectedCandidateListPresent =
+        _deferredKeyProjectionValid
+            ? (_deferredProjectedCandidateActive || _deferredProjectedInputLength > 0)
+            : (_candidateMode != CANDIDATE_NONE || _pCompositionProcessorEngine->GetVirtualKeyLength() > 0);
     const auto sentenceRawLength = _deferredKeyProjectionValid ? _deferredProjectedInputLength
                                                                : _pCompositionProcessorEngine->GetVirtualKeyLength();
     const bool sentenceInput = SentenceTranslationKeyPolicy::HasLiveComposition(
         static_cast<std::uint32_t>(sentenceRawLength), !GlobalIme::word_for_creating_word.empty(),
-        projectedCandidateActive);
+        projectedCandidateListPresent);
     const bool windowsKey = (GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000);
     if (projectedImeOpen && !_IsKeyboardDisabled() &&
         SentenceTranslationKeyPolicy::KeepsPinyinChannel(IsSentenceTranslationEnabled(), sentenceInput, *classifiedCode,
@@ -506,8 +512,8 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
         return true;
     }
     if (projectedImeOpen && !_IsKeyboardDisabled() &&
-        ((projectedCandidateActive && (IsTranslationCommitShortcut(*classifiedCode, capturedModifiers) ||
-                                       IsTranslationDigitShortcut(*classifiedCode, capturedModifiers))) ||
+        ((projectedCandidateListPresent && (IsTranslationCommitShortcut(*classifiedCode, capturedModifiers) ||
+                                            IsTranslationDigitShortcut(*classifiedCode, capturedModifiers))) ||
          (!_serverUnavailableFallbackActive && projectedInputActive &&
           IsPinyinCommitShortcut(*classifiedCode, capturedModifiers))))
     {
@@ -729,14 +735,12 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
         case VK_ESCAPE:
             return setKeyState(CATEGORY_CANDIDATE, FUNCTION_CANCEL);
         case VK_LEFT:
-            // 与同步路径一致：候选态下横排左右键选词开着时交给 Server 定。
-            return setKeyState(CATEGORY_COMPOSING, candidateKey && UsesHorizontalArrowSelection()
-                                                       ? FUNCTION_MOVE_LEFT_CANDIDATE
-                                                       : FUNCTION_MOVE_LEFT);
+            // 与同步路径一致：候选态（含增量候选 CANDIDATE_INCREMENTAL）下横排左右键选词开着时交给 Server 定。
+            return setKeyState(CATEGORY_COMPOSING,
+                               UsesHorizontalArrowSelection() ? FUNCTION_MOVE_LEFT_CANDIDATE : FUNCTION_MOVE_LEFT);
         case VK_RIGHT:
-            return setKeyState(CATEGORY_COMPOSING, candidateKey && UsesHorizontalArrowSelection()
-                                                       ? FUNCTION_MOVE_RIGHT_CANDIDATE
-                                                       : FUNCTION_MOVE_RIGHT);
+            return setKeyState(CATEGORY_COMPOSING,
+                               UsesHorizontalArrowSelection() ? FUNCTION_MOVE_RIGHT_CANDIDATE : FUNCTION_MOVE_RIGHT);
         case VK_HOME:
             return setKeyState(CATEGORY_CANDIDATE, FUNCTION_MOVE_PAGE_TOP);
         case VK_END:
@@ -763,7 +767,16 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
             break;
         }
 
-        if (*classifiedCode >= L'1' && *classifiedCode <= L'9')
+        // Mirror CompositionProcessorEngine_KeyClassify.cpp order:
+        // 1) V-mode Shift+1..9 selection (Shift+8/9 already taken as input above)
+        // 2) CommitWithHighlightedCandPunc / Chinese punctuation (so Shift+1..9 -> !@#$%^&*( is NOT eaten as digit
+        // selection) 3) Bare 1..9 or VK_NUMPAD1..9 candidate selection.
+        const bool shiftHeld = (capturedModifiers & 0b00000001u) != 0;
+        const bool isVModeComposition =
+            !shadow.japaneseMode &&
+            FanyImeVModeInput::IsComposition(shadow.rawInput.data(), shadow.rawInput.size(),
+                                             Global::VModeTrigger.load(std::memory_order_relaxed));
+        if (shiftHeld && isVModeComposition && *classifiedCode >= L'1' && *classifiedCode <= L'9')
         {
             return setKeyState(CATEGORY_CANDIDATE, FUNCTION_SELECT_BY_NUMBER);
         }
@@ -771,6 +784,11 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
             (shadow.punctuationOpen && _pCompositionProcessorEngine->IsPunctuation(*classifiedWch)))
         {
             return setKeyState(CATEGORY_COMPOSING, FUNCTION_PUNCTUATION);
+        }
+        if ((!shiftHeld && *classifiedCode >= L'1' && *classifiedCode <= L'9') ||
+            (*classifiedCode >= VK_NUMPAD1 && *classifiedCode <= VK_NUMPAD9))
+        {
+            return setKeyState(CATEGORY_CANDIDATE, FUNCTION_SELECT_BY_NUMBER);
         }
         return false;
     }
@@ -785,11 +803,13 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
     {
         return setKeyState(CATEGORY_COMPOSING, FUNCTION_DOUBLE_SINGLE_BYTE);
     }
-    if (!shadow.imeOpen && *classifiedWch != L'\0' && std::iswprint(static_cast<wint_t>(*classifiedWch)) != 0)
+    if ((!shadow.imeOpen || (IsSentenceTranslationEnabled() && shadow.outputLanguageEnglish)) &&
+        *classifiedWch != L'\0' && std::iswprint(static_cast<wint_t>(*classifiedWch)) != 0)
     {
-        // A queued Shift may make this future key English. It still belongs
-        // behind the FIFO prefix; CATEGORY_NONE/FUNCTION_NONE marks a direct
-        // application-text replay instead of misclassifying it as Chinese.
+        // A queued Shift may make this future key English (or sentence-mode
+        // English output, where imeOpen stays true while punctuationOpen turns
+        // false). Keep it behind the FIFO barrier as application text so it
+        // cannot land ahead of an in-flight commit.
         return true;
     }
     return false;
@@ -918,7 +938,7 @@ void CMetasequoiaIME::_ClearDeferredKeyDowns()
     _deferredProjectedRawInput.clear();
     _deferredProjectedCaret = 0;
     _deferredProjectedCandidateActive = false;
-    _optimisticOutputLanguagePending = false;
+    _optimisticOutputLanguagePendingCount = 0;
     _optimisticOutputLanguageEnglish = false;
     _shiftHotkeyArmed = false;
     _ctrlHotkeyArmed = false;

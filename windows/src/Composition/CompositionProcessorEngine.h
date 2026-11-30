@@ -122,6 +122,8 @@ class CCompositionProcessorEngine
     // Apply CN/EN compartment change deferred until after composition commit.
     // Closing KEYBOARD_OPENCLOSE before EndComposition makes CUAS/Win32 EDIT
     // finalize the same preedit twice (Chrome/TSF-only hosts are unaffected).
+    void DeferImeModeAfterCompositionCommit(BOOL isOpen);
+    void ClearPendingImeModeAfterCompositionCommit();
     void ApplyPendingImeModeAfterCompositionCommit(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId);
     void SetPunctuationMode(_In_ ITfThreadMgr *pThreadMgr, TfClientId tfClientId, BOOL bOpen);
     // Re-applies the mode-following punctuation after a Caps Lock edge. Repeated

@@ -176,3 +176,27 @@ add_test(NAME long_sentence_commit COMMAND test_long_sentence_commit)
 add_executable(test_sentence_auto_commit sentence_auto_commit.cpp)
 target_compile_features(test_sentence_auto_commit PRIVATE cxx_std_17)
 add_test(NAME sentence_auto_commit COMMAND test_sentence_auto_commit)
+
+if(WIN32)
+    add_executable(test_windows_core_hardening
+        windows_core_hardening.cpp
+        ../src/Candidate/EnumTfCandidates.cpp
+        ../src/Compartment/Compartment.cpp
+        ../src/IME/MetasequoiaIMEBaseStructure.cpp)
+    target_include_directories(test_windows_core_hardening PRIVATE
+        ../src
+        ../src/Candidate
+        ../src/Compartment
+        ../src/Global
+        ../src/Header
+        ../src/IME
+        ../src/Key)
+    target_compile_features(test_windows_core_hardening PRIVATE cxx_std_17)
+    target_link_libraries(test_windows_core_hardening PRIVATE ole32 oleaut32)
+    add_test(NAME windows_core_hardening COMMAND test_windows_core_hardening)
+
+    add_executable(test_windows_ipc_and_policy_hardening windows_ipc_and_policy_hardening.cpp)
+    target_include_directories(test_windows_ipc_and_policy_hardening PRIVATE ../src)
+    target_compile_features(test_windows_ipc_and_policy_hardening PRIVATE cxx_std_17)
+    add_test(NAME windows_ipc_and_policy_hardening COMMAND test_windows_ipc_and_policy_hardening)
+endif()

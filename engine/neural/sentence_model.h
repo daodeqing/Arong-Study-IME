@@ -152,7 +152,7 @@ class SentenceModel
     // Guards the cached prefix below. mutable so scoring stays const.
     mutable std::mutex cache_mutex_;
     mutable std::vector<std::uint32_t> cached_tokens_;
-    mutable PrefixCache cached_prefix_;
+    mutable std::shared_ptr<const PrefixCache> cached_prefix_;
 
     std::vector<std::uint32_t> encode(const std::string &text) const;
     std::vector<float> embed(const std::vector<std::uint32_t> &tokens, std::size_t width, std::size_t offset) const;

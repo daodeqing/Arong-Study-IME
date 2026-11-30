@@ -65,6 +65,11 @@ LRESULT CALLBACK WndProcMenuWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
         break;
     }
 
+    case WM_APP_DISMISS_TRAY_MENU: {
+        TrayMenuPresenter::Instance().Hide();
+        return 0;
+    }
+
     case WM_DPICHANGED: {
         if (TrayMenuPresenter::Instance().IsBound() && TrayMenuPresenter::Instance().IsOpenToUser())
         {

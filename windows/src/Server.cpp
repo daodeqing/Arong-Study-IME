@@ -38,11 +38,10 @@ void DllRelease(void)
     {
         EnterCriticalSection(&Global::CS);
 
-        if (nullptr != classFactoryObjects[0])
+        if (InterlockedCompareExchange(&Global::dllRefCount, -1, -1) < 0 && nullptr != classFactoryObjects[0])
         {
             FreeGlobalObjects();
         }
-        assert(Global::dllRefCount == -1);
 
         LeaveCriticalSection(&Global::CS);
     }
@@ -187,7 +186,11 @@ void FreeGlobalObjects(void)
         }
     }
 
-    DeleteObject(Global::defaultlFontHandle);
+    if (Global::defaultlFontHandle != nullptr)
+    {
+        DeleteObject(Global::defaultlFontHandle);
+        Global::defaultlFontHandle = nullptr;
+    }
 }
 
 //+---------------------------------------------------------------------------
@@ -197,35 +200,40 @@ void FreeGlobalObjects(void)
 //----------------------------------------------------------------------------
 _Check_return_ STDAPI DllGetClassObject(_In_ REFCLSID rclsid, _In_ REFIID riid, _Outptr_ void **ppv)
 {
-    if (classFactoryObjects[0] == nullptr)
+    if (ppv == nullptr)
     {
-        EnterCriticalSection(&Global::CS);
-
-        // need to check ref again after grabbing mutex
-        if (classFactoryObjects[0] == nullptr)
-        {
-            BuildGlobalObjects();
-        }
-
-        LeaveCriticalSection(&Global::CS);
-    }
-
-    if (IsEqualIID(riid, IID_IClassFactory) || IsEqualIID(riid, IID_IUnknown))
-    {
-        for (int i = 0; i < ARRAYSIZE(classFactoryObjects); i++)
-        {
-            if (nullptr != classFactoryObjects[i] && IsEqualGUID(rclsid, classFactoryObjects[i]->_rclsid))
-            {
-                *ppv = (void *)classFactoryObjects[i];
-                DllAddRef(); // class factory holds DLL ref count
-                return NOERROR;
-            }
-        }
+        return E_INVALIDARG;
     }
 
     *ppv = nullptr;
 
-    return CLASS_E_CLASSNOTAVAILABLE;
+    if (!IsEqualIID(riid, IID_IClassFactory) && !IsEqualIID(riid, IID_IUnknown))
+    {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+
+    HRESULT hr = CLASS_E_CLASSNOTAVAILABLE;
+    EnterCriticalSection(&Global::CS);
+
+    if (classFactoryObjects[0] == nullptr)
+    {
+        BuildGlobalObjects();
+    }
+
+    for (int i = 0; i < ARRAYSIZE(classFactoryObjects); i++)
+    {
+        if (nullptr != classFactoryObjects[i] && IsEqualGUID(rclsid, classFactoryObjects[i]->_rclsid))
+        {
+            *ppv = (void *)classFactoryObjects[i];
+            DllAddRef(); // class factory holds DLL ref count
+            hr = NOERROR;
+            break;
+        }
+    }
+
+    LeaveCriticalSection(&Global::CS);
+
+    return hr;
 }
 
 //+---------------------------------------------------------------------------
