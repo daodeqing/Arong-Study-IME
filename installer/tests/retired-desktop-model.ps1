@@ -41,7 +41,8 @@ try {
     $iss = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../msime_setup.iss'))
     $procedure = [regex]::Match($iss, '(?s)procedure AdoptRetiredDesktopModel\(.*?\r?\nend;').Value
     if (-not $procedure) { throw 'msime_setup.iss is missing AdoptRetiredDesktopModel' }
-    $call = [regex]::Match($iss, "(?s)BackupChangedBundledSkins;.*?AdoptRetiredDesktopModel\('([0-9a-f]{64})'\);\r?\n#ifdef LightPackage")
+    $prepare = [regex]::Match($iss, '(?s)function PrepareToInstall\(.*?\r?\nend;').Value
+    $call = [regex]::Match($prepare, "(?m)^\s*AdoptRetiredDesktopModel\('([0-9a-f]{64})'\);\r?\n#ifdef LightPackage")
     if (-not $call.Success) { throw 'AdoptRetiredDesktopModel must run before the light/full cleanup split' }
     $lock = Get-Content (Join-Path $PSScriptRoot '../../neural-model/lock.json') -Raw | ConvertFrom-Json
     $locked = ($lock.models | Where-Object file -eq $modelName).sha256

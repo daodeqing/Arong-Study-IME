@@ -1156,6 +1156,12 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
         return;
     }
+    if (Global::Keycode == VK_TAB && Global::ModifiersDown == 0 && SentenceModeForClient(client_id) &&
+        ToggleSentencePreview())
+    {
+        SendCurrentDataToClient(client_id, activation_epoch, request_id);
+        return;
+    }
 
     const bool has_raw_input_for_sentence = g_inputSession && !g_inputSession->get_pinyin_sequence_with_cases().empty();
     if (FanyImeIpc::ShouldRouteSentenceUppercaseAbbreviation(
@@ -1296,6 +1302,11 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
 
     if (SentenceModeForClient(client_id) && Global::Keycode == VK_ESCAPE)
     {
+        if (DismissSentenceTranslation())
+        {
+            SendCurrentDataToClient(client_id, activation_epoch, request_id);
+            return;
+        }
         ClearState();
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
         Global::candidate_ui.selected_text = BuildCreateWordPipePayload("", "");

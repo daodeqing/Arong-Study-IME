@@ -291,7 +291,10 @@ void ApplyCandidateTranslations(std::vector<EnglishIme::TranslationResult> resul
 void ApplyMixedCandidates(MixedCandidates::Result result, const std::string &input, uint64_t generation);
 void EnqueueStoreUserPhraseTask(const std::string &pinyin, const std::string &word, bool pinyin_is_canonical = false);
 void CancelSentenceConfirmation();
+std::optional<DWORD> SentenceConfirmationTimeLeft();
 void DeliverSentenceTranslationIfReady();
+bool DismissSentenceTranslation();
+bool ToggleSentencePreview();
 void PopulateSentencePreview(Global::CandidatePageSnapshot &page);
 void HoldSentenceComposition();
 bool RetainSelectedSentence(uint64_t client_id);

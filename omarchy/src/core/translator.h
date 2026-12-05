@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -31,9 +32,17 @@ struct TranslationResult {
     bool cache_hit = false;
 };
 
-using HttpTransport = std::function<std::optional<std::string>(const std::string &endpoint, const std::string &token,
-                                                               const std::string &body_json, const Config &config,
-                                                               const std::function<bool()> &is_cancelled)>;
+struct HttpResponse {
+    std::optional<std::string> body;
+    TranslationPhase failure = TranslationPhase::Failed;
+
+    HttpResponse(std::optional<std::string> content, TranslationPhase reason = TranslationPhase::Failed)
+        : body(std::move(content)), failure(reason) {}
+};
+
+using HttpTransport =
+    std::function<HttpResponse(const std::string &endpoint, const std::string &token, const std::string &body_json,
+                               const Config &config, const std::function<bool()> &is_cancelled)>;
 
 using ResultCallback = std::function<void(TranslationResult)>;
 
@@ -56,25 +65,28 @@ public:
     void SetCetDictionary(const CetDictionary *cet_dict);
 
     void Request(std::uint64_t revision, std::string source, bool immediate, bool retry, ResultCallback on_result);
-    void Cancel();
+    void Cancel(std::uint64_t revision = 0);
 
     static nlohmann::json BuildRequestBody(const Config &config, std::string_view source);
     static std::string ExtractAssistantContent(std::string_view response_json);
     static std::string ParseTranslationText(std::string_view content);
     static bool IsOpenAiReasoningRequest(std::string_view provider, std::string_view model);
-    static std::optional<std::string> DefaultCurlTransport(const std::string &endpoint, const std::string &token,
-                                                           const std::string &body_json, const Config &config,
-                                                           const std::function<bool()> &is_cancelled);
+    static HttpResponse DefaultCurlTransport(const std::string &endpoint, const std::string &token,
+                                             const std::string &body_json, const Config &config,
+                                             const std::function<bool()> &is_cancelled);
 
 private:
     struct CachedEntry {
         std::string source;
         std::string translation;
         std::vector<CetEntry> vocabulary;
+
+        std::size_t Bytes() const noexcept;
     };
 
     struct PendingJob {
         std::uint64_t revision = 0;
+        std::uint64_t ticket = 0;
         std::uint64_t generation = 0;
         std::string source;
         ResultCallback callback;
@@ -93,11 +105,13 @@ private:
     PendingJob pending_job_;
     bool in_flight_active_ = false;
     std::uint64_t in_flight_revision_ = 0;
+    std::uint64_t in_flight_ticket_ = 0;
     std::uint64_t in_flight_generation_ = 0;
     std::string in_flight_source_;
     ResultCallback in_flight_callback_;
 
-    std::atomic<std::uint64_t> active_revision_{0};
+    std::uint64_t active_revision_ = 0;
+    std::atomic<std::uint64_t> active_ticket_{0};
     std::atomic<std::uint64_t> config_generation_{1};
     Config config_;
     const CetDictionary *cet_dict_ = nullptr;

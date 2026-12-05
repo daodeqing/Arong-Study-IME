@@ -2,10 +2,7 @@
 #include <stdexcept>
 
 ProviderRegistry::ProviderRegistry(const ShuangpinProfile &shuangpin_profile, metasequoia::RuntimePaths paths)
-    : pinyin_provider_(shuangpin_profile, paths),
-      wubi_provider_(metasequoia::path_to_utf8(paths.dictionary(metasequoia::assets::main_dictionary)), paths),
-      japanese_provider_(metasequoia::path_to_utf8(paths.dictionary(metasequoia::assets::main_dictionary)),
-                         metasequoia::path_to_utf8(paths.resource(metasequoia::assets::japanese_model)))
+    : paths_(std::move(paths)), pinyin_provider_(shuangpin_profile, paths_)
 {
 }
 
@@ -16,10 +13,21 @@ ICandidateProvider &ProviderRegistry::resolve(SchemeType scheme_type)
     case SchemeType::Quanpin:
     case SchemeType::Shuangpin:
         return pinyin_provider_;
-    case SchemeType::Wubi:
-        return wubi_provider_;
-    case SchemeType::JapaneseRomaji:
-        return japanese_provider_;
+    case SchemeType::Wubi: {
+        std::lock_guard lock(provider_mutex_);
+        if (!wubi_provider_)
+            wubi_provider_.emplace(metasequoia::path_to_utf8(paths_.dictionary(metasequoia::assets::main_dictionary)),
+                                   paths_);
+        return *wubi_provider_;
+    }
+    case SchemeType::JapaneseRomaji: {
+        std::lock_guard lock(provider_mutex_);
+        if (!japanese_provider_)
+            japanese_provider_.emplace(
+                metasequoia::path_to_utf8(paths_.dictionary(metasequoia::assets::main_dictionary)),
+                metasequoia::path_to_utf8(paths_.resource(metasequoia::assets::japanese_model)));
+        return *japanese_provider_;
+    }
     default:
         throw std::runtime_error("Unknown scheme type.");
     }
@@ -33,12 +41,18 @@ void ProviderRegistry::reset_cache(SchemeType scheme_type)
     case SchemeType::Shuangpin:
         pinyin_provider_.reset_cache();
         return;
-    case SchemeType::Wubi:
-        wubi_provider_.reset_cache();
+    case SchemeType::Wubi: {
+        std::lock_guard lock(provider_mutex_);
+        if (wubi_provider_)
+            wubi_provider_->reset_cache();
         return;
-    case SchemeType::JapaneseRomaji:
-        japanese_provider_.reset_cache();
+    }
+    case SchemeType::JapaneseRomaji: {
+        std::lock_guard lock(provider_mutex_);
+        if (japanese_provider_)
+            japanese_provider_->reset_cache();
         return;
+    }
     default:
         throw std::runtime_error("Unknown scheme type.");
     }

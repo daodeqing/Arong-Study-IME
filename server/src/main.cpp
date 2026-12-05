@@ -141,7 +141,8 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
 
     // Initialize config
     InitImeConfig();
-    VoiceInput::Initialize();
+    if (GetConfiguredVoiceInput().enabled)
+        VoiceInput::Initialize();
     Global::candidate_ui.page_size = GetConfiguredCandidatePageSize();
 
     ::InitIpc();
@@ -234,11 +235,6 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
             (void)HanziPinyin::Engine();
         });
     }
-    if (GetConfiguredSentenceVocabularyEnabled())
-    {
-        FanyNamedPipe::WarmupSentenceVocabularyAsync();
-    }
-
     int ret = CreateCandidateWindow(hInstance);
     if (radical_warmup.joinable())
         radical_warmup.join();

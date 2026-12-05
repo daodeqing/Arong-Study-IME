@@ -264,6 +264,7 @@ cat >"${cfg_root}/fcitx5/config" <<'EOF'
 # Keep this comment.
 [Behavior]
 ShareInputState=No
+ActiveByDefault=False
 
 [Hotkey/TriggerKeys]
 0=Alt+space
@@ -297,8 +298,8 @@ pass "arong-studyctl --enable --dry-run makes zero filesystem mutations"
 "$CTL_BIN" --enable --no-plugin --config-root "$cfg_root" --state-root "$state_root" >/dev/null
 assert_file_contains "${cfg_root}/fcitx5/config" "# Keep this comment." "--enable dropped comment"
 assert_file_contains "${cfg_root}/fcitx5/config" "0=Alt+space" "--enable overwrote existing trigger key"
-assert_file_contains "${cfg_root}/fcitx5/config" "1=Control+space" "--enable did not append Control+space"
-assert_file_contains "${cfg_root}/fcitx5/config" "ActiveByDefault=False" "--enable did not set ActiveByDefault=False"
+assert_file_not_contains "${cfg_root}/fcitx5/config" "Control+space" "--enable must not inject a global Ctrl+Space shortcut"
+assert_file_contains "${cfg_root}/fcitx5/config" "ActiveByDefault=False" "--enable changed ActiveByDefault"
 assert_file_contains "${cfg_root}/fcitx5/profile" "Name=keyboard-us" "--enable dropped keyboard-us"
 assert_file_contains "${cfg_root}/fcitx5/profile" "Name=arongstudy" "--enable did not add arongstudy"
 [[ -f "${cfg_root}/arong-study-ime/config.toml" ]] || fail "--enable did not create config.toml"
@@ -308,9 +309,9 @@ pass "arong-studyctl --enable backs up, updates Fcitx5 non-destructively, and wr
 
 # Idempotency check
 "$CTL_BIN" --enable --no-plugin --config-root "$cfg_root" --state-root "$state_root" >/dev/null
-ctrl_count="$(grep -c 'Control+space' "${cfg_root}/fcitx5/config")"
+ctrl_count="$(grep -c 'Control+space' "${cfg_root}/fcitx5/config" || true)"
 im_count="$(grep -c 'Name=arongstudy' "${cfg_root}/fcitx5/profile")"
-assert_eq "1" "$ctrl_count" "--enable duplicated Control+space"
+assert_eq "0" "$ctrl_count" "--enable injected a global Control+space shortcut"
 assert_eq "1" "$im_count" "--enable duplicated arongstudy in profile"
 pass "arong-studyctl --enable is idempotent"
 
@@ -358,12 +359,33 @@ fresh_cfg="${test_root}/fresh-config"
 fresh_state="${test_root}/fresh-state"
 mkdir -p "$fresh_cfg" "$fresh_state"
 "$CTL_BIN" --enable --no-plugin --config-root "$fresh_cfg" --state-root "$fresh_state" >/dev/null
-[[ -f "${fresh_cfg}/fcitx5/config" ]] || fail "fresh --enable did not create fcitx5/config"
+[[ ! -e "${fresh_cfg}/fcitx5/config" ]] || fail "fresh --enable wrote a global Fcitx5 config"
 [[ -f "${fresh_cfg}/fcitx5/profile" ]] || fail "fresh --enable did not create fcitx5/profile"
 "$CTL_BIN" --rollback --config-root "$fresh_cfg" --state-root "$fresh_state" >/dev/null
 [[ ! -e "${fresh_cfg}/fcitx5/config" ]] || fail "fresh --rollback left newly created fcitx5/config behind"
 [[ ! -e "${fresh_cfg}/fcitx5/profile" ]] || fail "fresh --rollback left newly created fcitx5/profile behind"
 pass "arong-studyctl --rollback removes newly created Fcitx5 files when absent before backup"
+
+cat >"${mock_bin}/omarchy" <<'MOCK'
+#!/usr/bin/env bash
+printf 'omarchy %s\n' "$*" >>"$MOCK_LOG"
+MOCK
+cat >"${mock_bin}/omarchy-shell" <<'MOCK'
+#!/usr/bin/env bash
+printf 'omarchy-shell %s\n' "$*" >>"$MOCK_LOG"
+MOCK
+chmod +x "${mock_bin}/omarchy" "${mock_bin}/omarchy-shell"
+for attempt in 1 2; do
+  PATH="${mock_bin}:$PATH" MOCK_LOG="$mock_log" "$CTL_BIN" --enable --plugin-dir "$PLUGIN_DIR" \
+    --config-root "$fresh_cfg" --state-root "$fresh_state" >/dev/null || fail "plugin enable failed on attempt $attempt"
+done
+installed_plugin="${fresh_cfg}/omarchy/plugins/community.arong-study-ime"
+cmp -s "${installed_plugin}/manifest.json" "${PLUGIN_DIR}/manifest.json" || fail "installed manifest differs"
+[[ -x "${installed_plugin}/scripts/setup" ]] || fail "installed setup script is not executable"
+assert_eq 2 "$(grep -c '^omarchy-shell shell rescanPlugins$' "$mock_log")" "plugin was not rescanned"
+assert_eq 2 "$(grep -c '^omarchy plugin enable community.arong-study-ime$' "$mock_log")" "plugin was not enabled"
+assert_file_not_contains "$mock_log" "plugin add" "package must not clone a local directory"
+pass "packaged Omarchy plugin install and repeated enable are idempotent"
 
 # Unreadable existing config.toml must never be silently overwritten with defaults
 if [[ "$(id -u)" -ne 0 ]]; then

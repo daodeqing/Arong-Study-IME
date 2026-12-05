@@ -25,8 +25,10 @@ struct Cached
 {
     std::string source;
     std::string translation;
-    std::vector<SentenceVocabulary::Entry> vocabulary;
-    bool vocabulary_computed = false;
+    std::size_t Bytes() const
+    {
+        return sizeof(*this) + source.capacity() + translation.capacity();
+    }
 };
 struct State
 {
@@ -36,6 +38,7 @@ struct State
     bool running = false;
     bool queued = false;
     bool vocab_queued = false;
+    bool current_vocabulary_computed = false;
     std::atomic<std::uint64_t> revision{0};
     std::shared_ptr<const TranslationConfig> configured;
     AiTranslation::Config config;
@@ -60,18 +63,26 @@ std::string Trim(std::string text)
 void Cache(const std::string &source, const std::string &translation)
 {
     constexpr std::size_t maxEntries = 32, maxBytes = 64 * 1024;
-    const auto bytes = source.size() + translation.size();
+    auto existing = std::find_if(state.cache.begin(), state.cache.end(),
+                                 [&](const Cached &entry) { return entry.source == source; });
+    if (existing != state.cache.end())
+    {
+        state.cache_bytes -= existing->Bytes();
+        state.cache.erase(existing);
+    }
+    Cached entry{source, translation};
+    const auto bytes = entry.Bytes();
     if (bytes > maxBytes)
         return;
     while (!state.cache.empty() && (state.cache.size() >= maxEntries || state.cache_bytes + bytes > maxBytes))
     {
-        state.cache_bytes -= state.cache.front().source.size() + state.cache.front().translation.size();
+        state.cache_bytes -= state.cache.front().Bytes();
         state.cache.pop_front();
     }
-    state.cache.push_back({source, translation, {}, false});
+    state.cache.push_back(std::move(entry));
     state.cache_bytes += bytes;
 }
-void PopulateVocabularyAsync(std::uint64_t revision, const std::string &source, const std::string &translation)
+void PopulateVocabularyAsync(std::uint64_t revision, const std::string &translation)
 {
     const auto dictionary = SentenceVocabulary::LoadSharedDictionary(CetDictionaryPath());
     auto words = dictionary->Select(translation);
@@ -80,14 +91,7 @@ void PopulateVocabularyAsync(std::uint64_t revision, const std::string &source, 
         if (state.current.revision != revision || !state.running)
             return;
         state.current.vocabulary = std::move(words);
-        for (auto &cached : state.cache)
-        {
-            if (cached.source == source && cached.translation == translation)
-            {
-                cached.vocabulary = state.current.vocabulary;
-                cached.vocabulary_computed = true;
-            }
-        }
+        state.current_vocabulary_computed = true;
     }
     FanyNamedPipe::EnqueueSentenceVocabReadyTask();
 }
@@ -121,7 +125,6 @@ void Loop()
             }
             else if (state.vocab_queued)
             {
-                source = state.current.source;
                 cached_translation = state.current.translation;
                 revision = state.current.revision;
                 state.vocab_queued = false;
@@ -131,16 +134,17 @@ void Loop()
         if (vocab_only)
         {
             if (GetConfiguredSentenceVocabularyEnabled() && !cached_translation.empty())
-                PopulateVocabularyAsync(revision, source, cached_translation);
+                PopulateVocabularyAsync(revision, cached_translation);
             continue;
         }
         const auto started = Clock::now();
         std::string translated;
+        auto failure = ChatCompletions::Failure::Other;
         try
         {
             const auto content = ChatCompletions::FetchContent(
                 config.endpoint, config.token, SentenceTranslation::detail::BuildRequest(config, source).dump(),
-                120000L, [revision] { return state.revision.load(std::memory_order_acquire) != revision; });
+                120000L, [revision] { return state.revision.load(std::memory_order_acquire) != revision; }, &failure);
             if (content)
                 translated = SentenceTranslation::detail::ParseResult(*content);
         }
@@ -155,8 +159,11 @@ void Loop()
                 state.revision.load(std::memory_order_acquire) == revision)
             {
                 state.current.translation = std::move(translated);
-                state.current.status = state.current.translation.empty() ? SentenceTranslation::Status::Failed
-                                                                         : SentenceTranslation::Status::Ready;
+                using SentenceTranslation::Status;
+                state.current.status = !state.current.translation.empty()              ? Status::Ready
+                                       : failure == ChatCompletions::Failure::TimedOut ? Status::TimedOut
+                                       : failure == ChatCompletions::Failure::Offline  ? Status::Offline
+                                                                                       : Status::Failed;
                 state.current.elapsed_ms = static_cast<long>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count());
                 if (state.current.status == SentenceTranslation::Status::Ready)
@@ -172,7 +179,7 @@ void Loop()
             {
                 const auto snapshot = SentenceTranslation::Current();
                 if (snapshot.revision == revision && snapshot.status == SentenceTranslation::Status::Ready)
-                    PopulateVocabularyAsync(revision, snapshot.source, snapshot.translation);
+                    PopulateVocabularyAsync(revision, snapshot.translation);
             }
         }
     }
@@ -273,7 +280,6 @@ void Request(std::string source, bool immediate, bool retry)
 {
     const auto configured = GetConfiguredTranslation();
     const bool vocabulary_enabled = GetConfiguredSentenceVocabularyEnabled();
-    const auto shared_dictionary = vocabulary_enabled ? SentenceVocabulary::TrySharedDictionary() : nullptr;
     std::lock_guard lock(state.mutex);
     // Config publication is immutable: avoid copying/decrypting configuration on each key.
     if (configured != state.configured)
@@ -284,33 +290,14 @@ void Request(std::string source, bool immediate, bool retry)
         state.cache_bytes = 0;
         state.current = {};
     }
-    if (source == state.current.source && state.current.status != Status::Idle &&
-        !(retry && state.current.status == Status::Failed))
+    const bool retry_failed = retry && state.current.source == source && IsRetryable(state.current.status);
+    if (source == state.current.source && state.current.status != Status::Idle && !retry_failed)
     {
-        if (vocabulary_enabled && state.current.status == Status::Ready && state.current.vocabulary.empty() &&
-            !state.current.translation.empty())
+        if (vocabulary_enabled && state.running && state.current.status == Status::Ready &&
+            !state.current_vocabulary_computed)
         {
-            const auto cached = std::find_if(state.cache.begin(), state.cache.end(), [&](const auto &entry) {
-                return entry.source == state.current.source && entry.translation == state.current.translation;
-            });
-            const bool already_computed = cached != state.cache.end() && cached->vocabulary_computed;
-            if (!already_computed)
-            {
-                if (shared_dictionary)
-                {
-                    state.current.vocabulary = shared_dictionary->Select(state.current.translation);
-                    if (cached != state.cache.end())
-                    {
-                        cached->vocabulary = state.current.vocabulary;
-                        cached->vocabulary_computed = true;
-                    }
-                }
-                else if (state.running)
-                {
-                    state.vocab_queued = true;
-                    state.wake.notify_all();
-                }
-            }
+            state.vocab_queued = true;
+            state.wake.notify_all();
         }
         if (immediate && state.queued)
         {
@@ -321,6 +308,7 @@ void Request(std::string source, bool immediate, bool retry)
     }
     const auto revision = state.revision.fetch_add(1, std::memory_order_acq_rel) + 1;
     state.current = {};
+    state.current_vocabulary_computed = false;
     state.current.source = std::move(source);
     state.current.revision = revision;
     state.queued = false;
@@ -331,24 +319,14 @@ void Request(std::string source, bool immediate, bool retry)
         state.current.status = Status::Unconfigured;
     else
     {
-        const auto hit = std::find_if(state.cache.begin(), state.cache.end(),
-                                      [&](const auto &entry) { return entry.source == state.current.source; });
+        const auto hit = retry_failed ? state.cache.end()
+                                      : std::find_if(state.cache.begin(), state.cache.end(), [&](const auto &entry) {
+                                            return entry.source == state.current.source;
+                                        });
         if (hit != state.cache.end())
         {
-            if (vocabulary_enabled && hit->vocabulary.empty() && !hit->vocabulary_computed)
-            {
-                if (shared_dictionary)
-                {
-                    hit->vocabulary = shared_dictionary->Select(hit->translation);
-                    hit->vocabulary_computed = true;
-                }
-                else if (state.running)
-                {
-                    state.vocab_queued = true;
-                }
-            }
+            state.vocab_queued = vocabulary_enabled && state.running;
             state.current.translation = hit->translation;
-            state.current.vocabulary = hit->vocabulary;
             state.current.status = Status::Ready;
             state.current.cache_hit = true;
             auto entry = std::move(*hit);
@@ -362,6 +340,23 @@ void Request(std::string source, bool immediate, bool retry)
             state.queued = true;
         }
     }
+    state.wake.notify_all();
+}
+bool IsRetryable(Status status)
+{
+    return status == Status::Failed || status == Status::TimedOut || status == Status::Offline;
+}
+void Expire(std::uint64_t revision)
+{
+    std::lock_guard lock(state.mutex);
+    if (state.current.revision != revision)
+        return;
+    state.current.revision = state.revision.fetch_add(1, std::memory_order_acq_rel) + 1;
+    state.current.status = Status::TimedOut;
+    state.current.translation.clear();
+    state.current.vocabulary.clear();
+    state.queued = false;
+    state.vocab_queued = false;
     state.wake.notify_all();
 }
 Snapshot Current()

@@ -355,8 +355,6 @@ jobs:
         run: python -B ./installer/tests/test_install_paths.py
       - name: Test cloud choice with Inno Setup
         run: ./installer/tests/cloud-choice.ps1
-      - name: Test that bundled skins back up changed user copies before overwriting
-        run: ./installer/tests/bundled-skins.ps1
       - name: Test that upgrades keep the desktop neural model shipped by 0.9.x
         run: ./installer/tests/retired-desktop-model.ps1
       - name: Stop local packaging after failed component builds
