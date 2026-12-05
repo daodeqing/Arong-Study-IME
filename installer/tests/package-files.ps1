@@ -103,23 +103,11 @@ try {
         throw 'Default skin manifests must be installed to skins\default with ignoreversion (overwritten on every install)'
     }
     if (-not (Test-Path (Join-Path $installer 'default_skins/canvas/skin.toml'))) { throw 'Missing packaged file: default_skins/canvas/skin.toml' }
-    # 仓库 skins\ 下的外部皮肤随包分发；素材授权未核实的不进包，skins\default 走上面那条。
-    foreach ($file in @('bundled_skins/demo-skin/skin.toml', 'bundled_skins/demo-skin/assets/background.png')) {
-        if (-not (Test-Path (Join-Path $installer $file))) { throw "Missing bundled skin file: $file" }
+    foreach ($excluded in @('bundled_skins', 'bundled_skins.manifest')) {
+        if (Test-Path (Join-Path $installer $excluded)) { throw "Staged obsolete external skin files: $excluded" }
     }
-    foreach ($excluded in @('bundled_skins/unverified', 'bundled_skins/default')) {
-        if (Test-Path (Join-Path $installer $excluded)) { throw "Bundled a skin that must not ship: $excluded" }
-    }
-    $expectedManifest = @(
-        "demo-skin|assets\background.png|$((Get-FileHash (Join-Path $fixture 'skins/demo-skin/assets/background.png') -Algorithm SHA256).Hash.ToLowerInvariant())",
-        "demo-skin|skin.toml|$((Get-FileHash (Join-Path $fixture 'skins/demo-skin/skin.toml') -Algorithm SHA256).Hash.ToLowerInvariant())"
-    )
-    $actualManifest = @(Get-Content -LiteralPath (Join-Path $installer 'bundled_skins.manifest'))
-    if (($actualManifest -join "`n") -cne ($expectedManifest -join "`n")) {
-        throw "Unexpected bundled skin manifest:`n$($actualManifest -join "`n")"
-    }
-    if ($issText -notmatch '(?s)Source: "\{#MySourceRoot\}\\bundled_skins\\\*";[^\r\n]*\\\s*DestDir: "\{code:GetDataDir\}\\skins";[^\r\n]*\\\s*Flags: ignoreversion') {
-        throw 'Bundled skins must overwrite skins\<id> in the data directory'
+    if ($issText -match 'bundled_skins|BackupChangedBundledSkins') {
+        throw 'Installer must leave external skin directories alone'
     }
     # 数据目录不整个归输入法时（旧版安装器把标记写进了用户原有的文件夹，#537），卸载只按
     # IsShippedAppDataItem 等名单删。包里新增了顶层条目而名单没跟上，卸载就会把它漏在用户目录里。
