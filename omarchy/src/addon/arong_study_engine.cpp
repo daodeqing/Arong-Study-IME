@@ -127,6 +127,27 @@ bool IsShiftKey(fcitx::KeySym sym) {
     return sym == FcitxKey_Shift_L || sym == FcitxKey_Shift_R;
 }
 
+std::string PreviewLine(std::string_view text, std::size_t max_codepoints) {
+    std::size_t end = 0;
+    while (end < text.size() && max_codepoints != 0) {
+        ++end;
+        while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
+            ++end;
+        }
+        --max_codepoints;
+    }
+    std::string line(text.substr(0, end));
+    for (char &ch : line) {
+        if (ch == '\r' || ch == '\n' || ch == '\t') {
+            ch = ' ';
+        }
+    }
+    if (end < text.size()) {
+        line += "…";
+    }
+    return line;
+}
+
 } // namespace
 
 ArongStudyState::ArongStudyState(ArongStudyEngine *engine)
@@ -184,7 +205,7 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
     // 1. Load user configuration & zero-copy mmap CET-4/6 binary dictionary
     config_ = LoadConfig(DefaultConfigPath());
     std::string cet_err;
-    if (!cet_dict_.Open(DefaultCetDictPath(), &cet_err)) {
+    if (config_.sentence_vocabulary && !cet_dict_.Open(DefaultCetDictPath(), &cet_err)) {
         FCITX_WARN() << "ArongStudy: CET dictionary unavailable (" << cet_err << "); vocabulary glosses disabled.";
     }
 
@@ -271,8 +292,8 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
             auto &ic_event = static_cast<fcitx::InputContextEvent &>(event);
             if (auto *ic = ic_event.inputContext()) {
                 auto *state = ic->propertyFor(&factory_);
-                if (state != nullptr && state->sentence.IsPendingAutoCommit()) {
-                    const auto cancel_act = state->sentence.CancelPending();
+                if (state != nullptr && state->sentence.HasSentence()) {
+                    const auto cancel_act = state->sentence.DismissTranslation();
                     ApplySentenceAction(ic, state, cancel_act);
                 }
             }
@@ -334,7 +355,9 @@ void ArongStudyEngine::ApplyConfigToIme() {
                 state->watchdog_timer.reset();
                 const auto reset_act = state->sentence.Reset();
                 if (reset_act.cancel_translation) {
-                    translator_.Cancel();
+                    if (state->last_translation_revision != 0) {
+                        translator_.Cancel(state->last_translation_revision);
+                    }
                 }
                 state->sentence.SetSentenceModeEnabled(false);
                 ic->commitString(pending_cn);
@@ -420,8 +443,8 @@ void ArongStudyEngine::ResetAll(fcitx::InputContext *ic, ArongStudyState *state)
     state->shift_pressed_clean = false;
     state->watchdog_timer.reset();
     const auto act = state->sentence.Reset();
-    if (act.cancel_translation) {
-        translator_.Cancel();
+    if (act.cancel_translation && state->last_translation_revision != 0) {
+        translator_.Cancel(state->last_translation_revision);
     }
     ic->inputPanel().reset();
     ic->updatePreedit();
@@ -448,8 +471,8 @@ bool ArongStudyEngine::ShouldUseChinesePunctuation(const ArongStudyState *state)
 
 void ArongStudyEngine::ArmWatchdog(fcitx::InputContext *ic, ArongStudyState *state, std::uint64_t request_id) {
     state->watchdog_timer.reset();
-    const uint64_t timeout_ms = static_cast<uint64_t>(std::clamp(config_.request_timeout_ms, 1000, 120000)) + 2000ULL;
-    const uint64_t deadline_us = fcitx::now(CLOCK_MONOTONIC) + timeout_ms * 1000ULL;
+    const uint64_t deadline_us = fcitx::now(CLOCK_MONOTONIC) + SentenceState::kAutoCommitWaitMs * 1000ULL;
+    state->watchdog_request_id = request_id;
     auto ic_ref = ic->watch();
     auto alive = alive_;
 
@@ -475,12 +498,7 @@ void ArongStudyEngine::OnWatchdogTimeout(fcitx::InputContext *ic, std::uint64_t 
         return;
     }
     state->watchdog_timer.reset();
-    const auto action = state->sentence.OnWatchdogTimeout(request_id);
-    if (!action.notice.empty()) {
-        state->transient_notice = action.notice;
-    }
-    UpdateUi(ic, state);
-    EmitStatusIfChanged();
+    ApplySentenceAction(ic, state, state->sentence.OnWatchdogTimeout(request_id));
 }
 
 void ArongStudyEngine::OnAsyncTranslationResult(fcitx::TrackableObjectReference<fcitx::InputContext> ic_ref,
@@ -493,25 +511,34 @@ void ArongStudyEngine::OnAsyncTranslationResult(fcitx::TrackableObjectReference<
     if (state == nullptr) {
         return;
     }
-    // Never auto-commit to an unfocused context; cancel pending if focus moved away.
-    if (state->sentence.IsPendingAutoCommit() && !ic->hasFocus()) {
-        const auto cancel_act = state->sentence.CancelPending();
+    if (!ic->hasFocus() || ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+        const auto cancel_act = state->sentence.DismissTranslation();
         ApplySentenceAction(ic, state, cancel_act);
         return;
     }
 
+    if (state->sentence.Revision() != result.revision || state->sentence.Buffer() != result.source) {
+        return;
+    }
+    if (state->watchdog_timer && fcitx::now(CLOCK_MONOTONIC) >= state->watchdog_timer->time()) {
+        OnWatchdogTimeout(ic, state->watchdog_request_id);
+        return;
+    }
     const auto action = state->sentence.OnTranslationResult(
         result.revision, result.source, result.phase, std::move(result.translation), std::move(result.vocabulary));
-    ApplySentenceAction(ic, state, action);
+    ApplySentenceAction(ic, state, action, true);
 }
 
 void ArongStudyEngine::ApplySentenceAction(fcitx::InputContext *ic, ArongStudyState *state,
-                                           const SentenceAction &action) {
+                                           const SentenceAction &action, bool keep_candidates) {
     if (action.cancel_watchdog) {
         state->watchdog_timer.reset();
     }
-    if (action.cancel_translation) {
-        translator_.Cancel();
+    if (action.cancel_translation && state->last_translation_revision != 0) {
+        translator_.Cancel(state->last_translation_revision);
+    }
+    if (!action.restore_pinyin.empty()) {
+        state->pinyin_ctx.type(action.restore_pinyin);
     }
     if (!action.notice.empty()) {
         state->transient_notice = action.notice;
@@ -541,10 +568,12 @@ void ArongStudyEngine::ApplySentenceAction(fcitx::InputContext *ic, ArongStudySt
         ArmWatchdog(ic, state, action.watchdog_request_id);
     }
 
-    if (action.request_translation && !action.translation_source.empty()) {
+    if (action.request_translation && !action.translation_source.empty() && ic->hasFocus() &&
+        !ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
         auto ic_ref = ic->watch();
         auto alive = alive_;
         const std::uint64_t rev = state->sentence.Revision();
+        state->last_translation_revision = rev;
         translator_.Request(rev, action.translation_source, action.request_immediate, action.request_retry,
                             [this, ic_ref = std::move(ic_ref), alive = std::move(alive)](TranslationResult res) {
                                 if (!alive->load(std::memory_order_acquire)) {
@@ -559,7 +588,7 @@ void ArongStudyEngine::ApplySentenceAction(fcitx::InputContext *ic, ArongStudySt
                             });
     }
 
-    UpdateUi(ic, state);
+    UpdateUi(ic, state, keep_candidates);
     EmitStatusIfChanged();
 }
 
@@ -569,7 +598,7 @@ bool ArongStudyEngine::FlushRemainingPinyinToSentence(fcitx::InputContext *ic, A
         if (cands.empty()) {
             const std::string raw(state->pinyin_ctx.userInput());
             if (!raw.empty()) {
-                const auto act = state->sentence.AddSelection(raw);
+                const auto act = state->sentence.AddSelection(raw, raw);
                 if (act.rejected) {
                     ApplySentenceAction(ic, state, act);
                     return false;
@@ -585,7 +614,7 @@ bool ArongStudyEngine::FlushRemainingPinyinToSentence(fcitx::InputContext *ic, A
         state->pinyin_ctx.select(0);
         if (state->pinyin_ctx.selected()) {
             const std::string chosen = state->pinyin_ctx.selectedSentence();
-            const auto act = state->sentence.AddSelection(chosen);
+            const auto act = state->sentence.AddSelection(chosen, state->pinyin_ctx.userInput());
             if (act.rejected) {
                 state->pinyin_ctx.cancelTill(prev_selected_len);
                 ApplySentenceAction(ic, state, act);
@@ -616,7 +645,7 @@ void ArongStudyEngine::SelectCandidate(fcitx::InputContext *ic, std::size_t inde
     state->pinyin_ctx.select(index);
     if (state->pinyin_ctx.selected()) {
         const std::string chosen = state->pinyin_ctx.selectedSentence();
-        const auto action = state->sentence.AddSelection(chosen);
+        const auto action = state->sentence.AddSelection(chosen, state->pinyin_ctx.userInput());
         if (action.rejected) {
             state->pinyin_ctx.cancelTill(prev_selected_len);
             ApplySentenceAction(ic, state, action);
@@ -632,9 +661,15 @@ void ArongStudyEngine::SelectCandidate(fcitx::InputContext *ic, std::size_t inde
     }
 }
 
-void ArongStudyEngine::UpdateUi(fcitx::InputContext *ic, ArongStudyState *state) {
+void ArongStudyEngine::UpdateUi(fcitx::InputContext *ic, ArongStudyState *state, bool keep_candidates) {
     auto &panel = ic->inputPanel();
-    panel.reset();
+    if (keep_candidates && !state->pinyin_ctx.empty()) {
+        panel.setAuxUp(fcitx::Text());
+        panel.setAuxDown(fcitx::Text());
+    } else {
+        panel.reset();
+        keep_candidates = false;
+    }
 
     const bool has_pinyin = !state->pinyin_ctx.empty();
     const bool has_sentence = state->sentence.HasSentence();
@@ -675,7 +710,10 @@ void ArongStudyEngine::UpdateUi(fcitx::InputContext *ic, ArongStudyState *state)
         if (!state->sentence.IsEnglishOutput()) {
             aux_up = "[CN输出] " + state->sentence.Buffer();
         } else if (state->sentence.Phase() == TranslationPhase::Ready && !state->sentence.Translation().empty()) {
-            aux_up = "[EN译 · " + config_.prompt_id + "] " + state->sentence.Translation();
+            const auto &translation = state->sentence.Translation();
+            aux_up = "[EN译] " + (state->expanded_preview_revision == state->sentence.Revision()
+                                      ? translation
+                                      : PreviewLine(translation, 64));
         } else if (state->sentence.IsPendingAutoCommit() || state->sentence.Phase() == TranslationPhase::Pending) {
             aux_up = "[译… · " + config_.prompt_id + "] 正在翻译…";
         } else {
@@ -685,7 +723,7 @@ void ArongStudyEngine::UpdateUi(fcitx::InputContext *ic, ArongStudyState *state)
     }
 
     // 3. CandidateList = libime Pinyin candidates or sentence action hint
-    if (has_pinyin) {
+    if (has_pinyin && !keep_candidates) {
         const auto &cands = state->pinyin_ctx.candidates();
         if (!cands.empty()) {
             auto list = std::make_unique<fcitx::CommonCandidateList>();
@@ -705,12 +743,14 @@ void ArongStudyEngine::UpdateUi(fcitx::InputContext *ic, ArongStudyState *state)
             list->setGlobalCursorIndex(0);
             panel.setCandidateList(std::move(list));
         }
-    } else if (has_sentence) {
+    } else if (!has_pinyin && has_sentence) {
         auto list = std::make_unique<fcitx::DisplayOnlyCandidateList>();
         list->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
-        const std::string hint = !state->transient_notice.empty()
-                                     ? state->transient_notice
-                                     : state->sentence.StatusLine(IsUsableApiConfig(config_));
+        const std::string hint =
+            !state->transient_notice.empty() ? state->transient_notice
+            : state->sentence.Phase() == TranslationPhase::Ready && state->sentence.Translation().size() > 64
+                ? "Tab 展开译文 · Enter 提交英文 · Ctrl+Enter 提交中文"
+                : state->sentence.StatusLine(IsUsableApiConfig(config_));
         list->setContent(std::vector<std::string>{hint});
         panel.setCandidateList(std::move(list));
     }
@@ -742,6 +782,13 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
     }
     auto *state = ic->propertyFor(&factory_);
     if (state == nullptr) {
+        return;
+    }
+
+    if (ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+        if (!state->pinyin_ctx.empty() || state->sentence.HasSentence()) {
+            ResetAll(ic, state);
+        }
         return;
     }
 
@@ -792,6 +839,14 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
     const bool has_pinyin = !state->pinyin_ctx.empty();
     const bool has_sentence = state->sentence.HasSentence();
     const bool composing = has_pinyin || has_sentence;
+    if (!has_pinyin && has_sentence && sym == FcitxKey_Tab && states == fcitx::KeyStates{} &&
+        state->sentence.Phase() == TranslationPhase::Ready) {
+        keyEvent.filterAndAccept();
+        state->expanded_preview_revision =
+            state->expanded_preview_revision == state->sentence.Revision() ? 0 : state->sentence.Revision();
+        UpdateUi(ic, state, true);
+        return;
+    }
 
     // 2. Plain English passthrough when sentence translation is off
     if (!config_.sentence_translation && state->english_passthrough) {
@@ -817,10 +872,14 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
         return;
     }
 
-    // 4. Esc cancels composition and any in-flight auto-commit
+    // 4. Esc first dismisses the translation, leaving the source editable.
     if (composing && sym == FcitxKey_Escape) {
         keyEvent.filterAndAccept();
-        ResetAll(ic, state);
+        if (state->sentence.Phase() != TranslationPhase::Idle) {
+            ApplySentenceAction(ic, state, state->sentence.DismissTranslation());
+        } else {
+            ResetAll(ic, state);
+        }
         return;
     }
 
@@ -1054,12 +1113,12 @@ std::string ArongStudyEngine::BuildStatusJson() {
 
     std::string tooltip = "Arong Study IME";
     if (!active) {
-        tooltip += " (English)\nLeft click or Ctrl+Space to switch\nRight click for settings";
+        tooltip += " (English)\nLeft click to switch\nRight click for settings";
     } else if (config_.sentence_translation) {
         tooltip += " · " + label + " (" + config_.prompt_id + ")" +
                    "\nShift: EN/CN output · Enter: EN · Ctrl+Enter: CN" + "\nRight click for settings";
     } else {
-        tooltip += " · " + label + "\nLeft click or Ctrl+Space to switch\nRight click for settings";
+        tooltip += " · " + label + "\nLeft click to switch\nRight click for settings";
     }
 
     const nlohmann::json j = {
@@ -1146,17 +1205,18 @@ void ArongStudyEngine::DbusSetPromptPreset(const std::string &preset) {
 void ArongStudyEngine::DbusReloadConfig() {
     const Config prev = config_;
     config_ = LoadConfig(DefaultConfigPath());
-    if (!cet_dict_.IsLoaded()) {
+    if (config_.sentence_vocabulary && !cet_dict_.IsLoaded()) {
         cet_dict_.Open(DefaultCetDictPath());
     }
     ApplyConfigToIme();
     translator_.SetCetDictionary(cet_dict_.IsLoaded() ? &cet_dict_ : nullptr);
     translator_.UpdateConfig(config_);
     const bool translation_cfg_changed =
-        prev.provider != config_.provider || prev.endpoint != config_.endpoint || prev.model != config_.model ||
-        prev.prompt_id != config_.prompt_id || prev.prompt_custom_1 != config_.prompt_custom_1 ||
-        prev.prompt_custom_2 != config_.prompt_custom_2 || prev.prompt_custom_3 != config_.prompt_custom_3 ||
-        prev.sentence_vocabulary != config_.sentence_vocabulary;
+        prev.provider != config_.provider || prev.endpoint != config_.endpoint || prev.token != config_.token ||
+        prev.proxy_mode != config_.proxy_mode || prev.proxy_server != config_.proxy_server ||
+        prev.model != config_.model || prev.prompt_id != config_.prompt_id ||
+        prev.prompt_custom_1 != config_.prompt_custom_1 || prev.prompt_custom_2 != config_.prompt_custom_2 ||
+        prev.prompt_custom_3 != config_.prompt_custom_3 || prev.sentence_vocabulary != config_.sentence_vocabulary;
     if (translation_cfg_changed) {
         InvalidateActiveTranslations();
     }

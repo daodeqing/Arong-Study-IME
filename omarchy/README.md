@@ -6,19 +6,11 @@
 
 ---
 
-## 架构与性能优势（对比 `omarchy-cn-input-plugin`）
+## 运行结构
 
-| 维度 | `omarchy-cn-input-plugin` | 阿龍学习输入法 Omarchy 版 (`fcitx5-arong-study`) |
-|---|---|---|
-| 核心引擎 | 外部 AUR 编译 `rime-ice-pinyin-git` + `rime_deployer` | **原生 C++20 `fcitx::InputMethodEngineV3` + Arch `extra` `libime`**（免 AUR、免本地编译） |
-| 内存占用（私有 RSS） | ~80–150 MiB | **~5–10 MiB**（直接复用 `libime` mmap 语言模型与 `ACET` 二进制词典） |
-| 状态栏刷新机制 | 1 Hz `Timer` 轮询 bash（每秒 ~10 次子进程 fork） | **单进程 `arong-studyctl watch` 阻塞 `sd-bus` 信号（0.00% 空闲 CPU、0 fork/秒）** |
-| Wayland 栏位焦点闪烁 | 点击/悬停栏位时 `fcitx5-remote` 返回 `0` 误判为 `en` | 直接订阅 `org.fcitx.Fcitx5.ArongStudy1.StateChanged`，不因栏位抢焦点误闪 |
-| 整句翻译引擎 | 无 | 单线程有界 `libcurl` 工作者：200 ms 防抖、原子 revision 取消、32 条 / 64 KiB LRU 缓存、1 MiB 响应上限，网络异常绝不阻塞打字 |
-| CET-4/6 词汇释义 | 无 | 零拷贝 `mmap` flat binary (`cet.bin`，CRC32 校验)，二分查找零堆分配，不发起额外网络请求 |
-| Omarchy 3 / Waybar | 硬阻断退出 | 内置 `arong-studyctl watch --waybar` 原生 JSON 协议支持 |
+Fcitx5 与 LibIME 提供本地拼音候选。翻译在单个工作线程执行，采用 200 ms 防抖、协作取消和有界内存缓存。Enter 的自动提交授权在 5 秒后过期。
 
----
+Quickshell 状态栏通过 `arong-studyctl watch` 订阅 Fcitx5 的 D-Bus 状态。候选窗使用 Fcitx5 classicui，跟随 Omarchy 主题和用户的 Fcitx5 配置。
 
 ## 安装方式（两条一键路径）
 
@@ -47,25 +39,17 @@ arong-studyctl --config
 arong-studyctl --doctor
 ```
 
-### 方式二：Omarchy 4 插件优先安装（对齐 `omarchy-cn-input-plugin`）
+### 从独立插件压缩包启用状态栏
 
-如果你习惯先通过 `omarchy plugin add` 安装状态栏小组件：
-
-- **使用发布包中的独立插件压缩包**（根目录即含 `manifest.json`）：
+安装原生包后，可以用发布的插件压缩包替换包内插件源。
 
 ```bash
-mkdir -p /tmp/arong-plugin && tar -xzf arong-study-omarchy-plugin-v*.tar.gz -C /tmp/arong-plugin
-omarchy plugin add /tmp/arong-plugin --enable
-rm -rf /tmp/arong-plugin
+plugin_dir="$(mktemp -d)"
+tar -xzf arong-study-omarchy-plugin-v*.tar.gz -C "$plugin_dir"
+arong-studyctl --enable --plugin-dir "$plugin_dir"
 ```
 
-- **或从独立插件分支直接添加**（启用 `publish_plugin_branch` 后可用）：
-
-```bash
-omarchy plugin add https://github.com/daodeqing/Arong-Study-IME.git#omarchy-plugin --enable
-```
-
-添加后，状态栏会显示 `--`（提示安装后端）；点击面板中的 **Install / Repair** 按钮会运行插件自带的 `scripts/setup --from-ui`，自动从 GitHub Releases 下载 `.pkg.tar.zst` 与 `.sha256`，**先执行 `sha256sum -c` 校验**，再安装并运行 `arong-studyctl --enable`。
+`--enable` 保留 Fcitx5 的全局快捷键和启动设置，安装插件后请求 Omarchy 重新扫描。升级后可再次运行。卸载前在当前桌面会话执行 `arong-studyctl --disable`。
 
 > **提示**：Releases 同时提供便携压缩包 `arong-study-ime-omarchy-v<版本>-x86_64.tar.gz`，便于非 `pacman` 环境的手动前缀部署或排障测试。
 
@@ -73,7 +57,7 @@ omarchy plugin add https://github.com/daodeqing/Arong-Study-IME.git#omarchy-plug
 
 ## 快捷键与输入行为
 
-与 Windows 端保持一致，所有输入法弹窗（预编辑、英文预览、候选列表、CET-4/6 释义）通过 Fcitx5 原生 Wayland `classicui` 绘制，完美跟随 Hyprland 光标与分数缩放：
+与 Windows 端保持一致，所有输入法弹窗（预编辑、英文预览、候选列表、CET-4/6 释义）通过 Fcitx5 原生 Wayland `classicui` 绘制。
 
 | 按键 | 行为 |
 |---|---|
@@ -82,7 +66,8 @@ omarchy plugin add https://github.com/daodeqing/Arong-Study-IME.git#omarchy-plug
 | `Enter` | 自动补选剩余拼音；若英文译文已就绪则立即上屏，否则进入异步等待并在译文到达后自动上屏 |
 | `Ctrl+Enter` | 立即上屏当前积累的中文原句 |
 | `Backspace` | 撤销最后一个拼音字母，或撤销上一条已选中文词段 |
-| `Esc` | 取消当前组合与等待中的自动上屏 |
+| `Esc` | 先撤销译文和自动上屏许可，保留中文。再次取消可结束组合 |
+| `Tab` | 在整句译文就绪后展开或收起预览 |
 
 ---
 
@@ -90,7 +75,7 @@ omarchy plugin add https://github.com/daodeqing/Arong-Study-IME.git#omarchy-plug
 
 | 命令 | 说明 |
 |---|---|
-| `arong-studyctl --enable` | 原子备份 `~/.config/fcitx5/{config,profile}` 到 `~/.local/state/community.arong-study-ime/backups/<时间戳>/`，将 `arongstudy` 加入当前 Fcitx5 输入法组，写入 `0600` 权限默认配置 `~/.config/arong-study-ime/config.toml`，并自动执行 `omarchy plugin add /usr/share/arong-study-ime/omarchy-plugin --enable` |
+| `arong-studyctl --enable` | 原子备份 `~/.config/fcitx5/{config,profile}` 到 `~/.local/state/community.arong-study-ime/backups/<时间戳>/`，将 `arongstudy` 加入当前 Fcitx5 输入法组，写入 `0600` 权限默认配置 `~/.config/arong-study-ime/config.toml`，并自动执行 `arong-studyctl copies the package plugin into ~/.config/omarchy/plugins and rescans it` |
 | `arong-studyctl --disable` | 停用 Omarchy 插件并从当前 Fcitx5 组移除 `arongstudy`（保留用户配置与历史备份） |
 | `arong-studyctl --rollback` | 原子恢复最近一次 Fcitx5 配置备份 |
 | `arong-studyctl --config` | 交互式配置 Base URL、API Key、Model、翻译场景（`daily`/`casual`/`academic`/`creative`）和双拼方案，以 `0600` 权限原子落盘并通过 D-Bus 热重载 |

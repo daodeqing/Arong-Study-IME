@@ -797,39 +797,37 @@ struct AiPage : std::enable_shared_from_this<AiPage>
 
     VisualPtr Build()
     {
-        PageBuilder page(L"AI 与云联想");
+        PageBuilder page(L"整句翻译");
         std::weak_ptr<AiPage> weak = shared_from_this();
 
         {
             auto translation = std::make_shared<Column>(12.0f);
-            translation->Add(MakeRow(L"拼音整句翻译成英文（可选）", L"默认关闭；关闭时正常选择中文候选上屏",
+            translation->Add(MakeRow(L"翻译整句为英文", L"按 Enter 提交译文，按 Ctrl+Enter 提交中文",
                                      BindToggle(context, "general.sentence_translation")));
-            translation->Add(MakeRow(L"显示四六级重点词", L"英文候选或译文下方显示音标、词性和常见义",
-                                     BindToggle(context, "general.sentence_vocabulary")));
             Dropdown::Options modeOptions;
             modeOptions.minWidth = 148.0f;
             modeOptions.weight = DWRITE_FONT_WEIGHT_MEDIUM;
             translationMode = std::make_shared<Dropdown>(PromptModeOptions(), modeOptions);
             translationMode->SetOnChanged([this](size_t, const DropdownOption &option) { SwitchPrompt(option.value); });
-            translation->Add(
-                MakeRow(L"翻译场景模式", L"切换日常交流、学术科研、写作创作或自定义提示词", translationMode));
-            translation->Add(
-                MakeDescription(L"开启后，输入拼音并按空格选择中文字或词，整句会留在输入法中继续积累；"
-                                L"有拼音时空格和数字用于选词；已选中文后数字可直接加入整句，不能提交英文碎片。输入完整"
-                                L"一句后，按 Enter 确认英文；"
-                                L"译文未完成时等待，完成后自动上屏，不需要再按回车。Ctrl+Enter 提交中文；Shift "
-                                L"切换中英文输出并保持拼音输入。可对照中文原句与整句英文预览学习。"));
-            translation->Add(MakeDescription(
-                L"只翻译已选定的中文，不会把原始拼音当作英文句子。使用下方接口与模型配置，"
-                L"无需开启 AI 联想；请先查询模型并测试连接。等待时继续编辑、切换模式或离开输入框会撤销自动提交。"
-                L"请求超时为 120 秒，确认等待上限为 125 秒，均在后台等待。失败时保留中文；Enter 重试，Ctrl+Enter "
-                L"提交中文。"));
+            translation->Add(MakeDescription(L"空格或数字选词，Shift 切换输出语言。Enter 等待译文最多 5 秒，"
+                                             L"继续编辑或按 Esc 可撤销自动提交。翻译失败时保留中文，按 Enter 重试。"));
+            auto advanced = std::make_shared<Expander>(L"高级设置");
+            auto details = std::make_shared<Hideable>(
+                MakeRows({MakeRow(L"选择翻译场景", L"", translationMode),
+                          MakeRow(L"显示四六级重点词", L"显示音标、词性和常见义",
+                                  BindToggle(context, "general.sentence_vocabulary")),
+                          MakeRow(L"启用 AI 联想", L"", BindToggle(context, "ai_assistant.enabled")),
+                          MakeRow(L"启用云联想", L"", BindToggle(context, "general.cloud_candidates"))}),
+                false);
+            std::weak_ptr<Hideable> weakDetails = details;
+            advanced->SetOnToggled([weakDetails](bool expanded) {
+                if (auto panel = weakDetails.lock())
+                    panel->SetVisible(expanded);
+            });
+            translation->Add(advanced);
+            translation->Add(details);
             page.AddSection(translation);
         }
-
-        page.AddSection(MakeRows({MakeRow(L"启用 AI 联想", L"异步生成候选；Jev 从已有候选中选择并标记推荐项",
-                                          BindToggle(context, "ai_assistant.enabled")),
-                                  MakeRow(L"启用云联想", L"", BindToggle(context, "general.cloud_candidates"))}));
 
         // API 配置
         {

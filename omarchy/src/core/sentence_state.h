@@ -20,6 +20,8 @@ enum class TranslationPhase {
     Pending,
     Ready,
     Failed,
+    TimedOut,
+    Offline,
     Unconfigured,
 };
 
@@ -36,6 +38,7 @@ struct SentenceAction {
     bool cancel_watchdog = false;
     bool clear_composition = false;
     bool rejected = false;
+    std::string restore_pinyin;
     std::string notice;
 };
 
@@ -43,6 +46,7 @@ class SentenceState {
 public:
     static constexpr std::size_t kMaxSentenceCodepoints = 80;
     static constexpr std::size_t kMaxTranslationBytes = 4096;
+    static constexpr std::uint64_t kAutoCommitWaitMs = 5000;
 
     explicit SentenceState(bool sentence_mode = false, bool default_english_output = true);
 
@@ -83,7 +87,7 @@ public:
         return revision_;
     }
 
-    SentenceAction AddSelection(std::string_view text);
+    SentenceAction AddSelection(std::string_view text, std::string_view original_pinyin = {});
     SentenceAction AppendPunctuation(std::string_view punctuation);
     SentenceAction BackspaceUndo();
     SentenceAction HandleEnter(bool api_usable);
@@ -91,6 +95,7 @@ public:
     SentenceAction ToggleShift();
     SentenceAction InvalidateTranslation(bool request_refresh = true);
     SentenceAction CancelPending();
+    SentenceAction DismissTranslation();
     SentenceAction Reset();
 
     SentenceAction OnTranslationResult(std::uint64_t revision, std::string_view source, TranslationPhase phase,
@@ -108,14 +113,16 @@ public:
 private:
     void ClearPendingFlags() noexcept;
     void ClearPreview() noexcept;
-    void BumpRevision() noexcept {
-        ++revision_;
-    }
+    void BumpRevision() noexcept;
 
     bool sentence_mode_enabled_ = false;
     OutputMode output_mode_ = OutputMode::English;
     std::string buffer_;
-    std::vector<std::size_t> chunk_sizes_;
+    struct Chunk {
+        std::size_t bytes;
+        std::string original_pinyin;
+    };
+    std::vector<Chunk> chunks_;
 
     TranslationPhase phase_ = TranslationPhase::Idle;
     std::string translated_source_;
@@ -125,7 +132,7 @@ private:
     bool pending_auto_commit_ = false;
     std::uint64_t pending_request_id_ = 0;
     std::uint64_t next_request_id_ = 1;
-    std::uint64_t revision_ = 1;
+    std::uint64_t revision_ = 0;
 };
 
 } // namespace arong_study

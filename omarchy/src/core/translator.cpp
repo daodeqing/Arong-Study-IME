@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <memory>
 #include <utility>
 
 #include <curl/curl.h>
@@ -78,7 +79,8 @@ std::string StripMarkdownFence(std::string_view text) {
 }
 
 bool ConfigChangedCacheScope(const Config &a, const Config &b) {
-    return a.provider != b.provider || a.endpoint != b.endpoint || a.model != b.model || a.prompt_id != b.prompt_id ||
+    return a.provider != b.provider || a.endpoint != b.endpoint || a.token != b.token || a.proxy_mode != b.proxy_mode ||
+           a.proxy_server != b.proxy_server || a.model != b.model || a.prompt_id != b.prompt_id ||
            a.prompt_custom_1 != b.prompt_custom_1 || a.prompt_custom_2 != b.prompt_custom_2 ||
            a.prompt_custom_3 != b.prompt_custom_3;
 }
@@ -107,7 +109,7 @@ void SentenceTranslator::Stop() {
         running_ = false;
         has_job_ = false;
         pending_job_ = {};
-        active_revision_.fetch_add(1, std::memory_order_acq_rel);
+        active_ticket_.fetch_add(1, std::memory_order_acq_rel);
     }
     cv_.notify_all();
     if (worker_.joinable()) {
@@ -142,18 +144,24 @@ void SentenceTranslator::SetCetDictionary(const CetDictionary *cet_dict) {
     if (cet_dict_ != cet_dict) {
         cet_dict_ = cet_dict;
         for (auto &entry : cache_) {
-            entry.vocabulary.clear();
+            cache_bytes_ -= entry.Bytes();
+            std::vector<CetEntry>{}.swap(entry.vocabulary);
+            cache_bytes_ += entry.Bytes();
         }
     }
 }
 
-void SentenceTranslator::Cancel() {
+void SentenceTranslator::Cancel(std::uint64_t revision) {
     {
         std::lock_guard lock(mutex_);
+        if (revision != 0 && revision != active_revision_) {
+            return;
+        }
         has_job_ = false;
         pending_job_ = {};
         in_flight_callback_ = {};
-        active_revision_.fetch_add(1, std::memory_order_acq_rel);
+        active_revision_ = 0;
+        active_ticket_.fetch_add(1, std::memory_order_acq_rel);
     }
     cv_.notify_all();
 }
@@ -166,7 +174,14 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
 
     {
         std::lock_guard lock(mutex_);
-        active_revision_.store(revision, std::memory_order_release);
+        const auto cur_gen = config_generation_.load(std::memory_order_acquire);
+        if (running_ && in_flight_active_ && in_flight_revision_ == revision && in_flight_generation_ == cur_gen &&
+            in_flight_ticket_ == active_ticket_.load(std::memory_order_acquire) && in_flight_source_ == source) {
+            in_flight_callback_ = std::move(on_result);
+            return;
+        }
+        active_revision_ = revision;
+        const auto ticket = active_ticket_.fetch_add(1, std::memory_order_acq_rel) + 1;
 
         if (source.empty() || source.size() > SentenceState::kMaxTranslationBytes) {
             has_job_ = false;
@@ -184,21 +199,18 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
             immediate_cb = std::move(on_result);
             deliver_immediately = true;
         } else {
-            const std::uint64_t cur_gen = config_generation_.load(std::memory_order_acquire);
             if (!retry) {
                 const auto hit = std::find_if(cache_.begin(), cache_.end(),
                                               [&](const CachedEntry &entry) { return entry.source == source; });
                 if (hit != cache_.end()) {
-                    if (config_.sentence_vocabulary && hit->vocabulary.empty() && cet_dict_ != nullptr &&
-                        cet_dict_->IsLoaded()) {
-                        hit->vocabulary = cet_dict_->Select(hit->translation, 5);
-                    }
                     immediate_result.revision = revision;
                     immediate_result.source = source;
                     immediate_result.phase = TranslationPhase::Ready;
                     immediate_result.translation = hit->translation;
                     if (config_.sentence_vocabulary) {
-                        immediate_result.vocabulary = hit->vocabulary;
+                        immediate_result.vocabulary = hit->vocabulary.empty() && cet_dict_ && cet_dict_->IsLoaded()
+                                                          ? cet_dict_->Select(hit->translation, 5)
+                                                          : hit->vocabulary;
                     }
                     immediate_result.cache_hit = true;
                     // Move hit to LRU back
@@ -214,24 +226,16 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
             }
 
             if (!deliver_immediately && running_) {
-                if (in_flight_active_ && in_flight_revision_ == revision && in_flight_generation_ == cur_gen &&
-                    in_flight_source_ == source) {
-                    // Coalesce with the already in-flight request for the exact same (revision, generation, source)
-                    // instead of issuing a duplicate HTTP call.
-                    in_flight_callback_ = std::move(on_result);
-                    has_job_ = false;
-                    pending_job_ = {};
-                } else {
-                    const int delay_ms = immediate ? 0 : std::clamp(config_.debounce_ms, 0, 2000);
-                    pending_job_ = PendingJob{
-                        revision,
-                        cur_gen,
-                        std::move(source),
-                        std::move(on_result),
-                        std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms),
-                    };
-                    has_job_ = true;
-                }
+                const int delay_ms = immediate ? 0 : std::clamp(config_.debounce_ms, 0, 2000);
+                pending_job_ = PendingJob{
+                    revision,
+                    ticket,
+                    cur_gen,
+                    std::move(source),
+                    std::move(on_result),
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms),
+                };
+                has_job_ = true;
             }
         }
     }
@@ -342,17 +346,16 @@ std::string SentenceTranslator::ParseTranslationText(std::string_view content) {
     return SentenceState::IsValidEnglishTranslation(candidate) ? candidate : std::string{};
 }
 
-std::optional<std::string> SentenceTranslator::DefaultCurlTransport(const std::string &endpoint,
-                                                                    const std::string &token,
-                                                                    const std::string &body_json, const Config &config,
-                                                                    const std::function<bool()> &is_cancelled) {
+HttpResponse SentenceTranslator::DefaultCurlTransport(const std::string &endpoint, const std::string &token,
+                                                      const std::string &body_json, const Config &config,
+                                                      const std::function<bool()> &is_cancelled) {
     if (!openai_url::IsHttpOrHttpsUrl(endpoint)) {
-        return std::nullopt;
+        return {std::nullopt};
     }
 
     CURL *curl = curl_easy_init();
     if (curl == nullptr) {
-        return std::nullopt;
+        return {std::nullopt};
     }
 
     struct curl_slist *headers = nullptr;
@@ -395,7 +398,27 @@ std::optional<std::string> SentenceTranslator::DefaultCurlTransport(const std::s
         curl_easy_setopt(curl, CURLOPT_PROXY, config.proxy_server.c_str());
     }
 
-    const CURLcode rc = curl_easy_perform(curl);
+    CURLcode rc = CURLE_FAILED_INIT;
+    // Bound the wait on an idle socket so cancellation frees the worker promptly.
+    thread_local std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi(curl_multi_init(), curl_multi_cleanup);
+    if (multi && curl_multi_add_handle(multi.get(), curl) == CURLM_OK) {
+        int running = 0;
+        while ((!is_cancelled || !is_cancelled()) && curl_multi_perform(multi.get(), &running) == CURLM_OK) {
+            if (!running) {
+                int pending = 0;
+                while (auto *message = curl_multi_info_read(multi.get(), &pending)) {
+                    if (message->msg == CURLMSG_DONE && message->easy_handle == curl) {
+                        rc = message->data.result;
+                    }
+                }
+                break;
+            }
+            if (curl_multi_poll(multi.get(), nullptr, 0, 25, nullptr) != CURLM_OK) {
+                break;
+            }
+        }
+        curl_multi_remove_handle(multi.get(), curl);
+    }
     long http_code = 0;
     if (rc == CURLE_OK) {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
@@ -404,29 +427,46 @@ std::optional<std::string> SentenceTranslator::DefaultCurlTransport(const std::s
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
 
-    if (rc != CURLE_OK || write_ctx.overflow || http_code < 200 || http_code >= 300) {
-        return std::nullopt;
+    if (rc == CURLE_OPERATION_TIMEDOUT) {
+        return {std::nullopt, TranslationPhase::TimedOut};
     }
-    return response_body;
+    if (rc == CURLE_COULDNT_RESOLVE_HOST || rc == CURLE_COULDNT_RESOLVE_PROXY || rc == CURLE_COULDNT_CONNECT) {
+        return {std::nullopt, TranslationPhase::Offline};
+    }
+    if (rc != CURLE_OK || write_ctx.overflow || http_code < 200 || http_code >= 300) {
+        return {std::nullopt};
+    }
+    return {std::move(response_body)};
+}
+
+std::size_t SentenceTranslator::CachedEntry::Bytes() const noexcept {
+    std::size_t bytes =
+        sizeof(*this) + source.capacity() + translation.capacity() + vocabulary.capacity() * sizeof(CetEntry);
+    for (const auto &word : vocabulary) {
+        bytes += word.word.capacity() + word.level.capacity() + word.phonetic.capacity() + word.pos.capacity() +
+                 word.gloss.capacity();
+    }
+    return bytes;
 }
 
 void SentenceTranslator::PutCacheLocked(const std::string &source, const std::string &translation,
                                         const std::vector<CetEntry> &vocabulary) {
-    const std::size_t bytes = source.size() + translation.size();
+    CachedEntry entry{source, translation, vocabulary};
+    const std::size_t bytes = entry.Bytes();
     if (bytes > kMaxCacheBytes) {
         return;
     }
     const auto existing =
         std::find_if(cache_.begin(), cache_.end(), [&](const CachedEntry &entry) { return entry.source == source; });
     if (existing != cache_.end()) {
-        cache_bytes_ -= existing->source.size() + existing->translation.size();
+        cache_bytes_ -= existing->Bytes();
         cache_.erase(existing);
     }
     while (!cache_.empty() && (cache_.size() >= kMaxCacheEntries || cache_bytes_ + bytes > kMaxCacheBytes)) {
-        cache_bytes_ -= cache_.front().source.size() + cache_.front().translation.size();
+        cache_bytes_ -= cache_.front().Bytes();
         cache_.pop_front();
     }
-    cache_.push_back(CachedEntry{source, translation, vocabulary});
+    cache_.push_back(std::move(entry));
     cache_bytes_ += bytes;
 }
 
@@ -451,12 +491,13 @@ void SentenceTranslator::WorkerLoop() {
             has_job_ = false;
             cfg_snapshot = config_;
             cet_snapshot = cet_dict_;
-            if (active_revision_.load(std::memory_order_acquire) != job.revision ||
+            if (active_ticket_.load(std::memory_order_acquire) != job.ticket ||
                 config_generation_.load(std::memory_order_acquire) != job.generation) {
                 continue;
             }
             in_flight_active_ = true;
             in_flight_revision_ = job.revision;
+            in_flight_ticket_ = job.ticket;
             in_flight_generation_ = job.generation;
             in_flight_source_ = job.source;
             in_flight_callback_ = std::move(job.callback);
@@ -471,17 +512,14 @@ void SentenceTranslator::WorkerLoop() {
             const std::string endpoint = openai_url::ChatCompletionsEndpoint(cfg_snapshot.endpoint);
             const std::string token = ResolveApiKey(cfg_snapshot);
             const std::string payload = BuildRequestBody(cfg_snapshot, job.source).dump();
-            const std::uint64_t expected_rev = job.revision;
-            const std::uint64_t expected_gen = job.generation;
-
-            const auto raw_response =
-                transport_(endpoint, token, payload, cfg_snapshot, [this, expected_rev, expected_gen] {
-                    return active_revision_.load(std::memory_order_acquire) != expected_rev ||
-                           config_generation_.load(std::memory_order_acquire) != expected_gen;
+            const auto response =
+                transport_(endpoint, token, payload, cfg_snapshot, [this, ticket = job.ticket, gen = job.generation] {
+                    return active_ticket_.load(std::memory_order_acquire) != ticket ||
+                           config_generation_.load(std::memory_order_acquire) != gen;
                 });
 
-            if (raw_response.has_value()) {
-                const std::string content = ExtractAssistantContent(*raw_response);
+            if (response.body) {
+                const std::string content = ExtractAssistantContent(*response.body);
                 const std::string translated = ParseTranslationText(content);
                 if (!translated.empty()) {
                     result.phase = TranslationPhase::Ready;
@@ -493,7 +531,7 @@ void SentenceTranslator::WorkerLoop() {
                     result.phase = TranslationPhase::Failed;
                 }
             } else {
-                result.phase = TranslationPhase::Failed;
+                result.phase = response.failure;
             }
         } catch (...) {
             // Never log user input, secrets, or service payload; fail cleanly.
@@ -510,7 +548,7 @@ void SentenceTranslator::WorkerLoop() {
             in_flight_active_ = false;
             in_flight_source_.clear();
             delivery_cb = std::move(in_flight_callback_);
-            if (running_ && active_revision_.load(std::memory_order_acquire) == job.revision &&
+            if (running_ && active_ticket_.load(std::memory_order_acquire) == job.ticket &&
                 config_generation_.load(std::memory_order_acquire) == job.generation) {
                 if (result.phase == TranslationPhase::Ready) {
                     PutCacheLocked(result.source, result.translation, result.vocabulary);

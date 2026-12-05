@@ -401,19 +401,6 @@ std::optional<std::string> ReadIniValue(const std::filesystem::path &path, std::
     return std::nullopt;
 }
 
-bool IniSectionExists(const std::filesystem::path &path, std::string_view wanted_section) {
-    std::string content;
-    if (!ReadFileToString(path, &content)) {
-        return false;
-    }
-    for (const std::string &line : SplitLines(content)) {
-        if (const auto section = ParseSectionHeader(line); section.has_value() && *section == wanted_section) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool SetIniValueAtomic(const std::filesystem::path &path, std::string_view wanted_section, std::string_view wanted_key,
                        std::string_view wanted_value, std::string *error_out = nullptr) {
     std::string existing;
@@ -475,48 +462,6 @@ bool SetIniValueAtomic(const std::filesystem::path &path, std::string_view wante
     }
 
     return WriteFileAtomic(path, out.str(), mode, error_out);
-}
-
-bool EnsureCtrlSpaceHotkey(const std::filesystem::path &fcitx_config, std::string *error_out = nullptr) {
-    if (!IniSectionExists(fcitx_config, "Hotkey/TriggerKeys")) {
-        return true;
-    }
-    std::string content;
-    if (!ReadFileToString(fcitx_config, &content, error_out)) {
-        return false;
-    }
-
-    bool in_section = false;
-    int next_index = 0;
-    for (const std::string &line : SplitLines(content)) {
-        if (const auto section = ParseSectionHeader(line); section.has_value()) {
-            in_section = (*section == "Hotkey/TriggerKeys");
-            continue;
-        }
-        if (!in_section) {
-            continue;
-        }
-        const std::string trimmed = Trim(line);
-        const std::size_t eq = trimmed.find('=');
-        if (trimmed.empty() || trimmed.front() == '#' || eq == std::string::npos) {
-            continue;
-        }
-        const std::string key = Trim(std::string_view(trimmed).substr(0, eq));
-        const std::string val = ToLower(Trim(std::string_view(trimmed).substr(eq + 1)));
-        if (val == "control+space" || val == "ctrl+space") {
-            return true;
-        }
-        char *end = nullptr;
-        errno = 0;
-        const long idx = std::strtol(key.c_str(), &end, 10);
-        if (errno == 0 && end != key.c_str() && *end == '\0' && idx >= next_index &&
-            idx < std::numeric_limits<int>::max()) {
-            next_index = static_cast<int>(idx) + 1;
-        }
-    }
-
-    return SetIniValueAtomic(fcitx_config, "Hotkey/TriggerKeys", std::to_string(next_index), "Control+space",
-                             error_out);
 }
 
 std::string ReadStartupLanguage(const std::filesystem::path &fcitx_config) {
@@ -1538,13 +1483,84 @@ bool CreateFcitxBackup(const std::filesystem::path &fcitx_dir, const std::filesy
     return true;
 }
 
+bool InstallPackagedPlugin(const std::filesystem::path &source, const std::filesystem::path &target,
+                           std::string *error) {
+    constexpr auto marker = ".arong-study-package";
+    const auto is_arong_plugin = [](const std::filesystem::path &dir) {
+        std::string manifest;
+        if (!ReadFileToString(dir / "manifest.json", &manifest)) {
+            return false;
+        }
+        const auto data = nlohmann::json::parse(manifest, nullptr, false);
+        return data.is_object() && data.contains("id") && data["id"] == kPluginId;
+    };
+    try {
+        if (!is_arong_plugin(source) || std::filesystem::is_symlink(target)) {
+            *error = "Invalid plugin source or destination";
+            return false;
+        }
+        const bool existing = std::filesystem::exists(target);
+        if (existing && !std::filesystem::exists(target / marker)) {
+            if (!is_arong_plugin(target)) {
+                *error = "The plugin directory is already in use";
+                return false;
+            }
+            // Preserve a plugin the user installed separately, including its Git metadata.
+            return true;
+        }
+        std::filesystem::create_directories(target.parent_path());
+        std::string name = (target.parent_path() / ".arong-study.XXXXXX").string();
+        if (::mkdtemp(name.data()) == nullptr) {
+            *error = std::strerror(errno);
+            return false;
+        }
+        const std::filesystem::path staging(name);
+        const auto next = staging / "next";
+        const auto previous = staging / "previous";
+        std::error_code cleanup;
+        for (const auto *path : {"manifest.json", "BarWidget.qml", "Panel.qml", "scripts/setup"}) {
+            if (!CopyFileAtomic(source / path, next / path, error)) {
+                std::filesystem::remove_all(staging, cleanup);
+                return false;
+            }
+        }
+        if (!WriteFileAtomic(next / marker, "Managed by arong-studyctl\n", 0600, error)) {
+            std::filesystem::remove_all(staging, cleanup);
+            return false;
+        }
+        std::error_code ec;
+        if (existing) {
+            std::filesystem::rename(target, previous, ec);
+        }
+        if (!ec) {
+            std::filesystem::rename(next, target, ec);
+            if (ec && existing) {
+                std::filesystem::rename(previous, target, cleanup);
+                if (cleanup) {
+                    *error = ec.message() + "; previous plugin is available at " + previous.string();
+                    return false;
+                }
+            }
+        }
+        std::filesystem::remove_all(staging, cleanup);
+        if (ec) {
+            *error = ec.message();
+            return false;
+        }
+        return true;
+    } catch (const std::filesystem::filesystem_error &e) {
+        *error = e.what();
+        return false;
+    }
+}
+
 int RunEnableCommand(const Options &opts) {
     const auto fcitx_dir = ResolveFcitxDir(opts);
-    const auto fcitx_cfg = ResolveFcitxConfigPath(opts);
     const auto fcitx_profile = ResolveFcitxProfilePath(opts);
     const auto state_dir = arong_study::DefaultStateDir(opts.state_root);
     const auto arong_cfg = arong_study::DefaultConfigPath(opts.config_root);
     const auto plugin_dir = ResolvePluginDir(opts);
+    const auto plugin_target = ResolveConfigRoot(opts) / "omarchy" / "plugins" / kPluginId;
 
     std::error_code ec;
     const bool has_omarchy = !opts.no_plugin && CommandExistsOnPath("omarchy");
@@ -1555,15 +1571,14 @@ int RunEnableCommand(const Options &opts) {
                   << (state_dir / "backups") << '\n';
         std::cout << "[dry-run] Would ensure 'arongstudy' is in the active Fcitx5 group (via D-Bus or " << fcitx_profile
                   << ")\n";
-        std::cout << "[dry-run] Would preserve existing Fcitx5 settings and ensure default ActiveByDefault=False in "
-                  << fcitx_cfg << '\n';
         if (!std::filesystem::exists(arong_cfg, ec)) {
             std::cout << "[dry-run] Would write default 0600 config to " << arong_cfg << '\n';
         } else {
             std::cout << "[dry-run] Would preserve existing config at " << arong_cfg << '\n';
         }
         if (has_omarchy && has_plugin_manifest) {
-            std::cout << "[dry-run] Would run: omarchy plugin add " << plugin_dir << " --enable\n";
+            std::cout << "[dry-run] Would install " << plugin_dir << " at " << plugin_target
+                      << " and enable it after an Omarchy plugin rescan\n";
         } else if (!opts.no_plugin) {
             std::cout << "[dry-run] Omarchy 4 plugin install skipped (omarchy=" << (has_omarchy ? "found" : "not found")
                       << ", plugin_dir=" << plugin_dir << ")\n";
@@ -1579,20 +1594,6 @@ int RunEnableCommand(const Options &opts) {
     }
     if (!backup_dir.empty()) {
         std::cout << "Backed up Fcitx5 configuration to " << backup_dir << '\n';
-    }
-
-    // Ensure Ctrl+Space if custom trigger keys exist; default ActiveByDefault=False on first install.
-    if (std::filesystem::is_regular_file(fcitx_cfg, ec)) {
-        if (!EnsureCtrlSpaceHotkey(fcitx_cfg, &err)) {
-            std::cerr << "arong-studyctl: failed updating TriggerKeys: " << err << '\n';
-            return 1;
-        }
-    }
-    if (!ReadIniValue(fcitx_cfg, "Behavior", "ActiveByDefault").has_value()) {
-        if (!SetIniValueAtomic(fcitx_cfg, "Behavior", "ActiveByDefault", "False", &err)) {
-            std::cerr << "arong-studyctl: failed setting ActiveByDefault: " << err << '\n';
-            return 1;
-        }
     }
 
     // Add arongstudy to active Fcitx5 group via D-Bus, falling back to fcitx5/profile if stopped.
@@ -1651,13 +1652,17 @@ int RunEnableCommand(const Options &opts) {
     if (!opts.no_plugin) {
         if (has_omarchy && has_plugin_manifest) {
             int exit_code = 0;
-            const std::vector<std::string> cmd = {"omarchy", "plugin", "add", plugin_dir.string(), "--enable"};
-            if (RunProcess(cmd, false, nullptr, &exit_code)) {
+            if (!InstallPackagedPlugin(plugin_dir, plugin_target, &err)) {
+                std::cerr << "Input method enabled; plugin installation failed: " << err << '\n';
+                return 2;
+            }
+            if (RunProcess({"omarchy-shell", "shell", "rescanPlugins"}, false, nullptr, &exit_code) &&
+                RunProcess({"omarchy", "plugin", "enable", kPluginId}, false, nullptr, &exit_code)) {
                 std::cout << "Registered and enabled Omarchy 4 bar plugin (" << kPluginId << ").\n";
             } else {
-                std::cerr << "Warning: 'omarchy plugin add ... --enable' exited with code " << exit_code
-                          << ". You can retry manually:\n"
-                          << "  omarchy plugin add " << plugin_dir << " --enable\n";
+                std::cerr << "Input method enabled and plugin files installed; shell activation failed (" << exit_code
+                          << "). Retry arong-studyctl --enable from Omarchy.\n";
+                return 2;
             }
         } else {
             std::cout << "\nOmarchy 3 / Waybar users can add this zero-polling custom module:\n"

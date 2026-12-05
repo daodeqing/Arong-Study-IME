@@ -27,7 +27,7 @@ caret_state_indicator_position = "top-left"
 floating_toolbar_fullwidth = true
 floating_toolbar_punctuation = true
 floating_toolbar_character_set = true
-floating_toolbar_emoji = true
+floating_toolbar_emoji = false
 floating_toolbar_screen_keyboard = false
 floating_toolbar_settings = true
 # 悬浮工具栏用户缩放（相对系统 DPI），可选：0.75 / 1.0 / 1.25 / 1.5
@@ -56,7 +56,7 @@ candidate_horizontal_arrow_navigation = false
 # 使用下方 AI 接口配置，与 AI 联想开关独立；仅保留未提交整句，不自动翻译已经上屏的文字。
 sentence_translation = false
 # 在整句译文下方显示最多五个四六级词的音标、词性与常见义（本地词库）。
-sentence_vocabulary = true
+sentence_vocabulary = false
 # 中文输入状态下显示英文前缀候选
 cn_en_mixed_input = true
 # 中英混输触发所需的最少字母数，范围 1–8
@@ -554,7 +554,7 @@ background_img = "" # 默认是空，没有背景图片
 #
 [utility]
 clipboard_history = false # 表情面板剪贴板历史，仅记录文本；关闭后立即清空。默认关闭：它记录用户复制的内容，属于需要用户主动开启的功能
-quick_phrase = true # Shift+K 进入快捷短语模式
+quick_phrase = false # Shift+K 进入快捷短语模式
 quick_phrase_candidates = false # 全拼/双拼下把编码精确匹配的快捷短语混进候选，排在固定位置候选之后的首位
 quick_phrase_frequency = true # 快捷短语参与调频：常越过它选别的候选时整组后退，最多退到首页末位
 # 候选混输总开关：关闭后英文（general.cn_en_mixed_input）、emoji（general.emoji_mixed_input）、
@@ -563,15 +563,15 @@ quick_phrase_frequency = true # 快捷短语参与调频：常越过它选别的
 mixed_candidates = true
 date_time_candidates = false # 全拼/双拼下输入 rq / riqi / date、sj / shijian / time、xq / xingqi / week 时，把当前日期、时间、星期混进候选
 date_time_menu = true # 日期时间混入候选时，在第三位放一个「📅日期」入口，选中后候选框换成全部日期格式（与 Shift+T 模式相同）
-radical_mode = true # Shift+U 进入 U 模式（部件拆字反查）：输入部件拼音连写，候选出汉字并反显注音
-date_time_mode = true # Shift+T 进入日期与时间快捷输入模式（全拼/双拼/五笔）
+radical_mode = false # Shift+U 进入 U 模式（部件拆字反查）：输入部件拼音连写，候选出汉字并反显注音
+date_time_mode = false # Shift+T 进入日期与时间快捷输入模式（全拼/双拼/五笔）
 emoji_mode = false # Shift+E 进入 Emoji 快捷输入模式（支持全拼/简拼/双拼/英文）；默认关闭，避免截走大写 E 开头的英文
 kaomoji_mode = false # Shift+M 进入颜文字快捷输入模式（支持全拼/简拼/双拼/英文）
-symbol_mode = true # Shift+S 进入符号快捷输入模式：输入分组码（xl 希腊字母、sx 数学、szq 带圈数字、jt 箭头）或符号名（alpha、infinity）
-jianpin_mode = true # Shift+J 进入超级简拼模式（每个字母作为简拼；双拼按方案转换 zh/ch/sh）
-y_mode = true # Shift+Y 进入临时英文模式（中文状态下直接打英文，上屏后回到中文）
-r_mode = true # Shift+R 进入临时日语模式（中文状态下使用罗马字输入日语，上屏后回到中文）
-v_mode = true # V 模式：V 后接数字转中文（V123 → 一百二十三，V123.45 → 壹佰贰拾叁元肆角伍分）或计算算式（V1+2*3 → 7）；双拼和五笔用大写 V，全拼大小写均可
+symbol_mode = false # Shift+S 进入符号快捷输入模式：输入分组码（xl 希腊字母、sx 数学、szq 带圈数字、jt 箭头）或符号名（alpha、infinity）
+jianpin_mode = false # Shift+J 进入超级简拼模式（每个字母作为简拼；双拼按方案转换 zh/ch/sh）
+y_mode = false # Shift+Y 进入临时英文模式（中文状态下直接打英文，上屏后回到中文）
+r_mode = false # Shift+R 进入临时日语模式（中文状态下使用罗马字输入日语，上屏后回到中文）
+v_mode = false # V 模式：V 后接数字转中文（V123 → 一百二十三，V123.45 → 壹佰贰拾叁元肆角伍分）或计算算式（V1+2*3 → 7）；双拼和五笔用大写 V，全拼大小写均可
 
 #
 # AI Assistant

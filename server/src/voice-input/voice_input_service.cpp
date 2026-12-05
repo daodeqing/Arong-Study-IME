@@ -1242,22 +1242,25 @@ bool VoiceInput::Initialize()
     if (!g_message_window)
         return false;
     g_control_thread = std::thread(ControlLoop);
+    g_initialized = true;
     if (ShouldInstallKeyboardHook(GetConfiguredVoiceInput()))
     {
         g_keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHookProc, instance, 0);
         if (!g_keyboard_hook)
             return false;
     }
-    g_initialized = true;
     return true;
 }
 
 void VoiceInput::RefreshKeyboardHook()
 {
-    if (!g_initialized)
-        return;
-
     const VoiceInputConfig config = GetConfiguredVoiceInput();
+    if (!g_initialized)
+    {
+        if (config.enabled)
+            Initialize();
+        return;
+    }
     const bool release_ralt = g_suppress_ralt_until_up;
     const bool stop_recording = g_active_hold_shortcut != HoldShortcut::None || (!config.enabled && g_recording);
 

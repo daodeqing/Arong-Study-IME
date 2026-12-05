@@ -960,9 +960,8 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     }
     CloseContextMenu(false);
     ApplySkin();
-    // 减少动画的系统开关可能随时改，每次显示都重读；v1 皮肤从不播放。动画从候选窗出现时起算，
-    // 同一次显示里的按键不会让它重头开始。
-    impl_->resources.SetAnimationsEnabled(skinAnimates_ && SystemAnimationsEnabled());
+    // Keep the typing surface still. Explicit candidate expansion can animate.
+    impl_->resources.SetAnimationsEnabled(expanded_ && skinAnimates_ && SystemAnimationsEnabled());
     if (!animationClockRunning_)
     {
         impl_->resources.SetAnimationEpoch(msimeui::DeviceResources::AnimationClock::now());
@@ -1000,17 +999,36 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     const auto &supplementary = impl_->scene.SupplementaryText();
     if (sentenceVisible)
     {
-        supplementary->ClearHeight();
+        const auto previewLine = [](std::wstring text, size_t units) {
+            for (auto &ch : text)
+                if (ch == L'\n' || ch == L'\r' || ch == L'\t')
+                    ch = L' ';
+            if (text.size() > units)
+            {
+                const bool trailingHighSurrogate = text[units - 1] >= 0xD800 && text[units - 1] <= 0xDBFF;
+                text.resize(units - (trailingHighSurrogate ? 1 : 0));
+                text += L'…';
+            }
+            return text;
+        };
         supplementary->SetMargin({0.0f, 0.0f, 0.0f, 0.0f});
-        supplementary->SetText(
-            L"中文：" + sentencePage->sentence_source + L"\n英文：" +
-            (sentencePage->sentence_preview.empty() ? L"等待整句译文" : sentencePage->sentence_preview) + L"\n" +
-            sentencePage->sentence_status);
+        const auto fontSize = static_cast<float>((std::max)(12, GetConfiguredCandidateWindowPreeditFontSize()));
+        if (sentencePage->sentence_preview_expanded)
+            supplementary->ClearHeight();
+        else
+            supplementary->SetHeight(4.0f * fontSize * 1.3f + 8.0f);
+        const std::wstring preview = sentencePage->sentence_preview.empty() ? L"等待整句译文"
+                                     : sentencePage->sentence_preview_expanded
+                                         ? sentencePage->sentence_preview
+                                         : previewLine(sentencePage->sentence_preview, 68);
+        supplementary->SetText(L"中文：" + previewLine(sentencePage->sentence_source, 22) + L"\n英文：" + preview +
+                               L"\n" + sentencePage->sentence_status);
     }
     else
     {
         supplementary->SetText(L"");
         supplementary->SetHeight(0.0f);
+        supplementary->ClearWidth();
         supplementary->SetMargin({0.0f, 0.0f, 0.0f, -kCandidateBodyRowSpacingDip});
     }
     const std::uint64_t renderedGeneration = FillItemsFromUi();
@@ -1031,6 +1049,8 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     const HalfScreenDipLimits limits = ApplyScaleToHalfScreenLimits(caret, scale.scale);
     const float maxW = limits.maxWidthDip > 1.0 ? static_cast<float>(limits.maxWidthDip) : 480.0f;
     const float maxH = limits.maxHeightDip > 1.0 ? static_cast<float>(limits.maxHeightDip) : 640.0f;
+    if (sentenceVisible)
+        supplementary->SetWidth(std::clamp(maxW - kShadowPadLeft - kShadowPadRight - 36.0f, 1.0f, 380.0f));
     float widthDip = 0.0f;
     float heightDip = 0.0f;
     auto layoutRoot = [&]() {

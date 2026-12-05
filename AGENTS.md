@@ -16,9 +16,8 @@ Windows 端的全部一方源码在本仓。**合仓改变的是仓库数量，�
 | `ui/` | 通用 Win32 / Direct2D / DirectWrite 控件库 `msimeui` | [ui/AGENTS.md](ui/AGENTS.md) |
 | `installer/` | 收集产物、自签名、Inno Setup 打包 | [installer/README.md](installer/README.md) |
 | `log/` | 日志采集库 | — |
-| `skins/` | 外部皮肤合集，每个子目录一个 `skin.toml` 皮肤包；除素材授权未核实的外随安装包装到数据目录，同名且改过的旧版改名 `.bak` 保留 | [skins/README.md](skins/README.md) |
+| `skins/` | 内置皮肤和单独安装的外部皮肤。安装包只分发 `skins/default/` | [skins/README.md](skins/README.md) |
 | `examples/skin-examples/` | 外部皮肤制作样例、字段说明、预览页与安装脚本；本目录单独采用 MIT 授权 | [examples/skin-examples/README.md](examples/skin-examples/README.md) |
-| `experiments/tsf-edit-control/` | TSF 编辑控件实验工程，不参与产品构建 | — |
 | `vendor/` | submodule：`opencc`、`cpp-pinyin` | 上游仓库 |
 | `scripts/`、`tests/`、`docs/` | 产品级构建与发布脚本、组合验证、产品文档 | 本文件 |
 

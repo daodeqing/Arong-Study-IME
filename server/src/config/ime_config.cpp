@@ -66,7 +66,7 @@ std::atomic_bool g_tsf_diagnostic_log_enabled{false};
 // 不会创建 stats.db，这是隐私契约里可观察的那一半。
 std::atomic_bool g_statistics_enabled{false};
 std::atomic_bool g_sentence_translation_enabled{false};
-std::atomic_bool g_sentence_vocabulary_enabled{true};
+std::atomic_bool g_sentence_vocabulary_enabled{false};
 std::atomic_bool g_candidate_translation_show_pos{true};
 std::atomic_bool g_candidate_translation_single_sense{false};
 std::atomic_bool g_shuangpin_helpcode_enabled{false};
@@ -405,7 +405,7 @@ bool LoadImeConfig()
         s.floating_toolbar_items.fullwidth = tbl["general"]["floating_toolbar_fullwidth"].value_or(true);
         s.floating_toolbar_items.punctuation = tbl["general"]["floating_toolbar_punctuation"].value_or(true);
         s.floating_toolbar_items.character_set = tbl["general"]["floating_toolbar_character_set"].value_or(true);
-        s.floating_toolbar_items.emoji = tbl["general"]["floating_toolbar_emoji"].value_or(true);
+        s.floating_toolbar_items.emoji = tbl["general"]["floating_toolbar_emoji"].value_or(false);
         s.floating_toolbar_items.screen_keyboard = tbl["general"]["floating_toolbar_screen_keyboard"].value_or(false);
         s.floating_toolbar_items.settings = tbl["general"]["floating_toolbar_settings"].value_or(true);
         {
@@ -428,7 +428,7 @@ bool LoadImeConfig()
             s.floating_toolbar_shadow = tbl["general"]["floating_toolbar_shadow"].value_or(true);
         }
         const bool sentence_translation = tbl["general"]["sentence_translation"].value_or(false);
-        const bool sentence_vocabulary = tbl["general"]["sentence_vocabulary"].value_or(true);
+        const bool sentence_vocabulary = tbl["general"]["sentence_vocabulary"].value_or(false);
         s.english_candidates_enabled = tbl["general"]["cn_en_mixed_input"].value_or(true);
         s.candidate_translations_enabled = tbl["general"]["candidate_translations"].value_or(false);
         const bool candidate_translation_show_pos = tbl["general"]["candidate_translation_show_pos"].value_or(true);
@@ -473,21 +473,22 @@ bool LoadImeConfig()
         s.kaomoji_mixed_input_enabled = tbl["general"]["kaomoji_mixed_input"].value_or(false);
         s.symbol_mixed_input_enabled = tbl["general"]["symbol_mixed_input"].value_or(false);
         // 改名前的 unicode_mode 作迁移兜底；升级合并已把它搬到新键，新写入只用新键。
-        s.radical_mode_enabled = tbl["utility"]["radical_mode"].value_or(tbl["utility"]["unicode_mode"].value_or(true));
-        s.quick_phrase_enabled = tbl["utility"]["quick_phrase"].value_or(true);
+        s.radical_mode_enabled =
+            tbl["utility"]["radical_mode"].value_or(tbl["utility"]["unicode_mode"].value_or(false));
+        s.quick_phrase_enabled = tbl["utility"]["quick_phrase"].value_or(false);
         s.quick_phrase_candidates_enabled = tbl["utility"]["quick_phrase_candidates"].value_or(false);
         s.quick_phrase_frequency_enabled = tbl["utility"]["quick_phrase_frequency"].value_or(true);
         s.mixed_candidates_enabled = tbl["utility"]["mixed_candidates"].value_or(true);
         s.date_time_candidates_enabled = tbl["utility"]["date_time_candidates"].value_or(false);
         s.date_time_menu_enabled = tbl["utility"]["date_time_menu"].value_or(true);
-        s.date_time_mode_enabled = tbl["utility"]["date_time_mode"].value_or(true);
+        s.date_time_mode_enabled = tbl["utility"]["date_time_mode"].value_or(false);
         s.emoji_mode_enabled = tbl["utility"]["emoji_mode"].value_or(false);
         s.kaomoji_mode_enabled = tbl["utility"]["kaomoji_mode"].value_or(false);
-        s.symbol_mode_enabled = tbl["utility"]["symbol_mode"].value_or(true);
-        s.jianpin_mode_enabled = tbl["utility"]["jianpin_mode"].value_or(true);
-        s.y_mode_enabled = tbl["utility"]["y_mode"].value_or(true);
-        s.r_mode_enabled = tbl["utility"]["r_mode"].value_or(true);
-        s.v_mode_enabled = tbl["utility"]["v_mode"].value_or(true);
+        s.symbol_mode_enabled = tbl["utility"]["symbol_mode"].value_or(false);
+        s.jianpin_mode_enabled = tbl["utility"]["jianpin_mode"].value_or(false);
+        s.y_mode_enabled = tbl["utility"]["y_mode"].value_or(false);
+        s.r_mode_enabled = tbl["utility"]["r_mode"].value_or(false);
+        s.v_mode_enabled = tbl["utility"]["v_mode"].value_or(false);
         s.clipboard_history_enabled = TomlFlexibleBool(tbl["utility"]["clipboard_history"], false);
         s.language_bar_enabled = tbl["language_bar"]["enabled"].value_or(true);
         s.language_bar_show_ime_mode = tbl["language_bar"]["show_ime_mode"].value_or(true);

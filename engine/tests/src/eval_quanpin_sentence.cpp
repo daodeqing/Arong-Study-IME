@@ -76,6 +76,11 @@ int main(int argc, char **argv)
         return 2;
     }
     const auto cases = load_cases(argv[1]);
+    if (cases.empty())
+    {
+        std::fprintf(stderr, "No valid evaluation cases in %s\n", argv[1]);
+        return 2;
+    }
     const int repeats = argc > 2 ? (std::max)(1, std::atoi(argv[2])) : 3;
 
     // 与出厂默认一致：词格整句 + 神经速度档 + 万象搭配加分（模型在数据目录里时）。
@@ -150,12 +155,19 @@ int main(int argc, char **argv)
         session.set_sentence_association(options);
         session.set_fuzzy_pinyin_options(fuzzy);
         std::printf("== %s%s ==\n", setting.name, fuzzy.rules ? ", fuzzy on" : "");
-        std::map<std::string, std::pair<int, int>> by_category;
+        struct Counts
+        {
+            int first = 0;
+            int top_three = 0;
+            int total = 0;
+        };
+        std::map<std::string, Counts> by_category;
         std::vector<double> per_key;
         for (const Case &item : cases)
         {
             std::string head;
             std::string second;
+            std::string third;
             std::string display;
             // 第一轮预热，只记后面几轮的耗时；结果每轮都一样，取最后一轮。
             for (int round = -1; round < repeats; ++round)
@@ -174,19 +186,22 @@ int main(int argc, char **argv)
                 const auto &candidates = session.candidates();
                 head = candidates.empty() ? std::string{} : candidates[0].word;
                 second = candidates.size() < 2 ? std::string{} : candidates[1].word;
+                third = candidates.size() < 3 ? std::string{} : candidates[2].word;
                 display = session.get_pinyin_segmentation_with_cases();
             }
             const bool pass = head == item.expected;
             auto &counts = by_category[item.category];
             counts.first += pass ? 1 : 0;
-            counts.second += 1;
+            counts.top_three += (pass || second == item.expected || third == item.expected) ? 1 : 0;
+            ++counts.total;
             std::printf("%s  %-30s %-10s 1:%s  2:%s  [%s]\n", pass ? "PASS" : "FAIL", item.input.c_str(),
                         item.category.c_str(), head.c_str(), second.c_str(), display.c_str());
         }
         for (const auto &[category, counts] : by_category)
-            std::printf("  %-10s %d/%d\n", category.c_str(), counts.first, counts.second);
-        std::printf("  ms per key: median %.2f  p90 %.2f  max %.2f\n\n", percentile(per_key, 0.5),
-                    percentile(per_key, 0.9), percentile(per_key, 1.0));
+            std::printf("  %-10s top1 %d/%d  top3 %d/%d\n", category.c_str(), counts.first, counts.total,
+                        counts.top_three, counts.total);
+        std::printf("  ms per key: median %.3f  p95 %.3f  p99 %.3f  max %.3f\n\n", percentile(per_key, 0.5),
+                    percentile(per_key, 0.95), percentile(per_key, 0.99), percentile(per_key, 1.0));
         session.reset_state();
     }
     return 0;

@@ -434,6 +434,7 @@ struct CandidatePageSnapshot
     std::wstring sentence_status;
     std::wstring sentence_learning_notes;
     bool sentence_buffer_only = false;
+    bool sentence_preview_expanded = false;
     std::vector<CandidateViewItem> page_views;
     std::vector<std::wstring> page_words;
     std::wstring candidate_string;

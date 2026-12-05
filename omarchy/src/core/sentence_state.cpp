@@ -1,6 +1,7 @@
 #include "core/sentence_state.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <utility>
 
@@ -55,21 +56,24 @@ bool IsHanCodepoint(std::uint32_t cp) noexcept {
            (cp >= 0x2B820U && cp <= 0x2CEAFU) || (cp >= 0xF900U && cp <= 0xFAFFU);
 }
 
-void PopLastUtf8Codepoint(std::string &text) {
-    while (!text.empty()) {
-        const unsigned char last = static_cast<unsigned char>(text.back());
-        text.pop_back();
-        if ((last & 0xC0U) != 0x80U) {
-            break;
-        }
-    }
+bool IsTranslationFailure(TranslationPhase phase) {
+    return phase == TranslationPhase::Failed || phase == TranslationPhase::TimedOut ||
+           phase == TranslationPhase::Offline || phase == TranslationPhase::Unconfigured;
 }
 
 } // namespace
 
 SentenceState::SentenceState(bool sentence_mode, bool default_english_output)
     : sentence_mode_enabled_(sentence_mode),
-      output_mode_(default_english_output ? OutputMode::English : OutputMode::Chinese) {}
+      output_mode_(default_english_output ? OutputMode::English : OutputMode::Chinese) {
+    BumpRevision();
+}
+
+void SentenceState::BumpRevision() noexcept {
+    // All input contexts share a translator.
+    static std::atomic<std::uint64_t> next_revision{1};
+    revision_ = next_revision.fetch_add(1, std::memory_order_relaxed);
+}
 
 void SentenceState::SetSentenceModeEnabled(bool enabled) {
     if (sentence_mode_enabled_ == enabled) {
@@ -129,7 +133,7 @@ void SentenceState::ClearPreview() noexcept {
     vocabulary_.clear();
 }
 
-SentenceAction SentenceState::AddSelection(std::string_view text) {
+SentenceAction SentenceState::AddSelection(std::string_view text, std::string_view original_pinyin) {
     SentenceAction action;
     if (text.empty()) {
         return action;
@@ -154,7 +158,7 @@ SentenceAction SentenceState::AddSelection(std::string_view text) {
     }
 
     buffer_.append(text.data(), text.size());
-    chunk_sizes_.push_back(text.size());
+    chunks_.push_back({text.size(), std::string(original_pinyin)});
     BumpRevision();
     ClearPreview();
 
@@ -184,7 +188,7 @@ SentenceAction SentenceState::AppendPunctuation(std::string_view punctuation) {
     }
 
     buffer_.append(punctuation.data(), punctuation.size());
-    chunk_sizes_.push_back(punctuation.size());
+    chunks_.push_back({punctuation.size(), {}});
     BumpRevision();
     ClearPreview();
 
@@ -208,17 +212,10 @@ SentenceAction SentenceState::BackspaceUndo() {
         action.cancel_watchdog = true;
     }
 
-    if (!chunk_sizes_.empty()) {
-        const std::size_t sz = chunk_sizes_.back();
-        chunk_sizes_.pop_back();
-        if (sz <= buffer_.size()) {
-            buffer_.resize(buffer_.size() - sz);
-        } else {
-            buffer_.clear();
-        }
-    } else {
-        PopLastUtf8Codepoint(buffer_);
-    }
+    auto &last = chunks_.back();
+    buffer_.resize(buffer_.size() - last.bytes);
+    action.restore_pinyin = std::move(last.original_pinyin);
+    chunks_.pop_back();
 
     BumpRevision();
     ClearPreview();
@@ -276,7 +273,8 @@ SentenceAction SentenceState::HandleEnter(bool api_usable) {
     }
 
     // Flush debounce or retry failed request, and arm wait-and-auto-commit.
-    if (phase_ == TranslationPhase::Failed || translated_source_ != buffer_ || phase_ == TranslationPhase::Idle) {
+    const bool retry = IsTranslationFailure(phase_);
+    if (retry || translated_source_ != buffer_ || phase_ == TranslationPhase::Idle) {
         BumpRevision();
         ClearPreview();
         phase_ = TranslationPhase::Pending;
@@ -287,7 +285,7 @@ SentenceAction SentenceState::HandleEnter(bool api_usable) {
     pending_request_id_ = next_request_id_++;
     action.request_translation = true;
     action.request_immediate = true;
-    action.request_retry = true;
+    action.request_retry = retry;
     action.translation_source = buffer_;
     action.arm_watchdog = true;
     action.watchdog_request_id = pending_request_id_;
@@ -311,13 +309,11 @@ SentenceAction SentenceState::HandleCtrlEnter() {
 SentenceAction SentenceState::ToggleShift() {
     SentenceAction action;
     output_mode_ = (output_mode_ == OutputMode::English) ? OutputMode::Chinese : OutputMode::English;
-    if (pending_auto_commit_) {
-        ClearPendingFlags();
-        action.cancel_watchdog = true;
+    if (output_mode_ == OutputMode::Chinese) {
+        return DismissTranslation();
     }
     if (sentence_mode_enabled_ && !buffer_.empty()) {
-        if (output_mode_ == OutputMode::English &&
-            (translated_source_ != buffer_ || phase_ == TranslationPhase::Idle || phase_ == TranslationPhase::Failed)) {
+        if (translated_source_ != buffer_ || phase_ == TranslationPhase::Idle || IsTranslationFailure(phase_)) {
             BumpRevision();
             ClearPreview();
             phase_ = TranslationPhase::Pending;
@@ -335,28 +331,19 @@ SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
     if (buffer_.empty()) {
         return action;
     }
-    const bool was_pending_commit = pending_auto_commit_;
+    action.cancel_watchdog = pending_auto_commit_;
+    ClearPendingFlags();
     BumpRevision();
     ClearPreview();
     if (!request_refresh || !sentence_mode_enabled_ || output_mode_ != OutputMode::English) {
-        if (was_pending_commit) {
-            ClearPendingFlags();
-            action.cancel_watchdog = true;
-        }
         action.cancel_translation = request_refresh;
         return action;
     }
     phase_ = TranslationPhase::Pending;
     translated_source_ = buffer_;
     action.request_translation = true;
-    action.request_immediate = was_pending_commit;
     action.request_retry = true;
     action.translation_source = buffer_;
-    if (was_pending_commit) {
-        pending_request_id_ = next_request_id_++;
-        action.arm_watchdog = true;
-        action.watchdog_request_id = pending_request_id_;
-    }
     return action;
 }
 
@@ -369,6 +356,16 @@ SentenceAction SentenceState::CancelPending() {
     return action;
 }
 
+SentenceAction SentenceState::DismissTranslation() {
+    auto action = CancelPending();
+    if (phase_ != TranslationPhase::Idle) {
+        BumpRevision();
+        ClearPreview();
+        action.cancel_translation = true;
+    }
+    return action;
+}
+
 SentenceAction SentenceState::Reset() {
     SentenceAction action;
     const bool had_anything = !buffer_.empty() || pending_auto_commit_ || phase_ != TranslationPhase::Idle;
@@ -377,7 +374,7 @@ SentenceAction SentenceState::Reset() {
     action.clear_composition = had_anything;
 
     buffer_.clear();
-    chunk_sizes_.clear();
+    chunks_.clear();
     ClearPendingFlags();
     ClearPreview();
     BumpRevision();
@@ -411,11 +408,9 @@ SentenceAction SentenceState::OnTranslationResult(std::uint64_t revision, std::s
         return action;
     }
 
-    if (phase_ == TranslationPhase::Failed || phase_ == TranslationPhase::Unconfigured) {
+    if (IsTranslationFailure(phase_)) {
         ClearPendingFlags();
         action.cancel_watchdog = true;
-        action.notice = phase_ == TranslationPhase::Unconfigured ? "请先配置接口与模型；Ctrl+Enter 可提交中文"
-                                                                 : "翻译失败或超时：Enter 重试，Ctrl+Enter 提交中文";
     }
     return action;
 }
@@ -426,7 +421,10 @@ SentenceAction SentenceState::OnWatchdogTimeout(std::uint64_t request_id) {
         return action;
     }
     ClearPendingFlags();
-    action.notice = "翻译等待超时，已保留中文：Enter 重试，Ctrl+Enter 提交中文";
+    BumpRevision();
+    ClearPreview();
+    phase_ = TranslationPhase::TimedOut;
+    action.cancel_translation = true;
     return action;
 }
 
@@ -447,7 +445,11 @@ std::string SentenceState::StatusLine(bool api_usable) const {
         return translation_text_.size() <= kMaxTranslationBytes ? "Enter 确认英文；Ctrl+Enter 提交中文；Shift 切换输出"
                                                                 : "英文译文过长，请分句输入；Ctrl+Enter 可提交中文";
     case TranslationPhase::Failed:
-        return "翻译超时或连接失败：Enter 重试，Ctrl+Enter 提交中文";
+        return "翻译失败：Enter 重试，Ctrl+Enter 提交中文";
+    case TranslationPhase::TimedOut:
+        return "翻译超时：Enter 重试，Ctrl+Enter 提交中文";
+    case TranslationPhase::Offline:
+        return "无法连接翻译服务：Enter 重试，Ctrl+Enter 提交中文";
     case TranslationPhase::Unconfigured:
         return "请配置接口与模型（arong-studyctl --config）；Ctrl+Enter 可提交中文";
     case TranslationPhase::Idle:
@@ -469,6 +471,9 @@ std::string SentenceState::BarLabel(bool im_active) const {
     if (pending_auto_commit_ || phase_ == TranslationPhase::Pending) {
         return "译…";
     }
+    if (phase_ == TranslationPhase::Offline) {
+        return "离线";
+    }
     return "EN译";
 }
 
@@ -481,6 +486,10 @@ std::string SentenceState::TranslationStateString() const {
         return "pending";
     case TranslationPhase::Ready:
         return "ready";
+    case TranslationPhase::TimedOut:
+        return "timeout";
+    case TranslationPhase::Offline:
+        return "offline";
     case TranslationPhase::Failed:
     case TranslationPhase::Unconfigured:
         return "failed";
