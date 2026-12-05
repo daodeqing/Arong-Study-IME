@@ -377,7 +377,7 @@ MOCK
 chmod +x "${mock_bin}/omarchy" "${mock_bin}/omarchy-shell"
 for attempt in 1 2; do
   PATH="${mock_bin}:$PATH" MOCK_LOG="$mock_log" "$CTL_BIN" --enable --plugin-dir "$PLUGIN_DIR" \
-    --config-root "$fresh_cfg" --state-root "$fresh_state" >/dev/null
+    --config-root "$fresh_cfg" --state-root "$fresh_state" >/dev/null || fail "plugin enable failed on attempt $attempt"
 done
 installed_plugin="${fresh_cfg}/omarchy/plugins/community.arong-study-ime"
 cmp -s "${installed_plugin}/manifest.json" "${PLUGIN_DIR}/manifest.json" || fail "installed manifest differs"
