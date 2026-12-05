@@ -1,6 +1,6 @@
 # Maintainer: Haolong Luo <daodeqing@users.noreply.github.com>
 pkgname=fcitx5-arong-study
-pkgver=0.8.19
+pkgver=0.8.20
 pkgrel=1
 pkgdesc='Arong Study IME for Arch/Omarchy: native C++20 Fcitx5 Pinyin, async sentence translation, and CET-4/6 glosses'
 arch=('x86_64')
