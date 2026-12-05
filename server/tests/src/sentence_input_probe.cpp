@@ -235,7 +235,7 @@ int RunSentenceOutputProbe(int argc, char **argv)
 
         if (offline || incomplete)
         {
-            REQUIRE(WaitFor(SentenceTranslation::Status::Failed));
+            REQUIRE(WaitFor(offline ? SentenceTranslation::Status::Offline : SentenceTranslation::Status::Failed));
             FanyNamedPipe::DeliverSentenceTranslationIfReady();
             REQUIRE_EQ(deliveries.size(), static_cast<std::size_t>(waiting ? 1 : 0));
             if (waiting)

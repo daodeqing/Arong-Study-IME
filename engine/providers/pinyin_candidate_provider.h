@@ -3,6 +3,7 @@
 #include "candidate_provider.h"
 #include "../quanpin/engine.h"
 #include "../shuangpin/engine.h"
+#include <mutex>
 
 class PinyinCandidateProvider : public ICandidateProvider
 {
@@ -26,14 +27,15 @@ class PinyinCandidateProvider : public ICandidateProvider
     int cache_dynamic_candidate_for_request(const QueryRequest &request, const std::string &word,
                                             CandidateSource source) override;
 
-    void set_helpcode_keymap(HelpcodeUtils::SharedKeymap table)
-    {
-        quanpin_engine_.set_helpcode_keymap(table);
-        shuangpin_engine_.set_helpcode_keymap(std::move(table));
-    }
+    void set_helpcode_keymap(HelpcodeUtils::SharedKeymap table);
 
   private:
+    ShuangpinEngine &shuangpin() const;
+
     const ShuangpinProfile shuangpin_profile_;
+    const metasequoia::RuntimePaths paths_;
     QuanpinEngine quanpin_engine_;
-    ShuangpinEngine shuangpin_engine_;
+    mutable std::mutex shuangpin_mutex_;
+    mutable std::optional<ShuangpinEngine> shuangpin_engine_;
+    HelpcodeUtils::SharedKeymap helpcode_keymap_;
 };

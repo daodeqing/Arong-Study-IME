@@ -1,6 +1,7 @@
 // 任务队列与任务线程：Task 定义、WorkerThread 的分发循环，以及各个 Enqueue* 入口。
 #include "ipc/event_listener_internal.h"
 #include <Windows.h>
+#include <chrono>
 #include <string>
 #include <cstdint>
 #include <utility>
@@ -221,11 +222,20 @@ void WorkerThread()
         Task task;
         {
             std::unique_lock lock(queueMutex);
-            pipe_queueCv.wait(lock, [] { return !taskQueue.empty() || !pipe_running; });
+            const auto hasWork = [] { return !taskQueue.empty() || !pipe_running; };
+            if (const auto remaining = FanyNamedPipe::SentenceConfirmationTimeLeft())
+                pipe_queueCv.wait_for(lock, std::chrono::milliseconds(*remaining), hasWork);
+            else
+                pipe_queueCv.wait(lock, hasWork);
             if (!pipe_running)
                 break;
-            task = std::move(taskQueue.front());
-            taskQueue.pop();
+            if (taskQueue.empty())
+                task.type = TaskType::SentenceTranslationResult;
+            else
+            {
+                task = std::move(taskQueue.front());
+                taskQueue.pop();
+            }
             // 出队即放行：之后完成的批次结果不一定被这次重查读到，得能再排一个。
             if (task.type == TaskType::ApplyRescoredOrder)
                 rescoreApplyQueued = false;

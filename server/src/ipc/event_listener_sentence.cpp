@@ -22,6 +22,7 @@ struct PendingConfirmation
     ULONGLONG deadline = 0;
     std::string source;
 } pending;
+std::uint64_t expandedPreviewRevision = 0;
 
 bool HasSentenceText()
 {
@@ -76,7 +77,11 @@ std::string SentenceStatus(const SentenceTranslation::Snapshot &snapshot, const 
                    ? "Enter 确认英文；Ctrl+Enter 提交中文；Shift 切换输出"
                    : "英文译文过长，请分句输入；Ctrl+Enter 可提交中文";
     case SentenceTranslation::Status::Failed:
-        return "翻译超时或连接失败：Enter 重试，Ctrl+Enter 提交中文";
+        return "翻译失败：Enter 重试，Ctrl+Enter 提交中文";
+    case SentenceTranslation::Status::TimedOut:
+        return "翻译超时：Enter 重试，Ctrl+Enter 提交中文";
+    case SentenceTranslation::Status::Offline:
+        return "无法连接翻译服务：Enter 重试，Ctrl+Enter 提交中文";
     case SentenceTranslation::Status::Unconfigured:
         return "请在设置中配置接口与模型并测试连接；Ctrl+Enter 可提交中文";
     default:
@@ -92,6 +97,36 @@ using namespace event_listener_detail;
 void CancelSentenceConfirmation()
 {
     pending = {};
+}
+std::optional<DWORD> SentenceConfirmationTimeLeft()
+{
+    if (!pending.request)
+        return std::nullopt;
+    const auto now = GetTickCount64();
+    return static_cast<DWORD>(now < pending.deadline ? pending.deadline - now : 0);
+}
+bool DismissSentenceTranslation()
+{
+    if (!HasSentenceText() || SentenceTranslation::Current().status == SentenceTranslation::Status::Idle)
+        return false;
+    CancelSentenceConfirmation();
+    SentenceTranslation::Cancel();
+    if (!RefreshSentenceTranslationPreview())
+        RefreshCandidatePageUi(true);
+    HoldSentence();
+    return true;
+}
+bool ToggleSentencePreview()
+{
+    if (!HasSentenceText() || !g_inputSession->get_pinyin_sequence_with_cases().empty())
+        return false;
+    const auto snapshot = SentenceTranslation::Current();
+    if (snapshot.status != SentenceTranslation::Status::Ready)
+        return false;
+    expandedPreviewRevision = expandedPreviewRevision == snapshot.revision ? 0 : snapshot.revision;
+    RefreshSentenceTranslationPreview();
+    HoldSentence();
+    return true;
 }
 void HoldSentenceComposition()
 {
@@ -149,6 +184,7 @@ void PopulateSentencePreview(Global::CandidatePageSnapshot &page)
     if (snapshot.source == source && snapshot.status == SentenceTranslation::Status::Ready)
     {
         page.sentence_preview = string_to_wstring(snapshot.translation);
+        page.sentence_preview_expanded = expandedPreviewRevision == snapshot.revision;
         if (GetConfiguredSentenceVocabularyEnabled())
             page.sentence_learning_notes = string_to_wstring(SentenceVocabulary::Format(snapshot.vocabulary));
     }
@@ -156,6 +192,8 @@ void PopulateSentencePreview(Global::CandidatePageSnapshot &page)
     if (!ClientNegotiatedSentenceAutoCommit(owner.client_id))
         page.sentence_status = L"前端为旧版：Ctrl+Enter 确认英文；请更新输入法以使用整句回车提交";
     page.sentence_buffer_only = g_inputSession->get_pinyin_sequence_with_cases().empty();
+    if (page.sentence_buffer_only && page.sentence_preview.size() > 68)
+        page.sentence_status = L"Tab 展开译文 · Enter 提交英文 · Ctrl+Enter 提交中文";
 }
 bool RefreshSentenceTranslationPreview()
 {
@@ -310,6 +348,8 @@ void DeliverSentenceTranslationIfReady()
         return;
     const auto confirmation = std::move(pending);
     pending = {};
+    if (expired)
+        SentenceTranslation::Expire(confirmation.revision);
     const auto frames =
         !expired && snapshot.status == SentenceTranslation::Status::Ready
             ? FanyImeSentenceTranslation::EncodeResult(confirmation.request, string_to_wstring(snapshot.translation))
@@ -319,7 +359,8 @@ void DeliverSentenceTranslationIfReady()
         SendToTsfWorkerThreadClientViaNamedpipe(confirmation.client, confirmation.activation,
                                                 FanyImeWorkerReplyType::SentenceTranslationFailed,
                                                 std::to_wstring(confirmation.request));
-        SentenceNotice(L"本次未提交：Enter 重试，Ctrl+Enter 提交中文");
+        SentenceNotice(expired ? L"翻译超时：Enter 重试，Ctrl+Enter 提交中文"
+                               : L"本次未提交：Enter 重试，Ctrl+Enter 提交中文");
         return;
     }
     if (!SendToTsfWorkerThreadBatchViaNamedpipe(confirmation.client, confirmation.activation,

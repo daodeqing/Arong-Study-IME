@@ -22,6 +22,8 @@ enum class Status
     Pending,
     Ready,
     Failed,
+    TimedOut,
+    Offline,
     Unconfigured
 };
 struct Snapshot
@@ -131,6 +133,8 @@ inline std::string ResolveConfiguredPrompt(const AiAssistantConfig &config)
 void Start();
 void Stop();
 void Cancel();
+void Expire(std::uint64_t revision);
+bool IsRetryable(Status status);
 void Request(std::string source, bool immediate = false, bool retry = false);
 Snapshot Current();
 namespace detail

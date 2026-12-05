@@ -35,6 +35,9 @@ struct ArongStudyState : public fcitx::InputContextProperty {
     SentenceState sentence;
     bool english_passthrough = false;
     bool shift_pressed_clean = false;
+    std::uint64_t last_translation_revision = 0;
+    std::uint64_t expanded_preview_revision = 0;
+    std::uint64_t watchdog_request_id = 0;
     std::string transient_notice;
     std::unique_ptr<fcitx::EventSourceTime> watchdog_timer;
 };
@@ -98,13 +101,14 @@ public:
 private:
     void ApplyConfigToIme();
     void InvalidateActiveTranslations();
-    void ApplySentenceAction(fcitx::InputContext *ic, ArongStudyState *state, const SentenceAction &action);
+    void ApplySentenceAction(fcitx::InputContext *ic, ArongStudyState *state, const SentenceAction &action,
+                             bool keep_candidates = false);
     bool FlushRemainingPinyinToSentence(fcitx::InputContext *ic, ArongStudyState *state);
     void ArmWatchdog(fcitx::InputContext *ic, ArongStudyState *state, std::uint64_t request_id);
     void OnWatchdogTimeout(fcitx::InputContext *ic, std::uint64_t request_id);
     void OnAsyncTranslationResult(fcitx::TrackableObjectReference<fcitx::InputContext> ic_ref,
                                   TranslationResult result);
-    void UpdateUi(fcitx::InputContext *ic, ArongStudyState *state);
+    void UpdateUi(fcitx::InputContext *ic, ArongStudyState *state, bool keep_candidates = false);
     void ResetAll(fcitx::InputContext *ic, ArongStudyState *state);
     bool ShouldUseChinesePunctuation(const ArongStudyState *state) const noexcept;
     void EmitStatusIfChanged(bool force = false);

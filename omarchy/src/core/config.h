@@ -9,7 +9,7 @@ namespace arong_study {
 struct Config {
     // [general]
     bool sentence_translation = false;
-    bool sentence_vocabulary = true;
+    bool sentence_vocabulary = false;
     int page_size = 6;
 
     // [input]

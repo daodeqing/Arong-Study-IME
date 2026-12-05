@@ -54,8 +54,6 @@ BarWidget {
     }
     if (typeof state.tooltip === "string" && state.tooltip.length > 0) {
       return state.tooltip
-        + "\nLeft click or Ctrl+Space to switch"
-        + "\nRight click for study settings"
     }
     var modeText = state.active === true
       ? (state.sentence_translation === true
@@ -68,7 +66,7 @@ BarWidget {
     var cetText = state.cet_gloss === true ? "ON" : "OFF"
     return modeText
       + "\nPreset: " + presetText + " | CET-4/6: " + cetText
-      + "\nLeft click or Ctrl+Space to switch"
+      + "\nLeft click to switch"
       + "\nRight click for study settings"
   }
 

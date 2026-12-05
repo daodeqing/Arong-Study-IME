@@ -4,6 +4,7 @@
 #include "wubi_candidate_provider.h"
 #include "japanese_candidate_provider.h"
 #include "../core/scheme_type.h"
+#include <mutex>
 #include <string>
 
 class ProviderRegistry
@@ -40,7 +41,9 @@ class ProviderRegistry
     }
 
   private:
+    const metasequoia::RuntimePaths paths_;
     PinyinCandidateProvider pinyin_provider_;
-    WubiCandidateProvider wubi_provider_;
-    JapaneseCandidateProvider japanese_provider_;
+    std::mutex provider_mutex_;
+    std::optional<WubiCandidateProvider> wubi_provider_;
+    std::optional<JapaneseCandidateProvider> japanese_provider_;
 };

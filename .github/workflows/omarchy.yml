@@ -343,9 +343,7 @@ jobs:
   publish-release-assets:
     name: Publish Omarchy release assets
     needs: [lint-and-sanitizers, arch-build-and-package]
-    if: >-
-      startsWith(github.ref, 'refs/tags/v') ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -395,16 +393,26 @@ jobs:
             exit 1
           fi
 
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Uploading Omarchy assets to existing release $tag (preserving existing assets)..."
-            gh release upload "$tag" "${assets[@]}" --clobber
-          else
-            echo "Creating GitHub Release $tag with Omarchy assets..."
-            gh release create "$tag" "${assets[@]}" \
-              --target "$TARGET_SHA" \
-              --title "阿龍学习输入法 $tag" \
-              --notes "Arch / Omarchy Linux packages built and tested in GitHub Actions from commit ${TARGET_SHA}. Verify integrity with \`sha256sum -c\`."
+          release_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          if [[ "$release_sha" != "$TARGET_SHA" ]]; then
+            echo "::error::The existing release tag $tag does not identify $TARGET_SHA"
+            exit 1
           fi
+          existing=$(gh release view "$tag" --json isDraft,assets)
+          if [[ $(jq -r .isDraft <<< "$existing") == true ]]; then
+            echo "::error::Publish the Windows release before attaching Omarchy assets"
+            exit 1
+          fi
+          for asset in "${assets[@]}"; do
+            name="${asset##*/}"
+            digest=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .digest // "unknown"' <<< "$existing")
+            if [[ -z "$digest" ]]; then
+              gh release upload "$tag" "$asset"
+            elif [[ "$digest" != "sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)" ]]; then
+              echo "::error::Refusing to replace the published asset $name"
+              exit 1
+            fi
+          done
 
   publish-plugin-branch:
     name: Publish standalone omarchy-plugin branch

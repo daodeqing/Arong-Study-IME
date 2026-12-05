@@ -24,7 +24,7 @@ EOF
 
 pre_remove() {
     cat <<'EOF'
-==> Deactivate the input method before or after uninstalling:
+==> Run this in the desktop session before uninstalling:
     arong-studyctl --disable
 EOF
 }
@@ -34,7 +34,6 @@ post_remove() {
 ==> fcitx5-arong-study removed.
 ==> User configuration (~/.config/arong-study-ime/config.toml) and backups
     (~/.local/state/community.arong-study-ime/backups/) were preserved.
-==> If Fcitx5 still references arongstudy, run `arong-studyctl --disable`
-    before removal or restore your latest Fcitx5 backup manually.
+==> If Fcitx5 still lists arongstudy, remove it in the Fcitx5 configuration UI.
 EOF
 }

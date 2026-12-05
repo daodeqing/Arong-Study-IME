@@ -3,7 +3,8 @@
 // Not a test: it asserts nothing and is not registered with ctest. Run it by
 // hand to see what one key costs under each sentence-association setting, e.g.
 //   set ARONG_STUDY_IME_DATA_DIR=<a copy of the data directory>
-//   bench_input_session [repeats]
+//   bench_input_session [repeats] [--warm]
+//   bench_input_session --cold
 // It only types and resets; it never selects a candidate, so it does not write
 // to the user journal. Still, point it at a copy of the data directory.
 #include "../../contracts/assets/assets.h"
@@ -16,7 +17,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -70,11 +73,34 @@ double percentile(std::vector<double> values, double p)
 
 int main(int argc, char **argv)
 {
-    const int repeats = argc > 1 ? (std::max)(1, std::atoi(argv[1])) : 5;
+    using Clock = std::chrono::steady_clock;
+    const auto startup = Clock::now();
+    if (!std::filesystem::is_regular_file(
+            metasequoia::RuntimePaths::legacy().dictionary(metasequoia::assets::main_dictionary)))
+    {
+        std::fputs("Set ARONG_STUDY_IME_DATA_DIR to a verified dictionary copy.\n", stderr);
+        return 2;
+    }
+    const bool cold = argc > 1 && std::string_view(argv[1]) == "--cold";
+    const bool warm =
+        (argc > 1 && std::string_view(argv[1]) == "--warm") || (argc > 2 && std::string_view(argv[2]) == "--warm");
+    const int repeats = (argc > 1 && argv[1][0] != '-') ? (std::max)(1, std::atoi(argv[1])) : 5;
     metasequoia::InputSession session(SchemeType::Quanpin);
+    if (cold)
+    {
+        session.set_sentence_association(settings()[3].options);
+        const auto beforeKey = Clock::now();
+        session.handle_character('n');
+        const auto done = Clock::now();
+        std::printf("setup_ms=%.3f first_key_ms=%.3f first_candidate_ms=%.3f candidates=%zu\n",
+                    std::chrono::duration<double, std::milli>(beforeKey - startup).count(),
+                    std::chrono::duration<double, std::milli>(done - beforeKey).count(),
+                    std::chrono::duration<double, std::milli>(done - startup).count(), session.candidates().size());
+        return session.candidates().empty() ? 2 : 0;
+    }
 
-    std::printf("%-18s %10s %10s %10s %10s   (ms per key, %d repeats)\n", "setting", "median", "p90", "max",
-                "per-input", repeats);
+    std::printf("%-18s %10s %10s %10s %10s %10s %8s   (ms, %d repeats, cache %s)\n", "setting", "median", "p95", "p99",
+                "max", "per-input", "keys", repeats, warm ? "warm" : "cleared");
     for (const Setting &setting : settings())
     {
         session.set_sentence_association(setting.options);
@@ -89,7 +115,8 @@ int main(int argc, char **argv)
                 // Clear the candidate caches: real typing mostly queries prefixes the
                 // engine has not seen yet, and a cached repeat would hide that cost.
                 session.reset_state();
-                session.reset_cache();
+                if (!warm)
+                    session.reset_cache();
                 double total = 0.0;
                 for (const char character : input)
                 {
@@ -105,8 +132,9 @@ int main(int argc, char **argv)
                     per_input.push_back(total);
             }
         }
-        std::printf("%-18s %10.2f %10.2f %10.2f %10.2f\n", setting.name, percentile(per_key, 0.5),
-                    percentile(per_key, 0.9), percentile(per_key, 1.0), percentile(per_input, 0.5));
+        std::printf("%-18s %10.3f %10.3f %10.3f %10.3f %10.3f %8zu\n", setting.name, percentile(per_key, 0.5),
+                    percentile(per_key, 0.95), percentile(per_key, 0.99), percentile(per_key, 1.0),
+                    percentile(per_input, 0.5), per_key.size());
     }
     session.reset_state();
 

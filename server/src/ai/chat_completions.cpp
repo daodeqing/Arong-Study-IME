@@ -110,8 +110,10 @@ std::optional<std::string> ParseContent(const std::string &response_body)
 
 std::optional<std::string> FetchContent(const std::string &endpoint, const std::string &token,
                                         const std::string &payload, long timeout_ms,
-                                        const std::function<bool()> &cancelled)
+                                        const std::function<bool()> &cancelled, Failure *failure)
 {
+    if (failure)
+        *failure = Failure::Other;
     if (cancelled && cancelled())
         return std::nullopt;
     const auto authorization = BearerAuthHeader::ForToken(token);
@@ -196,6 +198,11 @@ std::optional<std::string> FetchContent(const std::string &endpoint, const std::
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     // Clear pointers to stack-local headers/buffers while preserving live TCP/TLS connections.
     curl_easy_reset(curl);
+    if (failure && performed == CURLE_OPERATION_TIMEDOUT)
+        *failure = Failure::TimedOut;
+    if (failure && (performed == CURLE_COULDNT_RESOLVE_HOST || performed == CURLE_COULDNT_RESOLVE_PROXY ||
+                    performed == CURLE_COULDNT_CONNECT))
+        *failure = Failure::Offline;
     if (performed != CURLE_OK || response.overflow || status < 200 || status >= 300)
         return std::nullopt;
 

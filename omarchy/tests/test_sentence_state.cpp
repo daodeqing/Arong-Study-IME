@@ -93,7 +93,9 @@ int main() {
         // Watchdog expires -> keeps Chinese buffer intact
         const auto to = st.OnWatchdogTimeout(e1.watchdog_request_id);
         EXPECT(!to.commit_now);
+        EXPECT(to.cancel_translation);
         EXPECT(!st.IsPendingAutoCommit());
+        EXPECT(st.Phase() == TranslationPhase::TimedOut);
         EXPECT(st.Buffer() == "测试");
 
         // Ctrl+Enter commits Chinese immediately
@@ -101,6 +103,34 @@ int main() {
         EXPECT(ce.commit_now);
         EXPECT(ce.commit_text == "测试");
         EXPECT(!st.HasSentence());
+    }
+
+    // Two input contexts sharing a worker must never share a revision.
+    {
+        SentenceState first(true, true);
+        SentenceState second(true, true);
+        first.AddSelection("你好", "nihao");
+        second.AddSelection("你好", "nihao");
+        const auto old_revision = first.Revision();
+        EXPECT(old_revision != second.Revision());
+        first.HandleEnter(true);
+        const auto escape = first.DismissTranslation();
+        EXPECT(escape.cancel_translation);
+        EXPECT(escape.cancel_watchdog);
+        EXPECT(first.Buffer() == "你好");
+        EXPECT(!first.OnTranslationResult(old_revision, "你好", TranslationPhase::Ready, "Hello.", {}).commit_now);
+        EXPECT(first.Translation().empty());
+        const auto undo = first.BackspaceUndo();
+        EXPECT(undo.restore_pinyin == "nihao");
+        EXPECT(first.Buffer().empty());
+
+        second.HandleEnter(true);
+        const auto offline = second.OnTranslationResult(second.Revision(), "你好", TranslationPhase::Offline, {}, {});
+        EXPECT(offline.cancel_watchdog);
+        EXPECT(!offline.commit_now);
+        EXPECT(second.Buffer() == "你好");
+        EXPECT(second.TranslationStateString() == "offline");
+        EXPECT(second.HandleEnter(true).request_retry);
     }
 
     // 4. Shift toggles output mode while preserving Chinese buffer

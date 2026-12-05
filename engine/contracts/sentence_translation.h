@@ -12,7 +12,7 @@
 // Ordered worker frames preserve the existing 199 UTF-16 unit text limit in full.
 namespace FanyImeSentenceTranslation
 {
-constexpr std::uint64_t WaitMs = 125000;
+constexpr std::uint64_t WaitMs = 5000;
 constexpr std::size_t MaxSentenceTranslationUnits = 4096;
 constexpr std::size_t MaxFrameUnits = FanyImePipeLimits::CandidateTextCapacity - 1;
 constexpr std::size_t MaxTextUnits = MaxSentenceTranslationUnits;
