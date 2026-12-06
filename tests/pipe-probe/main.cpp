@@ -1,9 +1,13 @@
 #include <Windows.h>
 #include "ipc_negotiation.h"
+#include "uiless_page.h"
 
+#include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 class Pipe
 {
@@ -118,7 +122,48 @@ void ProbeStatusSnapshotConvergence(Pipe &main, Pipe &workers, FanyImeNamedpipeD
     check_snapshot(1);
 }
 
-void Probe(unsigned sequence, bool legacy, bool incompatible, bool character_set_shortcut = false)
+void ProbePinyin(Pipe &main, Pipe &replies, std::uint64_t client)
+{
+    constexpr std::wstring_view expected = L"你好";
+    std::uint64_t request = 1000;
+    const auto send_key = [&](std::uint32_t keycode, wchar_t character) {
+        FanyImeNamedpipeData key{};
+        key.event_type = FanyImePipeEventType::KeyEvent;
+        key.client_id = client;
+        key.request_id = ++request;
+        key.keycode = keycode;
+        key.wch = character;
+        // Request the candidate page through the same contract used by a host-drawn TSF list.
+        key.modifiers_down = FanyImePipeFlags::UiLess;
+        main.Write(key);
+        const auto reply = replies.Read<FanyImeNamedpipeDataToTsf>();
+        Require(reply.request_id == request, "Pinyin key reply did not match its request");
+        return reply;
+    };
+    const auto reply_text = [](const FanyImeNamedpipeDataToTsf &reply) {
+        const auto end = std::find(std::begin(reply.candidate_string), std::end(reply.candidate_string), L'\0');
+        return std::wstring(std::begin(reply.candidate_string), end);
+    };
+
+    FanyImeUiLessPage::Payload candidates;
+    for (const wchar_t letter : std::wstring_view(L"nihao"))
+    {
+        const auto reply = send_key(static_cast<std::uint32_t>(letter - L'a' + L'A'), letter);
+        Require(reply.msg_type == FanyImeReplyType::UiLessComposition, "Pinyin letter did not return a candidate page");
+        candidates = FanyImeUiLessPage::Parse(reply_text(reply));
+    }
+    const auto leading_candidate = std::wstring_view(candidates.page).substr(0, candidates.page.find(L','));
+    Require(candidates.hasPage && leading_candidate == expected, "The first candidate for nihao was not 你好");
+
+    const auto commit = send_key(VK_SPACE, L' ');
+    Require(commit.msg_type == FanyImeReplyType::Normal || commit.msg_type == FanyImeReplyType::CommitExactText,
+            "Space did not commit the first Pinyin candidate");
+    Require(reply_text(commit) == expected, "Space did not commit 你好");
+    std::cout << "Real Server: nihao returned the expected Chinese candidate and Space committed it\n";
+}
+
+void Probe(unsigned sequence, bool legacy, bool incompatible, bool character_set_shortcut = false,
+           bool check_pinyin = false)
 {
     const auto client = (static_cast<std::uint64_t>(GetCurrentProcessId()) << 32) | sequence;
     Pipe replies(FANY_IME_TO_TSF_NAMED_PIPE);
@@ -180,15 +225,24 @@ void Probe(unsigned sequence, bool legacy, bool incompatible, bool character_set
         }
     }
     Require(activated, "Compatible client did not reach the active session barrier");
-    ProbeStatusSnapshotConvergence(main, workers, activation);
+    if (check_pinyin)
+        ProbePinyin(main, replies, client);
+    else
+        ProbeStatusSnapshotConvergence(main, workers, activation);
     activation.event_type = FanyImePipeEventType::ClientDeactivated;
     main.Write(activation);
 }
 
-int main()
+int main(int argc, char **argv)
 {
     try
     {
+        if (argc == 2 && std::string_view(argv[1]) == "--check-pinyin")
+        {
+            Probe(1, false, false, false, true);
+            return 0;
+        }
+        Require(argc == 1, "Usage: msime-ipc-probe [--check-pinyin]");
         Probe(1, false, false);
         Probe(2, true, false);
         Probe(3, false, true);
