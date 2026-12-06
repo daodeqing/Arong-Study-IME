@@ -722,3 +722,23 @@ TEST_CASE(detaching_visual_clears_window_targets_and_scene_dirty_pointers)
     window.DispatchImportedMessage(WM_MOUSEMOVE, 0, MAKELPARAM(20, 20));
     window.DispatchImportedMessage(WM_CHAR, L'a', 0);
 }
+
+TEST_CASE(replacing_a_page_detaches_and_reattaches_its_text_box)
+{
+    auto textBox = std::make_shared<TextBox>(32.0f);
+    textBox->SetText(L"Keep this text");
+    auto page = std::make_shared<Container>(textBox);
+    {
+        Window window(L"MsimeUiTextBoxDetachTestClass", L"detach text box", 200, 120);
+        auto pageHost = std::make_shared<Container>(page);
+        auto scene = std::make_unique<Scene>();
+        scene->SetRoot(pageHost);
+        window.SetScene(std::move(scene));
+
+        pageHost->SetChild(MakeFixed(100.0f, 60.0f));
+        REQUIRE(textBox->GetText() == L"Keep this text");
+        pageHost->SetChild(page);
+        REQUIRE(textBox->GetText() == L"Keep this text");
+    }
+    REQUIRE(textBox->GetText() == L"Keep this text");
+}

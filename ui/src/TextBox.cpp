@@ -465,6 +465,17 @@ void TextBox::Attach(Window *window)
     Visual::Attach(window);
     if (editor_)
     {
+        if (!window)
+        {
+            if (focused_ && tsfInitialized_)
+            {
+                editor_->ClearFocusDocumentMgr();
+            }
+            focused_ = false;
+            editor_->SetCaretVisible(FALSE);
+            editor_->SetWnd(nullptr);
+            return;
+        }
         editor_->SetWnd(window->GetHandle());
         ApplyFont();
         editor_->SetCaretVisible(FALSE);
