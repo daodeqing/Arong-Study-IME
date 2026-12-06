@@ -162,6 +162,17 @@ try {
         Assert-Running $server
     }
 
+    if (Get-Command Get-WinUserLanguageList -ErrorAction SilentlyContinue) {
+        Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips | Out-File -Append -FilePath $summary
+    }
+    foreach ($architecture in $probes.Keys) {
+        $editProbe = Join-Path (Split-Path $probes[$architecture]) 'registered-tsf-edit-probe.exe'
+        & $editProbe 2>&1 | Tee-Object -FilePath (Join-Path $logs "registered-edit-$architecture.log")
+        $editResult = $LASTEXITCODE
+        "Registered TSF Win32 EDIT $architecture exit $editResult" | Tee-Object -FilePath $summary -Append
+        Assert-Running $server
+    }
+
     $settingsPath = Join-Path $serverDirectory 'ArongStudyImeSettings.exe'
     $settings = Start-Process -FilePath $settingsPath -WorkingDirectory $serverDirectory -PassThru -Environment @{
         METASEQUOIA_IME_SETTINGS_TRACE = '1'

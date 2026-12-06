@@ -11,3 +11,8 @@ target_include_directories(msime-ipc-probe PRIVATE "${MSIME_CONTRACTS_DIR}")
 if(MSVC)
     target_compile_options(msime-ipc-probe PRIVATE /utf-8)
 endif()
+
+add_executable(registered-tsf-edit-probe registered-tsf-edit-probe.cpp)
+target_compile_features(registered-tsf-edit-probe PRIVATE cxx_std_17)
+target_compile_definitions(registered-tsf-edit-probe PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(registered-tsf-edit-probe PRIVATE ole32 uuid user32)
