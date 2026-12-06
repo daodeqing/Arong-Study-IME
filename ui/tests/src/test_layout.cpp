@@ -725,7 +725,7 @@ TEST_CASE(detaching_visual_clears_window_targets_and_scene_dirty_pointers)
 
 TEST_CASE(replacing_a_page_detaches_and_reattaches_its_text_box)
 {
-    auto textBox = std::make_shared<TextBox>(32.0f);
+    auto textBox = std::make_shared<TextBox>(32.0f, L"");
     textBox->SetText(L"Keep this text");
     auto page = std::make_shared<Container>(textBox);
     {
