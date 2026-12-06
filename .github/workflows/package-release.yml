@@ -206,6 +206,22 @@ jobs:
               ./installer/Compile-Installer.ps1
           }
 
+      - name: Smoke test the full Windows installation
+        if: (inputs.package_type || 'full') == 'full'
+        shell: pwsh
+        run: |
+          ./scripts/ci/smoke-installed-windows.ps1 `
+            -InstallerPath "installer/Output/ArongStudyIme_Setup_v$env:VERSION.exe" `
+            -LogDirectory "$env:RUNNER_TEMP/windows-install-smoke"
+
+      - name: Upload installation smoke test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-install-smoke-logs
+          path: ${{ runner.temp }}/windows-install-smoke
+          if-no-files-found: ignore
+
       - name: Write SHA-256 sidecar
         shell: pwsh
         run: |
