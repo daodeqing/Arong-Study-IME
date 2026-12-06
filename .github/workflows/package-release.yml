@@ -2,33 +2,65 @@ name: Build and Package Release
 
 on:
   workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Download the v0.8.21 installer artifact from a completed package run. Leave empty for the published v0.8.20.
+        type: string
+        required: false
+      sentence_translation:
+        description: Enable sentence translation with raw preedit and test Ctrl+Enter.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   released-installer:
-    name: Verify the published Windows v0.8.20 installer
+    name: Verify the selected Windows installer
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Download and verify the Windows release asset
+      - name: Download and verify the Windows installer
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
         run: |
-          gh release download v0.8.20 --pattern 'ArongStudyIme_Setup_v0.8.20.exe' --dir "$env:RUNNER_TEMP"
-          if ($LASTEXITCODE -ne 0) { throw 'Release download failed' }
-          $installer = Join-Path $env:RUNNER_TEMP 'ArongStudyIme_Setup_v0.8.20.exe'
-          $expected = '7a19192f111ffb2e963cb078684be1c9c35412b10fed5d0ee49aa4f8c2b465b9'
-          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected release installer' }
+          if ($env:ARTIFACT_RUN_ID) {
+            if ($env:ARTIFACT_RUN_ID -notmatch '^\d+$') { throw 'Invalid package run ID' }
+            $run = gh run view $env:ARTIFACT_RUN_ID --json status,conclusion | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $run.status -ne 'completed' -or $run.conclusion -ne 'success') {
+              throw 'The package run must finish successfully before testing its artifact.'
+            }
+            $artifactDir = Join-Path $env:RUNNER_TEMP 'installer-artifact'
+            gh run download $env:ARTIFACT_RUN_ID -n Arong-Study-IME-Installer -D $artifactDir
+            if ($LASTEXITCODE -ne 0) { throw 'Installer artifact download failed' }
+            $installer = Join-Path $artifactDir 'ArongStudyIme_Setup_v0.8.21.exe'
+            $sidecar = Get-Content -Raw -LiteralPath "$installer.sha256"
+            if ($sidecar -notmatch '^(?<sha>[a-fA-F0-9]{64})  ArongStudyIme_Setup_v0\.8\.21\.exe\r?\n?$') {
+              throw 'Unexpected installer SHA-256 sidecar format or filename.'
+            }
+            $expected = $Matches.sha
+          } else {
+            gh release download v0.8.20 --pattern 'ArongStudyIme_Setup_v0.8.20.exe' --dir "$env:RUNNER_TEMP"
+            if ($LASTEXITCODE -ne 0) { throw 'Release download failed' }
+            $installer = Join-Path $env:RUNNER_TEMP 'ArongStudyIme_Setup_v0.8.20.exe'
+            $expected = '7a19192f111ffb2e963cb078684be1c9c35412b10fed5d0ee49aa4f8c2b465b9'
+          }
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected installer hash' }
+          "INSTALLER_PATH=$installer" >> $env:GITHUB_ENV
       - name: Verify the installed Windows runtime
         shell: pwsh
+        env:
+          SENTENCE_TRANSLATION: ${{ inputs.sentence_translation }}
         run: |
-          ./scripts/ci/smoke-installed-windows.ps1 -InstallerPath "$env:RUNNER_TEMP/ArongStudyIme_Setup_v0.8.20.exe" -LogDirectory "$env:RUNNER_TEMP/windows-install-smoke"
+          ./scripts/ci/smoke-installed-windows.ps1 -InstallerPath $env:INSTALLER_PATH `
+            -LogDirectory "$env:RUNNER_TEMP/windows-install-smoke" -SentenceTranslation:($env:SENTENCE_TRANSLATION -eq 'true')
       - name: Upload installation test logs
         if: always()
         uses: actions/upload-artifact@v4

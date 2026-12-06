@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$InstallerPath,
     [Parameter(Mandatory = $true)][string]$LogDirectory,
-    [switch]$ProtocolOnly
+    [switch]$ProtocolOnly,
+    [switch]$SentenceTranslation
 )
 
 $ErrorActionPreference = 'Stop'
@@ -140,6 +141,18 @@ try {
             throw "Full installer did not install $file."
         }
     }
+    if ($SentenceTranslation) {
+        $configPath = Join-Path $data 'config.toml'
+        $config = Get-Content -Raw -LiteralPath $configPath
+        $expected = @('(?m)^sentence_translation = false\r?$', '(?m)^tsf_preedit_style = "raw"\r?$',
+                      '(?m)^default_ime_mode = "chinese"\r?$', '(?m)^schema = "quanpin"\r?$')
+        foreach ($line in $expected) {
+            if ($config -notmatch $line) { throw "Unexpected initial configuration at expected setting $line" }
+        }
+        $config = $config -replace '(?m)^sentence_translation = false(?=\r?$)', 'sentence_translation = true'
+        Set-Content -LiteralPath $configPath -Value $config -Encoding utf8NoBOM -NoNewline
+        'Enabled sentence translation for raw preedit, Chinese input, and Quanpin.' | Add-Content -LiteralPath $summary
+    }
     foreach ($view in @('Registry64', 'Registry32')) {
         $tip = Get-TipPath $view
         "TSF $view $tip" | Add-Content -LiteralPath $summary
@@ -165,12 +178,28 @@ try {
     if (Get-Command Get-WinUserLanguageList -ErrorAction SilentlyContinue) {
         Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips | Out-File -Append -FilePath $summary
     }
+    $editArguments = @()
+    if ($SentenceTranslation) { $editArguments += '--sentence-translation' }
+    $editFailed = $false
     foreach ($architecture in $probes.Keys) {
         $editProbe = Join-Path (Split-Path $probes[$architecture]) 'registered-tsf-edit-probe.exe'
-        & $editProbe 2>&1 | Tee-Object -FilePath (Join-Path $logs "registered-edit-$architecture.log")
+        & $editProbe @editArguments 2>&1 | Tee-Object -FilePath (Join-Path $logs "registered-edit-$architecture.log")
         $editResult = $LASTEXITCODE
+        if ($editResult -ne 0) { $editFailed = $true }
         "Registered TSF Win32 EDIT $architecture exit $editResult" | Tee-Object -FilePath $summary -Append
         Assert-Running $server
+    }
+
+    if ($SentenceTranslation) {
+        foreach ($architecture in $probes.Keys) {
+            & $probes[$architecture] --check-sentence-pinyin 2>&1 |
+                Tee-Object -FilePath (Join-Path $logs "ipc-sentence-$architecture.log")
+            if ($LASTEXITCODE -ne 0) {
+                "Installed Server sentence IPC $architecture exit $LASTEXITCODE" | Add-Content -LiteralPath $summary
+                $editFailed = $true
+            }
+            Assert-Running $server
+        }
     }
 
     $settingsPath = Join-Path $serverDirectory 'ArongStudyImeSettings.exe'
@@ -194,6 +223,7 @@ try {
     }
     $null = Wait-ForWindow $settings 'ArongStudyImeSettingsWindow' $null -Visible
     'Settings survived the native About page switch.' | Add-Content -LiteralPath $summary
+    if ($editFailed) { throw 'At least one registered TSF EDIT probe did not pass.' }
     Write-Host 'Installed Server answered IPC in both architectures. Settings opened and switched pages.'
 } catch {
     $_ | Out-String | Add-Content -LiteralPath $summary

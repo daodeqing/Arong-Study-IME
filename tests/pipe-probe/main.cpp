@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "input_state_shortcuts.h"
 #include "ipc_negotiation.h"
 #include "uiless_page.h"
 
@@ -122,11 +123,41 @@ void ProbeStatusSnapshotConvergence(Pipe &main, Pipe &workers, FanyImeNamedpipeD
     check_snapshot(1);
 }
 
-void ProbePinyin(Pipe &main, Pipe &replies, std::uint64_t client)
+enum class InputProbe
+{
+    None,
+    Pinyin,
+    SentencePinyin,
+};
+
+void ProbePinyin(Pipe &main, Pipe &replies, Pipe &workers, std::uint64_t client, bool sentence_mode,
+                 bool english_output)
 {
     constexpr std::wstring_view expected = L"你好";
     std::uint64_t request = 1000;
-    const auto send_key = [&](std::uint32_t keycode, wchar_t character) {
+    const auto toggle_output = [&](bool expect_english) {
+        FanyImeNamedpipeData action{};
+        action.event_type = FanyImePipeEventType::InputStateAction;
+        action.client_id = client;
+        action.request_id = ++request;
+        action.keycode = static_cast<std::uint32_t>(FanyImeInputStateShortcuts::Action::OutputLanguage);
+        main.Write(action);
+        for (int frame = 0; frame < 32; ++frame)
+        {
+            const auto reply = workers.Read<FanyImeNamedpipeDataToTsfWorkerThread>();
+            if (reply.msg_type == FanyImeWorkerReplyType::OutputLanguageChanged)
+            {
+                Require(reply.data[0] == (expect_english ? L'1' : L'0'), "Sentence output language did not change");
+                return;
+            }
+        }
+        throw std::runtime_error("Server did not acknowledge the sentence output language");
+    };
+    // Leave sentence mode active but keep the probe independent of any API configuration.
+    if (sentence_mode && english_output)
+        toggle_output(false);
+
+    const auto send_key = [&](std::uint32_t keycode, wchar_t character, std::uint32_t modifiers = 0) {
         FanyImeNamedpipeData key{};
         key.event_type = FanyImePipeEventType::KeyEvent;
         key.client_id = client;
@@ -134,7 +165,7 @@ void ProbePinyin(Pipe &main, Pipe &replies, std::uint64_t client)
         key.keycode = keycode;
         key.wch = character;
         // Request the candidate page through the same contract used by a host-drawn TSF list.
-        key.modifiers_down = FanyImePipeFlags::UiLess;
+        key.modifiers_down = FanyImePipeFlags::UiLess | modifiers;
         main.Write(key);
         const auto reply = replies.Read<FanyImeNamedpipeDataToTsf>();
         Require(reply.request_id == request, "Pinyin key reply did not match its request");
@@ -155,15 +186,27 @@ void ProbePinyin(Pipe &main, Pipe &replies, std::uint64_t client)
     const auto leading_candidate = std::wstring_view(candidates.page).substr(0, candidates.page.find(L','));
     Require(candidates.hasPage && leading_candidate == expected, "The first candidate for nihao was not 你好");
 
-    const auto commit = send_key(VK_SPACE, L' ');
-    Require(commit.msg_type == FanyImeReplyType::Normal || commit.msg_type == FanyImeReplyType::CommitExactText,
+    const auto space = send_key(VK_SPACE, L' ');
+    if (sentence_mode)
+    {
+        Require(space.msg_type == FanyImeReplyType::NeedToCreateWord && reply_text(space) == L"\t你好\t你好",
+                "Space did not retain 你好 in sentence composition");
+        const auto commit = send_key(VK_RETURN, L'\r', 2u); // Ctrl
+        Require(commit.msg_type == FanyImeReplyType::CommitExactText && reply_text(commit) == expected,
+                "Ctrl+Enter did not commit the selected Chinese sentence");
+        if (english_output)
+            toggle_output(true);
+        std::cout << "Real Server: sentence-mode Pinyin, Space selection and Ctrl+Enter Chinese commit passed\n";
+        return;
+    }
+    Require(space.msg_type == FanyImeReplyType::Normal || space.msg_type == FanyImeReplyType::CommitExactText,
             "Space did not commit the first Pinyin candidate");
-    Require(reply_text(commit) == expected, "Space did not commit 你好");
+    Require(reply_text(space) == expected, "Space did not commit 你好");
     std::cout << "Real Server: nihao returned the expected Chinese candidate and Space committed it\n";
 }
 
 void Probe(unsigned sequence, bool legacy, bool incompatible, bool character_set_shortcut = false,
-           bool check_pinyin = false)
+           InputProbe input_probe = InputProbe::None)
 {
     const auto client = (static_cast<std::uint64_t>(GetCurrentProcessId()) << 32) | sequence;
     Pipe replies(FANY_IME_TO_TSF_NAMED_PIPE);
@@ -180,8 +223,11 @@ void Probe(unsigned sequence, bool legacy, bool incompatible, bool character_set
             "Worker endpoint was not registered");
 
     Pipe main(FANY_IME_NAMED_PIPE);
+    const bool sentence_mode = input_probe == InputProbe::SentencePinyin;
+    const std::uint32_t sentence_capabilities = FanyImeProtocol::CompositionRestore | FanyImeProtocol::SentenceTranslation |
+                                                FanyImeProtocol::SentenceAutoCommit | FanyImeProtocol::InputStateShortcuts;
     auto hello = FanyImeProtocol::Hello(client, sequence,
-                                        FanyImeProtocol::Capabilities |
+                                        FanyImeProtocol::Capabilities | (sentence_mode ? sentence_capabilities : 0u) |
                                             (character_set_shortcut ? FanyImeProtocol::CharacterSetShortcut : 0u));
     if (legacy)
     {
@@ -206,6 +252,10 @@ void Probe(unsigned sequence, bool legacy, bool incompatible, bool character_set
         Require(((FanyImeProtocol::ReplyCapabilities(acknowledgement) & FanyImeProtocol::CharacterSetShortcut) != 0) ==
                     character_set_shortcut,
                 "Character-set shortcut capability was not negotiated correctly");
+        if (sentence_mode)
+            Require((FanyImeProtocol::ReplyCapabilities(acknowledgement) & sentence_capabilities) ==
+                        sentence_capabilities,
+                    "Sentence translation capabilities were not negotiated");
     }
 
     FanyImeNamedpipeData activation{};
@@ -214,9 +264,15 @@ void Probe(unsigned sequence, bool legacy, bool incompatible, bool character_set
     activation.request_id = sequence + 100;
     main.Write(activation);
     bool activated = false;
+    bool english_output = false;
+    bool sentence_enabled = false;
     for (int count = 0; count < 32; ++count)
     {
         const auto reply = workers.Read<FanyImeNamedpipeDataToTsfWorkerThread>();
+        if (reply.msg_type == FanyImeWorkerReplyType::OutputLanguageChanged)
+            english_output = reply.data[0] == L'1';
+        if (reply.msg_type == FanyImeWorkerReplyType::SentenceTranslationChanged)
+            sentence_enabled = reply.data[0] == L'1';
         if (reply.msg_type == FanyImeWorkerReplyType::FocusSessionReady)
         {
             Require(std::wstring(reply.data) == std::to_wstring(activation.request_id), "Focus token changed");
@@ -225,10 +281,11 @@ void Probe(unsigned sequence, bool legacy, bool incompatible, bool character_set
         }
     }
     Require(activated, "Compatible client did not reach the active session barrier");
-    if (check_pinyin)
-        ProbePinyin(main, replies, client);
-    else
+    Require(!sentence_mode || sentence_enabled, "The Server configuration does not enable sentence translation");
+    if (input_probe == InputProbe::None)
         ProbeStatusSnapshotConvergence(main, workers, activation);
+    else
+        ProbePinyin(main, replies, workers, client, sentence_mode, english_output);
     activation.event_type = FanyImePipeEventType::ClientDeactivated;
     main.Write(activation);
 }
@@ -239,10 +296,15 @@ int main(int argc, char **argv)
     {
         if (argc == 2 && std::string_view(argv[1]) == "--check-pinyin")
         {
-            Probe(1, false, false, false, true);
+            Probe(1, false, false, false, InputProbe::Pinyin);
             return 0;
         }
-        Require(argc == 1, "Usage: msime-ipc-probe [--check-pinyin]");
+        if (argc == 2 && std::string_view(argv[1]) == "--check-sentence-pinyin")
+        {
+            Probe(1, false, false, false, InputProbe::SentencePinyin);
+            return 0;
+        }
+        Require(argc == 1, "Usage: msime-ipc-probe [--check-pinyin|--check-sentence-pinyin]");
         Probe(1, false, false);
         Probe(2, true, false);
         Probe(3, false, true);
