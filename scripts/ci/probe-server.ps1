@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$ServerRoot,
-    [string]$BuildDir = 'build'
+    [string]$BuildDir = 'build',
+    [switch]$CheckPinyin
 )
 $ErrorActionPreference = 'Stop'
 $automationRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -40,6 +41,10 @@ try {
     foreach ($probe in $probes) {
         & $probe
         if ($LASTEXITCODE -ne 0) { throw "Native pipe probe failed: $probe" }
+        if ($CheckPinyin) {
+            & $probe --check-pinyin
+            if ($LASTEXITCODE -ne 0) { throw "Native Pinyin input probe failed: $probe" }
+        }
     }
 } finally {
     if (-not $process.HasExited) {
