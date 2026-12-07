@@ -47,6 +47,7 @@ public:
     static constexpr std::size_t kMaxSentenceCodepoints = 80;
     static constexpr std::size_t kMaxTranslationBytes = 4096;
     static constexpr std::uint64_t kAutoCommitWaitMs = 5000;
+    static constexpr std::size_t kMinAutoPreviewHanChars = 2;
 
     explicit SentenceState(bool sentence_mode = false, bool default_english_output = true);
 
@@ -107,7 +108,9 @@ public:
     std::string TranslationStateString() const;
 
     static std::size_t CountUtf8Codepoints(std::string_view text) noexcept;
+    static std::size_t CountHanCodepoints(std::string_view text) noexcept;
     static bool ContainsHan(std::string_view text) noexcept;
+    static std::string NormalizeCacheKey(std::string_view text);
     static bool IsValidEnglishTranslation(std::string_view text) noexcept;
 
 private:

@@ -61,6 +61,29 @@ bool IsTranslationFailure(TranslationPhase phase) {
            phase == TranslationPhase::Offline || phase == TranslationPhase::Unconfigured;
 }
 
+void TrimUtf8SpacesInPlace(std::string_view &view) noexcept {
+    constexpr std::string_view kFullwidthSpace("\xE3\x80\x80", 3);
+    while (!view.empty()) {
+        if (std::isspace(static_cast<unsigned char>(view.front()))) {
+            view.remove_prefix(1);
+        } else if (view.size() >= kFullwidthSpace.size() && view.substr(0, kFullwidthSpace.size()) == kFullwidthSpace) {
+            view.remove_prefix(kFullwidthSpace.size());
+        } else {
+            break;
+        }
+    }
+    while (!view.empty()) {
+        if (std::isspace(static_cast<unsigned char>(view.back()))) {
+            view.remove_suffix(1);
+        } else if (view.size() >= kFullwidthSpace.size() &&
+                   view.substr(view.size() - kFullwidthSpace.size()) == kFullwidthSpace) {
+            view.remove_suffix(kFullwidthSpace.size());
+        } else {
+            break;
+        }
+    }
+}
+
 } // namespace
 
 SentenceState::SentenceState(bool sentence_mode, bool default_english_output)
@@ -102,6 +125,18 @@ std::size_t SentenceState::CountUtf8Codepoints(std::string_view text) noexcept {
     return count;
 }
 
+std::size_t SentenceState::CountHanCodepoints(std::string_view text) noexcept {
+    std::size_t count = 0;
+    std::size_t idx = 0;
+    std::uint32_t cp = 0;
+    while (DecodeUtf8Codepoint(text, idx, cp)) {
+        if (IsHanCodepoint(cp)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 bool SentenceState::ContainsHan(std::string_view text) noexcept {
     std::size_t idx = 0;
     std::uint32_t cp = 0;
@@ -111,6 +146,22 @@ bool SentenceState::ContainsHan(std::string_view text) noexcept {
         }
     }
     return false;
+}
+
+std::string SentenceState::NormalizeCacheKey(std::string_view text) {
+    TrimUtf8SpacesInPlace(text);
+    constexpr std::string_view kFullStopZh("\xE3\x80\x82", 3);
+    while (!text.empty()) {
+        if (text.size() >= kFullStopZh.size() && text.substr(text.size() - kFullStopZh.size()) == kFullStopZh) {
+            text.remove_suffix(kFullStopZh.size());
+        } else if (text.back() == '.') {
+            text.remove_suffix(1);
+        } else {
+            break;
+        }
+        TrimUtf8SpacesInPlace(text);
+    }
+    return std::string(text);
 }
 
 bool SentenceState::IsValidEnglishTranslation(std::string_view text) noexcept {
@@ -163,11 +214,15 @@ SentenceAction SentenceState::AddSelection(std::string_view text, std::string_vi
     ClearPreview();
 
     if (output_mode_ == OutputMode::English) {
-        phase_ = TranslationPhase::Pending;
-        translated_source_ = buffer_;
-        action.request_translation = true;
-        action.request_immediate = false;
-        action.translation_source = buffer_;
+        if (CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
+            phase_ = TranslationPhase::Pending;
+            translated_source_ = buffer_;
+            action.request_translation = true;
+            action.request_immediate = false;
+            action.translation_source = buffer_;
+        } else {
+            action.cancel_translation = true;
+        }
     }
     return action;
 }
@@ -193,11 +248,15 @@ SentenceAction SentenceState::AppendPunctuation(std::string_view punctuation) {
     ClearPreview();
 
     if (output_mode_ == OutputMode::English) {
-        phase_ = TranslationPhase::Pending;
-        translated_source_ = buffer_;
-        action.request_translation = true;
-        action.request_immediate = false;
-        action.translation_source = buffer_;
+        if (CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
+            phase_ = TranslationPhase::Pending;
+            translated_source_ = buffer_;
+            action.request_translation = true;
+            action.request_immediate = false;
+            action.translation_source = buffer_;
+        } else {
+            action.cancel_translation = true;
+        }
     }
     return action;
 }
@@ -222,7 +281,7 @@ SentenceAction SentenceState::BackspaceUndo() {
     if (buffer_.empty()) {
         action.cancel_translation = true;
         action.clear_composition = true;
-    } else if (output_mode_ == OutputMode::English) {
+    } else if (output_mode_ == OutputMode::English && CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
         phase_ = TranslationPhase::Pending;
         translated_source_ = buffer_;
         action.request_translation = true;
@@ -272,7 +331,7 @@ SentenceAction SentenceState::HandleEnter(bool api_usable) {
         return action;
     }
 
-    // Flush debounce or retry failed request, and arm wait-and-auto-commit.
+    // Flush debounce, bypass <2 Han gate, or retry failed request, and arm wait-and-auto-commit.
     const bool retry = IsTranslationFailure(phase_);
     if (retry || translated_source_ != buffer_ || phase_ == TranslationPhase::Idle) {
         BumpRevision();
@@ -312,7 +371,7 @@ SentenceAction SentenceState::ToggleShift() {
     if (output_mode_ == OutputMode::Chinese) {
         return DismissTranslation();
     }
-    if (sentence_mode_enabled_ && !buffer_.empty()) {
+    if (sentence_mode_enabled_ && !buffer_.empty() && CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
         if (translated_source_ != buffer_ || phase_ == TranslationPhase::Idle || IsTranslationFailure(phase_)) {
             BumpRevision();
             ClearPreview();
@@ -335,7 +394,8 @@ SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
     ClearPendingFlags();
     BumpRevision();
     ClearPreview();
-    if (!request_refresh || !sentence_mode_enabled_ || output_mode_ != OutputMode::English) {
+    if (!request_refresh || !sentence_mode_enabled_ || output_mode_ != OutputMode::English ||
+        CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
         action.cancel_translation = request_refresh;
         return action;
     }
@@ -449,11 +509,14 @@ std::string SentenceState::StatusLine(bool api_usable) const {
     case TranslationPhase::TimedOut:
         return "翻译超时：Enter 重试，Ctrl+Enter 提交中文";
     case TranslationPhase::Offline:
-        return "无法连接翻译服务：Enter 重试，Ctrl+Enter 提交中文";
+        return "离线 · Enter 重试，Ctrl+Enter 提交中文";
     case TranslationPhase::Unconfigured:
         return "请配置接口与模型（arong-studyctl --config）；Ctrl+Enter 可提交中文";
     case TranslationPhase::Idle:
     default:
+        if (!buffer_.empty() && CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
+            return "继续选词满 2 字自动预览；Enter 立即翻译，Ctrl+Enter 提交中文";
+        }
         return "空格选中文；Enter 翻译整句，Ctrl+Enter 提交中文";
     }
 }

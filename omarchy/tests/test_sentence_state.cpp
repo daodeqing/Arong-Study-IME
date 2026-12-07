@@ -201,6 +201,47 @@ int main() {
     EXPECT(!SentenceState::IsValidEnglishTranslation("Hello 世界"));
     EXPECT(!SentenceState::IsValidEnglishTranslation("123456"));
 
+    // 7. Normalized cache keys, Han char counts, 2-Han auto-preview gate & single-char Enter flush
+    {
+        EXPECT(SentenceState::CountHanCodepoints("") == 0);
+        EXPECT(SentenceState::CountHanCodepoints("你API") == 1);
+        EXPECT(SentenceState::CountHanCodepoints("你好。") == 2);
+        EXPECT(SentenceState::NormalizeCacheKey("  今天天气真好。 ") == "今天天气真好");
+        EXPECT(SentenceState::NormalizeCacheKey("\xE3\x80\x80今天天气真好 .\xE3\x80\x82") == "今天天气真好");
+        EXPECT(SentenceState::NormalizeCacheKey("今天天气真好？") == "今天天气真好？");
+
+        SentenceState st(true, true);
+        const auto single = st.AddSelection("你");
+        EXPECT(!single.commit_now);
+        EXPECT(!single.request_translation);
+        EXPECT(single.cancel_translation);
+        EXPECT(st.Phase() == TranslationPhase::Idle);
+        EXPECT(st.StatusLine(true).find("满 2 字") != std::string::npos);
+
+        // Selecting 2nd Han char wakes background auto-preview
+        const auto two = st.AddSelection("好");
+        EXPECT(two.request_translation);
+        EXPECT(!two.request_immediate);
+        EXPECT(st.Phase() == TranslationPhase::Pending);
+
+        // Undoing back to 1 Han char cancels background auto-preview cleanly
+        const auto back = st.BackspaceUndo();
+        EXPECT(back.cancel_translation);
+        EXPECT(!back.request_translation);
+        EXPECT(st.Phase() == TranslationPhase::Idle);
+
+        // Explicit Enter bypasses 2-Han gate and flushes single-char translation immediately
+        const auto enter_one = st.HandleEnter(true);
+        EXPECT(enter_one.request_translation);
+        EXPECT(enter_one.request_immediate);
+        EXPECT(enter_one.arm_watchdog);
+
+        // Offline status line contract
+        const auto off = st.OnTranslationResult(st.Revision(), "你", TranslationPhase::Offline, {}, {});
+        EXPECT(off.cancel_watchdog);
+        EXPECT(st.StatusLine(true).find("离线") != std::string::npos);
+    }
+
     if (g_failures != 0) {
         return EXIT_FAILURE;
     }

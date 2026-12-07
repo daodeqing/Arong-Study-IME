@@ -8,7 +8,7 @@ namespace arong_study {
 
 struct Config {
     // [general]
-    bool sentence_translation = false;
+    bool sentence_translation = true;
     bool sentence_vocabulary = false;
     int page_size = 6;
 
@@ -30,8 +30,8 @@ struct Config {
     std::string prompt_custom_2;
     std::string prompt_custom_3;
     int connect_timeout_ms = 2500;
-    int request_timeout_ms = 30000;
-    int debounce_ms = 200;
+    int request_timeout_ms = 15000;
+    int debounce_ms = 250;
 
     // [network]
     std::string proxy_mode = "system"; // "system" | "none" | "custom"

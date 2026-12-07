@@ -85,6 +85,41 @@ bool ConfigChangedCacheScope(const Config &a, const Config &b) {
            a.prompt_custom_3 != b.prompt_custom_3;
 }
 
+struct ThreadCurlHandles {
+    CURL *easy = nullptr;
+    CURLM *multi = nullptr;
+
+    ~ThreadCurlHandles() {
+        if (easy != nullptr) {
+            curl_easy_cleanup(easy);
+        }
+        if (multi != nullptr) {
+            curl_multi_cleanup(multi);
+        }
+    }
+
+    CURL *Easy() {
+        if (easy == nullptr) {
+            easy = curl_easy_init();
+        } else {
+            curl_easy_reset(easy);
+        }
+        return easy;
+    }
+
+    CURLM *Multi() {
+        if (multi == nullptr) {
+            multi = curl_multi_init();
+        }
+        return multi;
+    }
+};
+
+ThreadCurlHandles &GetThreadCurlHandles() {
+    thread_local ThreadCurlHandles handles;
+    return handles;
+}
+
 } // namespace
 
 SentenceTranslator::SentenceTranslator(const CetDictionary *cet_dict, HttpTransport transport)
@@ -109,6 +144,8 @@ void SentenceTranslator::Stop() {
         running_ = false;
         has_job_ = false;
         pending_job_ = {};
+        has_speculative_ = false;
+        speculative_job_ = {};
         active_ticket_.fetch_add(1, std::memory_order_acq_rel);
     }
     cv_.notify_all();
@@ -118,19 +155,31 @@ void SentenceTranslator::Stop() {
     std::lock_guard lock(mutex_);
     cache_.clear();
     cache_bytes_ = 0;
+    consecutive_offline_failures_ = 0;
+    breaker_open_until_ = {};
 }
 
 void SentenceTranslator::UpdateConfig(Config config) {
     bool invalidated = false;
     {
         std::lock_guard lock(mutex_);
+        const bool api_or_net_changed = ConfigChangedCacheScope(config_, config) ||
+                                        config_.connect_timeout_ms != config.connect_timeout_ms ||
+                                        config_.request_timeout_ms != config.request_timeout_ms;
         if (ConfigChangedCacheScope(config_, config)) {
             cache_.clear();
             cache_bytes_ = 0;
             has_job_ = false;
             pending_job_ = {};
+            has_speculative_ = false;
+            speculative_job_ = {};
             config_generation_.fetch_add(1, std::memory_order_acq_rel);
+            active_ticket_.fetch_add(1, std::memory_order_acq_rel);
             invalidated = true;
+        }
+        if (api_or_net_changed) {
+            consecutive_offline_failures_ = 0;
+            breaker_open_until_ = {};
         }
         config_ = std::move(config);
     }
@@ -151,6 +200,16 @@ void SentenceTranslator::SetCetDictionary(const CetDictionary *cet_dict) {
     }
 }
 
+void SentenceTranslator::SetOfflineCooldownForTesting(std::chrono::milliseconds cooldown) {
+    std::lock_guard lock(mutex_);
+    offline_cooldown_ = std::clamp(cooldown, std::chrono::milliseconds(50), std::chrono::milliseconds(600000));
+}
+
+bool SentenceTranslator::IsCircuitBreakerOpen() const {
+    std::lock_guard lock(mutex_);
+    return breaker_open_until_ > std::chrono::steady_clock::now();
+}
+
 void SentenceTranslator::Cancel(std::uint64_t revision) {
     {
         std::lock_guard lock(mutex_);
@@ -159,9 +218,23 @@ void SentenceTranslator::Cancel(std::uint64_t revision) {
         }
         has_job_ = false;
         pending_job_ = {};
+        has_speculative_ = false;
+        speculative_job_ = {};
         in_flight_callback_ = {};
         active_revision_ = 0;
         active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    cv_.notify_all();
+}
+
+void SentenceTranslator::CancelSpeculative() {
+    {
+        std::lock_guard lock(mutex_);
+        has_speculative_ = false;
+        speculative_job_ = {};
+        if (in_flight_active_ && in_flight_is_speculative_) {
+            active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+        }
     }
     cv_.notify_all();
 }
@@ -175,17 +248,29 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
     {
         std::lock_guard lock(mutex_);
         const auto cur_gen = config_generation_.load(std::memory_order_acquire);
-        if (running_ && in_flight_active_ && in_flight_revision_ == revision && in_flight_generation_ == cur_gen &&
-            in_flight_ticket_ == active_ticket_.load(std::memory_order_acquire) && in_flight_source_ == source) {
+        const std::string norm_key = SentenceState::NormalizeCacheKey(source);
+
+        if (running_ && !retry && in_flight_active_ && !in_flight_is_speculative_ && in_flight_revision_ == revision &&
+            in_flight_generation_ == cur_gen && in_flight_ticket_ == active_ticket_.load(std::memory_order_acquire) &&
+            in_flight_source_ == source) {
             in_flight_callback_ = std::move(on_result);
             return;
         }
+        if (running_ && retry && in_flight_active_ && !in_flight_is_speculative_ && in_flight_revision_ == revision &&
+            in_flight_generation_ == cur_gen && in_flight_ticket_ == active_ticket_.load(std::memory_order_acquire) &&
+            in_flight_source_ == source) {
+            in_flight_callback_ = std::move(on_result);
+            return;
+        }
+
+        has_speculative_ = false;
+        speculative_job_ = {};
         active_revision_ = revision;
-        const auto ticket = active_ticket_.fetch_add(1, std::memory_order_acq_rel) + 1;
 
         if (source.empty() || source.size() > SentenceState::kMaxTranslationBytes) {
             has_job_ = false;
             pending_job_ = {};
+            active_ticket_.fetch_add(1, std::memory_order_acq_rel);
             cv_.notify_all();
             return;
         }
@@ -193,18 +278,20 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
         if (!IsUsableApiConfig(config_)) {
             has_job_ = false;
             pending_job_ = {};
+            active_ticket_.fetch_add(1, std::memory_order_acq_rel);
             immediate_result.revision = revision;
             immediate_result.source = std::move(source);
             immediate_result.phase = TranslationPhase::Unconfigured;
             immediate_cb = std::move(on_result);
             deliver_immediately = true;
         } else {
-            if (!retry) {
+            if (!retry && !norm_key.empty()) {
                 const auto hit = std::find_if(cache_.begin(), cache_.end(),
-                                              [&](const CachedEntry &entry) { return entry.source == source; });
+                                              [&](const CachedEntry &entry) { return entry.norm_key == norm_key; });
                 if (hit != cache_.end()) {
+                    active_ticket_.fetch_add(1, std::memory_order_acq_rel);
                     immediate_result.revision = revision;
-                    immediate_result.source = source;
+                    immediate_result.source = std::move(source);
                     immediate_result.phase = TranslationPhase::Ready;
                     immediate_result.translation = hit->translation;
                     if (config_.sentence_vocabulary) {
@@ -213,7 +300,6 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
                                                           : hit->vocabulary;
                     }
                     immediate_result.cache_hit = true;
-                    // Move hit to LRU back
                     CachedEntry promoted = std::move(*hit);
                     cache_.erase(hit);
                     cache_.push_back(std::move(promoted));
@@ -225,17 +311,52 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
                 }
             }
 
-            if (!deliver_immediately && running_) {
-                const int delay_ms = immediate ? 0 : std::clamp(config_.debounce_ms, 0, 2000);
-                pending_job_ = PendingJob{
-                    revision,
-                    ticket,
-                    cur_gen,
-                    std::move(source),
-                    std::move(on_result),
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms),
-                };
-                has_job_ = true;
+            if (!deliver_immediately) {
+                const auto now = std::chrono::steady_clock::now();
+                if (!immediate && !retry &&
+                    SentenceState::CountHanCodepoints(source) < SentenceState::kMinAutoPreviewHanChars) {
+                    has_job_ = false;
+                    pending_job_ = {};
+                    active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+                    immediate_result.revision = revision;
+                    immediate_result.source = std::move(source);
+                    immediate_result.phase = TranslationPhase::Idle;
+                    immediate_cb = std::move(on_result);
+                    deliver_immediately = true;
+                } else if (!immediate && !retry && breaker_open_until_ > now) {
+                    has_job_ = false;
+                    pending_job_ = {};
+                    active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+                    immediate_result.revision = revision;
+                    immediate_result.source = std::move(source);
+                    immediate_result.phase = TranslationPhase::Offline;
+                    immediate_cb = std::move(on_result);
+                    deliver_immediately = true;
+                } else if (running_) {
+                    if (!retry && !norm_key.empty() && in_flight_active_ && in_flight_is_speculative_ &&
+                        in_flight_norm_key_ == norm_key && in_flight_generation_ == cur_gen) {
+                        // Promote matching in-flight speculative request in-place with zero duplicate HTTP call.
+                        in_flight_is_speculative_ = false;
+                        in_flight_revision_ = revision;
+                        in_flight_source_ = std::move(source);
+                        in_flight_callback_ = std::move(on_result);
+                        has_job_ = false;
+                        pending_job_ = {};
+                    } else {
+                        const auto ticket = active_ticket_.fetch_add(1, std::memory_order_acq_rel) + 1;
+                        const int delay_ms = immediate ? 0 : std::clamp(config_.debounce_ms, 0, 2000);
+                        pending_job_ = PendingJob{
+                            revision,
+                            ticket,
+                            cur_gen,
+                            std::move(source),
+                            norm_key,
+                            std::move(on_result),
+                            now + std::chrono::milliseconds(delay_ms),
+                        };
+                        has_job_ = true;
+                    }
+                }
             }
         }
     }
@@ -244,6 +365,47 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
     if (deliver_immediately && immediate_cb) {
         immediate_cb(std::move(immediate_result));
     }
+}
+
+void SentenceTranslator::RequestSpeculative(std::string source, std::chrono::milliseconds delay) {
+    if (source.empty() || source.size() > SentenceState::kMaxTranslationBytes ||
+        SentenceState::CountHanCodepoints(source) < SentenceState::kMinAutoPreviewHanChars) {
+        return;
+    }
+
+    {
+        std::lock_guard lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        if (!running_ || !IsUsableApiConfig(config_) || breaker_open_until_ > now) {
+            return;
+        }
+        if (has_job_ || (in_flight_active_ && !in_flight_is_speculative_)) {
+            return;
+        }
+        std::string norm_key = SentenceState::NormalizeCacheKey(source);
+        if (norm_key.empty()) {
+            return;
+        }
+        if (std::any_of(cache_.begin(), cache_.end(),
+                        [&](const CachedEntry &entry) { return entry.norm_key == norm_key; })) {
+            return;
+        }
+        if (in_flight_active_ && in_flight_is_speculative_ && in_flight_norm_key_ == norm_key) {
+            return;
+        }
+        if (in_flight_active_ && in_flight_is_speculative_) {
+            active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        const auto clamped = std::clamp(delay, std::chrono::milliseconds(0), std::chrono::milliseconds(2000));
+        speculative_job_ = SpeculativeJob{
+            config_generation_.load(std::memory_order_acquire),
+            std::move(source),
+            std::move(norm_key),
+            now + clamped,
+        };
+        has_speculative_ = true;
+    }
+    cv_.notify_all();
 }
 
 bool SentenceTranslator::IsOpenAiReasoningRequest(std::string_view provider, std::string_view model) {
@@ -303,7 +465,7 @@ std::string SentenceTranslator::ExtractAssistantContent(std::string_view respons
         }
         if (choice.contains("finish_reason") && choice["finish_reason"].is_string()) {
             const std::string reason = ToLower(choice["finish_reason"].get<std::string>());
-            if (!reason.empty() && reason != "stop") {
+            if (!reason.empty() && reason != "stop" && reason != "end_turn") {
                 return {};
             }
         }
@@ -353,19 +515,21 @@ HttpResponse SentenceTranslator::DefaultCurlTransport(const std::string &endpoin
         return {std::nullopt};
     }
 
-    CURL *curl = curl_easy_init();
+    auto &handles = GetThreadCurlHandles();
+    CURL *curl = handles.Easy();
     if (curl == nullptr) {
         return {std::nullopt};
     }
 
-    struct curl_slist *headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-    headers = curl_slist_append(headers, "Accept: application/json");
+    struct curl_slist *raw_headers = nullptr;
+    raw_headers = curl_slist_append(raw_headers, "Content-Type: application/json");
+    raw_headers = curl_slist_append(raw_headers, "Accept: application/json");
     std::string auth_header;
     if (!token.empty()) {
         auth_header = "Authorization: Bearer " + token;
-        headers = curl_slist_append(headers, auth_header.c_str());
+        raw_headers = curl_slist_append(raw_headers, auth_header.c_str());
     }
+    const std::unique_ptr<struct curl_slist, decltype(&curl_slist_free_all)> headers(raw_headers, curl_slist_free_all);
 
     std::string response_body;
     CurlWriteContext write_ctx{&response_body, kMaxResponseBytes, false};
@@ -374,7 +538,7 @@ HttpResponse SentenceTranslator::DefaultCurlTransport(const std::string &endpoin
     const long total_ms = std::clamp(config.request_timeout_ms, 1000, 120000);
 
     curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.get());
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_json.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body_json.size()));
@@ -392,40 +556,38 @@ HttpResponse SentenceTranslator::DefaultCurlTransport(const std::string &endpoin
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<std::function<bool()> *>(&is_cancelled));
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ArongStudyIME-Omarchy/1.0");
 
-    if (config.proxy_mode == "none") {
+    if (openai_url::IsLoopbackUrl(endpoint) || config.proxy_mode == "none") {
         curl_easy_setopt(curl, CURLOPT_PROXY, "");
     } else if (config.proxy_mode == "custom" && !config.proxy_server.empty()) {
         curl_easy_setopt(curl, CURLOPT_PROXY, config.proxy_server.c_str());
     }
 
     CURLcode rc = CURLE_FAILED_INIT;
-    // Bound the wait on an idle socket so cancellation frees the worker promptly.
-    thread_local std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi(curl_multi_init(), curl_multi_cleanup);
-    if (multi && curl_multi_add_handle(multi.get(), curl) == CURLM_OK) {
+    // Reuse thread-local CURL* & CURLM* to keep TCP/TLS/HTTP2 connections warm across requests.
+    CURLM *multi = handles.Multi();
+    if (multi != nullptr && curl_multi_add_handle(multi, curl) == CURLM_OK) {
         int running = 0;
-        while ((!is_cancelled || !is_cancelled()) && curl_multi_perform(multi.get(), &running) == CURLM_OK) {
+        while ((!is_cancelled || !is_cancelled()) && curl_multi_perform(multi, &running) == CURLM_OK) {
             if (!running) {
                 int pending = 0;
-                while (auto *message = curl_multi_info_read(multi.get(), &pending)) {
+                while (auto *message = curl_multi_info_read(multi, &pending)) {
                     if (message->msg == CURLMSG_DONE && message->easy_handle == curl) {
                         rc = message->data.result;
                     }
                 }
                 break;
             }
-            if (curl_multi_poll(multi.get(), nullptr, 0, 25, nullptr) != CURLM_OK) {
+            if (curl_multi_poll(multi, nullptr, 0, 25, nullptr) != CURLM_OK) {
                 break;
             }
         }
-        curl_multi_remove_handle(multi.get(), curl);
+        curl_multi_remove_handle(multi, curl);
     }
     long http_code = 0;
     if (rc == CURLE_OK) {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
     }
-
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
+    curl_easy_reset(curl);
 
     if (rc == CURLE_OPERATION_TIMEDOUT) {
         return {std::nullopt, TranslationPhase::TimedOut};
@@ -441,7 +603,7 @@ HttpResponse SentenceTranslator::DefaultCurlTransport(const std::string &endpoin
 
 std::size_t SentenceTranslator::CachedEntry::Bytes() const noexcept {
     std::size_t bytes =
-        sizeof(*this) + source.capacity() + translation.capacity() + vocabulary.capacity() * sizeof(CetEntry);
+        sizeof(*this) + norm_key.capacity() + translation.capacity() + vocabulary.capacity() * sizeof(CetEntry);
     for (const auto &word : vocabulary) {
         bytes += word.word.capacity() + word.level.capacity() + word.phonetic.capacity() + word.pos.capacity() +
                  word.gloss.capacity();
@@ -449,15 +611,18 @@ std::size_t SentenceTranslator::CachedEntry::Bytes() const noexcept {
     return bytes;
 }
 
-void SentenceTranslator::PutCacheLocked(const std::string &source, const std::string &translation,
+void SentenceTranslator::PutCacheLocked(const std::string &norm_key, const std::string &translation,
                                         const std::vector<CetEntry> &vocabulary) {
-    CachedEntry entry{source, translation, vocabulary};
+    if (norm_key.empty()) {
+        return;
+    }
+    CachedEntry entry{norm_key, translation, vocabulary};
     const std::size_t bytes = entry.Bytes();
     if (bytes > kMaxCacheBytes) {
         return;
     }
     const auto existing =
-        std::find_if(cache_.begin(), cache_.end(), [&](const CachedEntry &entry) { return entry.source == source; });
+        std::find_if(cache_.begin(), cache_.end(), [&](const CachedEntry &item) { return item.norm_key == norm_key; });
     if (existing != cache_.end()) {
         cache_bytes_ -= existing->Bytes();
         cache_.erase(existing);
@@ -478,29 +643,63 @@ void SentenceTranslator::WorkerLoop() {
 
         {
             std::unique_lock lock(mutex_);
-            cv_.wait(lock, [this] { return !running_ || has_job_; });
+            cv_.wait(lock, [this] { return !running_ || has_job_ || has_speculative_; });
             if (!running_) {
                 return;
             }
             const auto now = std::chrono::steady_clock::now();
-            if (now < pending_job_.ready_at) {
-                cv_.wait_until(lock, pending_job_.ready_at);
-                continue;
+            if (has_job_) {
+                if (now < pending_job_.ready_at) {
+                    cv_.wait_until(lock, pending_job_.ready_at);
+                    continue;
+                }
+                job = std::move(pending_job_);
+                has_job_ = false;
+                has_speculative_ = false;
+                speculative_job_ = {};
+                cfg_snapshot = config_;
+                cet_snapshot = cet_dict_;
+                if (active_ticket_.load(std::memory_order_acquire) != job.ticket ||
+                    config_generation_.load(std::memory_order_acquire) != job.generation) {
+                    continue;
+                }
+                in_flight_active_ = true;
+                in_flight_is_speculative_ = false;
+                in_flight_revision_ = job.revision;
+                in_flight_ticket_ = job.ticket;
+                in_flight_generation_ = job.generation;
+                in_flight_source_ = job.source;
+                in_flight_norm_key_ = job.norm_key;
+                in_flight_callback_ = std::move(job.callback);
+            } else if (has_speculative_) {
+                if (now < speculative_job_.ready_at) {
+                    cv_.wait_until(lock, speculative_job_.ready_at);
+                    continue;
+                }
+                SpeculativeJob spec = std::move(speculative_job_);
+                has_speculative_ = false;
+                cfg_snapshot = config_;
+                cet_snapshot = cet_dict_;
+                if (!IsUsableApiConfig(cfg_snapshot) || breaker_open_until_ > now ||
+                    config_generation_.load(std::memory_order_acquire) != spec.generation || spec.norm_key.empty() ||
+                    std::any_of(cache_.begin(), cache_.end(),
+                                [&](const CachedEntry &item) { return item.norm_key == spec.norm_key; })) {
+                    continue;
+                }
+                job.revision = 0;
+                job.ticket = active_ticket_.fetch_add(1, std::memory_order_acq_rel) + 1;
+                job.generation = spec.generation;
+                job.source = std::move(spec.source);
+                job.norm_key = std::move(spec.norm_key);
+                in_flight_active_ = true;
+                in_flight_is_speculative_ = true;
+                in_flight_revision_ = 0;
+                in_flight_ticket_ = job.ticket;
+                in_flight_generation_ = job.generation;
+                in_flight_source_ = job.source;
+                in_flight_norm_key_ = job.norm_key;
+                in_flight_callback_ = {};
             }
-            job = std::move(pending_job_);
-            has_job_ = false;
-            cfg_snapshot = config_;
-            cet_snapshot = cet_dict_;
-            if (active_ticket_.load(std::memory_order_acquire) != job.ticket ||
-                config_generation_.load(std::memory_order_acquire) != job.generation) {
-                continue;
-            }
-            in_flight_active_ = true;
-            in_flight_revision_ = job.revision;
-            in_flight_ticket_ = job.ticket;
-            in_flight_generation_ = job.generation;
-            in_flight_source_ = job.source;
-            in_flight_callback_ = std::move(job.callback);
         }
 
         const auto started = std::chrono::steady_clock::now();
@@ -545,15 +744,31 @@ void SentenceTranslator::WorkerLoop() {
         ResultCallback delivery_cb;
         {
             std::lock_guard lock(mutex_);
+            const bool promoted_to_primary = !in_flight_is_speculative_;
+            result.revision = in_flight_revision_;
+            result.source = in_flight_source_;
             in_flight_active_ = false;
+            in_flight_is_speculative_ = false;
+            in_flight_revision_ = 0;
             in_flight_source_.clear();
+            in_flight_norm_key_.clear();
             delivery_cb = std::move(in_flight_callback_);
             if (running_ && active_ticket_.load(std::memory_order_acquire) == job.ticket &&
                 config_generation_.load(std::memory_order_acquire) == job.generation) {
                 if (result.phase == TranslationPhase::Ready) {
-                    PutCacheLocked(result.source, result.translation, result.vocabulary);
+                    consecutive_offline_failures_ = 0;
+                    breaker_open_until_ = {};
+                    PutCacheLocked(job.norm_key, result.translation, result.vocabulary);
+                } else if (result.phase == TranslationPhase::Offline) {
+                    ++consecutive_offline_failures_;
+                    if (consecutive_offline_failures_ >= kOfflineBreakerThreshold) {
+                        breaker_open_until_ = std::chrono::steady_clock::now() + offline_cooldown_;
+                    }
+                } else {
+                    consecutive_offline_failures_ = 0;
+                    breaker_open_until_ = {};
                 }
-                should_deliver = true;
+                should_deliver = promoted_to_primary;
             }
         }
 

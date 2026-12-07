@@ -34,6 +34,14 @@ int main() {
     std::error_code ec;
     std::filesystem::remove_all(temp_dir, ec);
 
+    {
+        const Config defaults;
+        EXPECT(defaults.sentence_translation);
+        EXPECT(defaults.connect_timeout_ms == 2500);
+        EXPECT(defaults.request_timeout_ms == 15000);
+        EXPECT(defaults.debounce_ms == 250);
+    }
+
     Config original;
     original.sentence_translation = true;
     original.sentence_vocabulary = false;
