@@ -26,22 +26,20 @@ _product = importlib.util.module_from_spec(_product_spec)
 _product_spec.loader.exec_module(_product)
 PRODUCT_MANIFEST = _product.MANIFEST_NAME
 LEGACY_DICTIONARY_TAG = "dict-2026.09.05"
-DICTIONARY_REPOSITORY = "metasequoiaime/MSIME-Engine"
+DICTIONARY_REPOSITORY = "daodeqing/Arong-Study-IME"
 
 # The tip, the server, the GUI framework, the pages, the installer and now the engine are all
 # components of this repository, so a commit of this repository already pins them and there is
-# nothing left to lock. The helpcodes live in the engine, so they are pinned the same way. What
-# survives is the dictionary release alone, which is fetched at build time rather than built here.
-#
-# The engine's upstream provenance is recorded in engine/UPSTREAM.md, not here. A lock entry would
-# claim the tree still matches an upstream commit, and a Windows-specific fix to engine/ makes that
-# claim false the moment it lands -- with nothing in CI able to notice, because there is no longer a
-# gitlink to compare against.
+# nothing left to lock. What survives is the dictionary release alone, which is built by our own
+# release workflow and fetched at build time.
 REPOSITORIES: dict[str, str] = {}
 ROOT_COMPONENTS = ()
-ASSETS = {
+LEGACY_ASSETS = {
     "msime.db", "english.db", "others.db", "dict_japanese.dat",
     "mozc_dictionary_oss_README.txt", "SHA256SUMS.txt",
+}
+ASSETS = {
+    "msime.db", "english.db", "SHA256SUMS.txt",
 }
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -59,10 +57,7 @@ def validate(data: dict) -> dict:
         if entry.get("repository") != repository or not SHA.fullmatch(entry.get("commit", "")):
             raise ValueError(f"{name}: expected {repository} and a full immutable commit SHA")
     dictionary = data.get("dictionary", {})
-    # The dictionary source and build entry point moved into the engine. The published MSIME-Dict
-    # releases stay valid as immutable historical artefacts, so the old repository is still accepted
-    # for the tag that shipped from it, and for nothing else: moving the publishing source is a
-    # reviewed change to this file, not something a tag rename can do quietly.
+    # The published MSIME-Dict release stays valid as an immutable historical artefact for the legacy tag.
     if dictionary.get("repository") != DICTIONARY_REPOSITORY and not (
         dictionary.get("repository") == "metasequoiaime/MSIME-Dict" and dictionary.get("tag") == LEGACY_DICTIONARY_TAG
     ):
@@ -72,9 +67,9 @@ def validate(data: dict) -> dict:
     if not SHA.fullmatch(dictionary.get("source_commit", "")):
         raise ValueError("Dictionary source_commit must be a full immutable commit SHA")
     assets = dictionary.get("assets", {})
-    expected_assets = ASSETS if dictionary['tag'] == LEGACY_DICTIONARY_TAG else ASSETS | {PRODUCT_MANIFEST}
+    expected_assets = LEGACY_ASSETS if dictionary["tag"] == LEGACY_DICTIONARY_TAG else ASSETS | {PRODUCT_MANIFEST}
     if set(assets) != expected_assets:
-        raise ValueError("Dictionary lock must include all databases, model, notice and checksums")
+        raise ValueError("Dictionary lock must include all databases, manifest and checksums")
     for name, digest in assets.items():
         if not DIGEST.fullmatch(digest):
             raise ValueError(f"Invalid SHA256 for {name}")
@@ -157,9 +152,10 @@ def fetch_dictionaries(staging: Path, data: dict) -> None:
         target.mkdir(exist_ok=True)
         for name in sorted(data["dictionary"]["assets"]):
             shutil.copyfile(incoming / name, target / name)
-    notice = staging / "MetasequoiaImeDict" / "source" / "mozc_dictionary_oss" / "README.txt"
-    notice.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(target / "mozc_dictionary_oss_README.txt", notice)
+    if (target / "mozc_dictionary_oss_README.txt").is_file():
+        notice = staging / "MetasequoiaImeDict" / "source" / "mozc_dictionary_oss" / "README.txt"
+        notice.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(target / "mozc_dictionary_oss_README.txt", notice)
 
 
 def api(endpoint: str) -> dict:

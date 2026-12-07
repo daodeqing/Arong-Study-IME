@@ -46,8 +46,8 @@ class ProductLockTests(unittest.TestCase):
     def test_only_the_shipped_tag_may_still_name_the_retired_dictionary_repository(self):
         self.data["dictionary"]["repository"] = "metasequoiaime/MSIME-Dict"
         self.data["dictionary"]["tag"] = lock.LEGACY_DICTIONARY_TAG
-        # That tag shipped before the manifest existed, which the asset-set rule already encodes.
-        self.data["dictionary"]["assets"].pop(lock.PRODUCT_MANIFEST, None)
+        # That tag shipped legacy assets before the manifest existed, which LEGACY_ASSETS encodes.
+        self.data["dictionary"]["assets"] = {name: "a" * 64 for name in lock.LEGACY_ASSETS}
         lock.validate(self.data)
         # Any other tag from the retired repository is a source migration, which is a reviewed
         # change to product_lock.py rather than something a tag rename can do quietly.
@@ -73,7 +73,7 @@ class ProductLockTests(unittest.TestCase):
             lock.validate(self.data)
 
     def test_modern_dictionary_requires_a_compatible_locked_manifest(self):
-        self.data['dictionary']['tag'] = 'dict-v1.0.0'
+        self.data['dictionary']['tag'] = 'dict-v2.0.0'
         self.data['dictionary']['repository'] = lock.DICTIONARY_REPOSITORY
         self.data['dictionary']['assets'].pop(lock.PRODUCT_MANIFEST, None)
         with self.assertRaises(ValueError):
@@ -82,11 +82,11 @@ class ProductLockTests(unittest.TestCase):
             directory = Path(temporary)
             self.fixture_assets(directory)
             for name in lock._product.DESKTOP_FILES:
-                (directory / name).write_bytes(b'MSJPDT1\0fixture' if name == 'dict_japanese.dat' else b'fixture')
-            product = {'manifest_version': 1, 'format_version': 1, 'profile': 'desktop',
+                (directory / name).write_bytes(b'fixture')
+            product = {'manifest_version': 1, 'format_version': 2, 'profile': 'desktop',
                        'source': {'repository': self.data['dictionary']['repository'],
                                   'commit': self.data['dictionary']['source_commit'], 'dirty': False},
-                       'engine_compatibility': {'dictionary_format': 1, 'japanese_model_magic': 'MSJPDT1'},
+                       'engine_compatibility': {'dictionary_format': 2},
                        'files': {name: {'sha256': lock.sha256(directory / name), 'size': (directory / name).stat().st_size}
                                  for name in lock._product.DESKTOP_FILES}}
             manifest_path = directory / lock.PRODUCT_MANIFEST
@@ -112,7 +112,8 @@ class ProductLockTests(unittest.TestCase):
                 lock.verify_assets(directory, self.data)
             product['source']['dirty'] = False
             # Even a deliberately updated digest cannot declare an unsupported format compatible.
-            product['format_version'] = 2
+            product['format_version'] = 3
+            product['engine_compatibility']['dictionary_format'] = 3
             manifest_path.write_text(json.dumps(product))
             self.data['dictionary']['assets'][lock.PRODUCT_MANIFEST] = lock.sha256(manifest_path)
             with self.assertRaises(ValueError):
@@ -149,7 +150,7 @@ class ProductLockTests(unittest.TestCase):
                 incoming = Path(command[command.index("--dir") + 1])
                 for name, value in before.items():
                     (incoming / name).write_bytes(value)
-                (incoming / "others.db").write_bytes(b"truncated")
+                (incoming / "english.db").write_bytes(b"truncated")
 
             with mock.patch.object(lock.subprocess, "run", side_effect=corrupt_download):
                 with self.assertRaises(ValueError):
