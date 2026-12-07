@@ -253,7 +253,7 @@ int CreateCandidateWindow(HINSTANCE hInstance)
 #ifndef WS_EX_NOREDIRECTIONBITMAP
 #define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
 #endif
-    DWORD dwExStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    DWORD dwExStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
     FLOAT scale = GetForegroundWindowScale();
     const int candWidth = (std::max)(8, static_cast<int>(32 * scale));
     const int candHeight = (std::max)(8, static_cast<int>(32 * scale));
@@ -416,6 +416,7 @@ int CreateCandidateWindow(HINSTANCE hInstance)
     // Cloaked show: the hosts are on a real monitor but invisible to the user
     // until their presenters uncloak them.
     ShowHostWindowCloaked(hwnd_cand);
+    CAND_DIAG_LOGF(L"candidate host after cloaked show {}", DescribeCandidateHostState());
     ShowHostWindowCloaked(hwnd_menu);
     ShowHostWindowCloaked(hwnd_ftb);
     ApplyConfiguredFloatingToolbarVisibility(L"startup");

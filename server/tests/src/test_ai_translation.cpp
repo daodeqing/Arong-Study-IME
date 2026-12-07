@@ -41,6 +41,31 @@ TEST_CASE(AiTranslationAllowsOptionalCredentialsOnlyForLoopbackLocalModels)
     REQUIRE(!AiTranslation::IsUsableConfig(local));
 }
 
+TEST_CASE(AiTranslationSupportsCustomAndUserAddedProvidersWithBaseUrlAndOptionalToken)
+{
+    TranslationConfig snapshot;
+    snapshot.ai = {"custom", "  http://tx-sv-ecpa:8317/v1/ ", "", " deepseek-v4.1-flash "};
+    const auto custom = AiTranslation::FromConfiguredTranslation(snapshot);
+    REQUIRE_EQ(custom.endpoint, std::string("http://tx-sv-ecpa:8317/v1/chat/completions"));
+    REQUIRE_EQ(custom.model, std::string("deepseek-v4.1-flash"));
+    REQUIRE(AiTranslation::IsUsableConfig(custom));
+
+    TranslationConfig user_snapshot;
+    user_snapshot.ai = {"custom_1", "http://tx-sv-ecpa:8317/v1", "sk-custom-key", "gpt-image-2.5"};
+    const auto user_added = AiTranslation::FromConfiguredTranslation(user_snapshot);
+    REQUIRE_EQ(user_added.endpoint, std::string("http://tx-sv-ecpa:8317/v1/chat/completions"));
+    REQUIRE(AiTranslation::IsUsableConfig(user_added));
+
+    // User-added provider with empty token is allowed, but placeholder token is still rejected.
+    AiTranslation::Config empty_token = user_added;
+    empty_token.token.clear();
+    REQUIRE(AiTranslation::IsUsableConfig(empty_token));
+
+    AiTranslation::Config placeholder_token = user_added;
+    placeholder_token.token = "FAKESECRET_e1f2g3h4i5j6k7l8m9n0";
+    REQUIRE(!AiTranslation::IsUsableConfig(placeholder_token));
+}
+
 TEST_CASE(AiTranslationBuildsConfigFromTranslationSnapshot)
 {
     TranslationConfig snapshot;

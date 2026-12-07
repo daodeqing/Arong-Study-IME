@@ -18,14 +18,21 @@
 
 #include <string>
 
+struct NetworkProxyConfig;
+
 namespace NetworkProxy
 {
 
 // WinHttpOpen 的替身：按当前代理配置打开会话句柄，失败返回 nullptr。
 HINTERNET OpenWinHttpSession(const wchar_t *user_agent);
 
+// 判断该请求地址在当前代理配置下是否应跳过代理直连（本机地址始终直连；
+// 非 custom 代理模式下，局域网/单标签主机名/私网 IP/Tailscale 地址也直连）。
+bool ShouldBypassProxyForUrl(const std::string &endpoint, const NetworkProxyConfig &config);
+
 // 给 curl 句柄设好 CURLOPT_PROXY / CURLOPT_NOPROXY。
 void ApplyToCurl(CURL *curl);
+void ApplyToCurl(CURL *curl, const std::string &endpoint);
 
 // 从 Windows 代理字符串（"host:port" 或 "http=a:1;https=b:2;socks=c:3"）里挑出给 HTTPS
 // 请求用的代理：优先 https=，其次 http=（返回 host:port），最后回退 socks=（返回

@@ -135,10 +135,7 @@ std::optional<std::string> FetchContent(const std::string &endpoint, const std::
     const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw_headers, curl_slist_free_all);
 
     curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
-    if (OpenAiCompatibleUrl::IsLoopbackUrl(endpoint))
-        curl_easy_setopt(curl, CURLOPT_PROXY, "");
-    else
-        NetworkProxy::ApplyToCurl(curl);
+    NetworkProxy::ApplyToCurl(curl, endpoint);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.get());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(payload.size()));

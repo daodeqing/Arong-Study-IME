@@ -1,6 +1,7 @@
 #include "settings/native/native_page_help_widgets.h"
 #include "settings/native/native_page_voice_fields.h"
 
+#include "ai/ai_provider_store.h"
 #include "ai/openai_compatible_url.h"
 
 #include "msimeui/DeviceResources.h"
@@ -43,18 +44,73 @@ const std::map<std::string, ProviderDefaults> &Defaults()
     return defaults;
 }
 
-const std::vector<std::string> kProviders = {"local",     "deepseek",   "openai",     "siliconflow",
-                                             "groq",      "minimax",    "moonshot",   "zhipu",
-                                             "dashscope", "volcengine", "openrouter", "custom"};
+const std::vector<std::string> kBuiltinProviders = {"local",     "deepseek",   "openai",     "siliconflow",
+                                                    "groq",      "minimax",    "moonshot",   "zhipu",
+                                                    "dashscope", "volcengine", "openrouter", "custom"};
+
+std::wstring BuiltinProviderLabel(const std::string &id)
+{
+    static const std::map<std::string, std::wstring> labels = {
+        {"local", L"本机接口（兼容 API）"},
+        {"deepseek", L"DeepSeek"},
+        {"openai", L"OpenAI"},
+        {"siliconflow", L"SiliconFlow"},
+        {"groq", L"Groq"},
+        {"minimax", L"MiniMax"},
+        {"moonshot", L"Moonshot (Kimi)"},
+        {"zhipu", L"智谱 AI"},
+        {"dashscope", L"通义千问 (DashScope)"},
+        {"volcengine", L"火山方舟 (豆包)"},
+        {"openrouter", L"OpenRouter"},
+        {"custom", L"Custom"},
+    };
+    const auto it = labels.find(id);
+    return it != labels.end() ? it->second : std::wstring();
+}
+
+bool IsUserAddedProvider(const std::string &id)
+{
+    return !id.empty() && !AiAssistant::ProviderStore::IsBuiltinProvider(id);
+}
+
+bool IsFlexibleCustomProvider(const std::string &id)
+{
+    return id == "custom" || IsUserAddedProvider(id);
+}
 
 std::string EndpointForStorage(const std::string &provider, const std::string &value)
 {
-    return provider == "local" ? OpenAiCompatibleUrl::ChatCompletionsEndpoint(value) : value;
+    const std::string trimmed = OpenAiCompatibleUrl::Trim(value);
+    if (trimmed.empty())
+        return {};
+    if (provider == "local" || IsFlexibleCustomProvider(provider))
+        return OpenAiCompatibleUrl::ChatCompletionsEndpoint(trimmed);
+    return trimmed;
 }
 
 std::string EndpointForDisplay(const std::string &provider, const std::string &value)
 {
-    return provider == "local" ? OpenAiCompatibleUrl::NormalizeBaseUrl(value) : value;
+    if (provider == "local" || IsFlexibleCustomProvider(provider))
+        return OpenAiCompatibleUrl::NormalizeBaseUrl(value);
+    return value;
+}
+
+std::wstring EndpointPlaceholderFor(const std::string &provider)
+{
+    if (provider == "local")
+        return L"http://127.0.0.1:8317/v1";
+    if (IsFlexibleCustomProvider(provider))
+        return L"例如 http://tx-sv-ecpa:8317/v1";
+    const auto it = Defaults().find(provider);
+    return it != Defaults().end() ? Widen(it->second.endpoint) : L"";
+}
+
+std::wstring ModelPlaceholderFor(const std::string &provider)
+{
+    if (provider == "local" || IsFlexibleCustomProvider(provider))
+        return L"例如 deepseek-v4.1-flash 或点右侧获取模型";
+    const auto it = Defaults().find(provider);
+    return it != Defaults().end() ? Widen(it->second.model) : L"";
 }
 
 ProviderDefaults DefaultsOf(const std::string &provider)
@@ -556,6 +612,7 @@ struct AiPage : std::enable_shared_from_this<AiPage>
     PageContext &context;
     int localWrites = 0;
     std::string provider = "local";
+    std::vector<AiAssistant::AiProvider> providers;
     std::map<std::string, std::string> tokens;
     std::map<std::string, std::string> endpoints;
     std::map<std::string, std::string> models;
@@ -565,22 +622,125 @@ struct AiPage : std::enable_shared_from_this<AiPage>
 
     std::shared_ptr<Dropdown> translationMode;
     std::shared_ptr<Dropdown> providerDropdown;
+    std::shared_ptr<PlainButton> addProviderButton;
+    std::shared_ptr<PlainButton> deleteProviderButton;
+    std::shared_ptr<Hideable> deleteProviderWrap;
+    std::shared_ptr<InputBox> remark;
+    std::shared_ptr<Hideable> remarkField;
     std::shared_ptr<ModelCombo> model;
     std::shared_ptr<InputBox> token;
+    std::shared_ptr<Field> tokenField;
     std::shared_ptr<InputBox> endpoint;
     std::shared_ptr<Hideable> thinkingField;
     std::shared_ptr<Dropdown> promptSlot;
     std::shared_ptr<InputBox> prompt;
     std::shared_ptr<PlainButton> fetchButton;
+    std::shared_ptr<PlainButton> saveButton;
     std::shared_ptr<StatusText> fetchStatus;
     std::unique_ptr<CredentialTest> test;
     std::string pendingFetch;
+    std::string pendingProviderSync;
+    std::string expectedProvider;
 
     void Write(const std::string &path, Json value)
     {
         ++localWrites;
         context.model.Update(path, std::move(value));
         --localWrites;
+    }
+
+    AiAssistant::AiProvider *FindProviderEntry(const std::string &id)
+    {
+        for (auto &entry : providers)
+        {
+            if (entry.id == id)
+                return &entry;
+        }
+        return nullptr;
+    }
+
+    const AiAssistant::AiProvider *FindProviderEntry(const std::string &id) const
+    {
+        for (const auto &entry : providers)
+        {
+            if (entry.id == id)
+                return &entry;
+        }
+        return nullptr;
+    }
+
+    void EnsureProvidersPopulated()
+    {
+        if (providers.empty())
+            providers = AiAssistant::ProviderStore::SeedBuiltins();
+    }
+
+    std::vector<DropdownOption> BuildProviderOptions() const
+    {
+        std::vector<DropdownOption> opts;
+        opts.reserve(providers.size());
+        for (const auto &entry : providers)
+        {
+            std::wstring label = BuiltinProviderLabel(entry.id);
+            if (label.empty())
+                label = Widen(!entry.name.empty() ? entry.name : entry.id);
+            opts.push_back({std::move(label), entry.id});
+        }
+        return opts;
+    }
+
+    void RebuildProviderDropdown()
+    {
+        EnsureProvidersPopulated();
+        providerDropdown->SetOptions(BuildProviderOptions());
+        providerDropdown->SetValue(provider);
+    }
+
+    void PostProviderSync(bool trackFeedback = false)
+    {
+        EnsureProvidersPopulated();
+        Json entries = Json::array();
+        for (const auto &entry : providers)
+        {
+            // Tokens are never sent in aiProviderSync; they stay DPAPI-protected in config.toml.
+            entries.push_back(Json{{"id", entry.id},
+                                   {"name", entry.name},
+                                   {"endpoint", entry.endpoint},
+                                   {"token", ""},
+                                   {"model", entry.model}});
+        }
+        const std::string requestId = context.model.NewRequestId("providers");
+        if (trackFeedback)
+            pendingProviderSync = requestId;
+        context.model.Post("aiProviderSync", Json{{"requestId", requestId}, {"entries", std::move(entries)}});
+    }
+
+    std::string NextCustomProviderId() const
+    {
+        for (int index = 1; index < 10000; ++index)
+        {
+            const std::string candidate = "custom_" + std::to_string(index);
+            if (!FindProviderEntry(candidate))
+                return candidate;
+        }
+        return "custom_user";
+    }
+
+    std::string NextCustomProviderName() const
+    {
+        const auto nameUsed = [this](const std::string &name) {
+            return std::any_of(providers.begin(), providers.end(),
+                               [&name](const AiAssistant::AiProvider &entry) { return entry.name == name; });
+        };
+        if (!nameUsed("自定义 API"))
+            return "自定义 API";
+        for (int index = 2; index < 10000; ++index)
+        {
+            const std::string candidate = "自定义 API " + std::to_string(index);
+            if (!nameUsed(candidate))
+                return candidate;
+        }
+        return "自定义 API";
     }
 
     // Credential test and model list share one request config; empty values fall back to
@@ -601,30 +761,143 @@ struct AiPage : std::enable_shared_from_this<AiPage>
         const ProviderDefaults defaults = DefaultsOf(provider);
         const std::string stored = !endpoints[provider].empty() ? endpoints[provider] : defaults.endpoint;
         endpoint->SetText(Widen(EndpointForDisplay(provider, stored)));
+        endpoint->SetPlaceholder(EndpointPlaceholderFor(provider));
         model->Input()->SetText(Widen(!models[provider].empty() ? models[provider] : defaults.model));
-        model->Input()->SetPlaceholder(Widen(defaults.model));
+        model->Input()->SetPlaceholder(ModelPlaceholderFor(provider));
+        const bool userAdded = IsUserAddedProvider(provider);
+        if (remarkField)
+            remarkField->SetVisible(userAdded);
+        if (deleteProviderWrap)
+            deleteProviderWrap->SetVisible(userAdded);
+        if (remark)
+        {
+            const auto *entry = FindProviderEntry(provider);
+            remark->SetText(entry && userAdded ? Widen(entry->name) : L"");
+        }
+        if (tokenField)
+        {
+            tokenField->SetLabel((provider == "local" || IsFlexibleCustomProvider(provider))
+                                     ? L"API Key / 访问密钥（可选）"
+                                     : L"API Key / 访问密钥");
+        }
     }
 
     void ClearModelMenu()
     {
         pendingFetch.clear();
         fetchButton->SetDisabled(false);
-        fetchButton->SetText(L"查询模型");
+        fetchButton->SetText(L"获取模型");
         model->SetModels({});
         fetchStatus->Clear();
     }
 
-    void SwitchProvider(const std::string &next)
+    void CommitCurrentFieldsToMemory()
     {
         tokens[provider] = Narrow(Trim(token->GetText()));
-        Write("ai_assistant.token_" + provider, tokens[provider]);
         endpoints[provider] = EndpointForStorage(provider, Narrow(endpoint->GetText()));
+        models[provider] = Narrow(Trim(model->Input()->GetText()));
+        if (IsUserAddedProvider(provider))
+        {
+            if (auto *entry = FindProviderEntry(provider))
+            {
+                const std::string nextName = Narrow(Trim(remark->GetText()));
+                entry->name = nextName.empty() ? entry->id : nextName;
+                entry->endpoint = endpoints[provider];
+                entry->model = models[provider];
+            }
+        }
+    }
+
+    void SaveCurrentProvider(bool showFeedback)
+    {
+        CommitCurrentFieldsToMemory();
+        expectedProvider = provider;
+        if (IsUserAddedProvider(provider))
+        {
+            RebuildProviderDropdown();
+            PostProviderSync(showFeedback);
+        }
+        Write("ai_assistant.provider", provider);
         Write("ai_assistant.endpoint", endpoints[provider]);
-        models[provider] = Narrow(model->Input()->GetText());
+        Write("ai_assistant.model", models[provider]);
+        Write("ai_assistant.token_" + provider, tokens[provider]);
+        if (showFeedback && !IsUserAddedProvider(provider))
+            fetchStatus->Set(L"配置已保存", "success");
+    }
+
+    void AddCustomProvider()
+    {
+        CommitCurrentFieldsToMemory();
+        if (IsUserAddedProvider(provider))
+            PostProviderSync(false);
+        Write("ai_assistant.token_" + provider, tokens[provider]);
+        Write("ai_assistant.endpoint", endpoints[provider]);
+        Write("ai_assistant.model", models[provider]);
+
+        EnsureProvidersPopulated();
+        AiAssistant::AiProvider entry;
+        entry.id = NextCustomProviderId();
+        entry.name = NextCustomProviderName();
+        providers.push_back(entry);
+
+        provider = entry.id;
+        expectedProvider = provider;
+        tokens[provider].clear();
+        endpoints[provider].clear();
+        models[provider].clear();
+
+        // Sync registry first so g_worker registers the new id before configUpdate switches to it.
+        PostProviderSync(false);
+        Write("ai_assistant.provider", provider);
+        RebuildProviderDropdown();
+        token->SetText(L"");
+        ApplyProviderFields();
+        thinkingField->SetVisible(false);
+        ClearModelMenu();
+        fetchStatus->Set(L"已新增自定义 API，请填写备注、Base URL 与模型后保存", "success");
+        if (remark)
+            remark->Focus();
+    }
+
+    void DeleteCurrentProvider()
+    {
+        if (!IsUserAddedProvider(provider))
+            return;
+        const std::string removed = provider;
+        providers.erase(
+            std::remove_if(providers.begin(), providers.end(),
+                           [&removed](const AiAssistant::AiProvider &entry) { return entry.id == removed; }),
+            providers.end());
+        tokens.erase(removed);
+        endpoints.erase(removed);
+        models.erase(removed);
+        EnsureProvidersPopulated();
+        provider = FindProviderEntry("custom") ? std::string("custom") : providers.front().id;
+        expectedProvider = provider;
+
+        PostProviderSync(false);
+        Write("ai_assistant.provider", provider);
+        RebuildProviderDropdown();
+        token->SetText(Widen(tokens[provider]));
+        ApplyProviderFields();
+        thinkingField->SetVisible(provider == "deepseek");
+        ClearModelMenu();
+        fetchStatus->Set(L"已删除自定义 API", "success");
+    }
+
+    void SwitchProvider(const std::string &next)
+    {
+        CommitCurrentFieldsToMemory();
+        if (IsUserAddedProvider(provider))
+            PostProviderSync(false);
+        Write("ai_assistant.token_" + provider, tokens[provider]);
+        Write("ai_assistant.endpoint", endpoints[provider]);
         Write("ai_assistant.model", models[provider]);
         provider = next;
+        expectedProvider = provider;
         token->SetText(Widen(tokens[provider]));
         Write("ai_assistant.provider", provider);
+        RebuildProviderDropdown();
         ApplyProviderFields();
         thinkingField->SetVisible(provider == "deepseek");
         ClearModelMenu();
@@ -719,7 +992,7 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             return;
         pendingFetch.clear();
         fetchButton->SetDisabled(false);
-        fetchButton->SetText(L"查询模型");
+        fetchButton->SetText(L"获取模型");
         if (!message.value("ok", false))
         {
             fetchStatus->Set(Widen(message.value("message", std::string())), "error");
@@ -745,22 +1018,86 @@ struct AiPage : std::enable_shared_from_this<AiPage>
         model->Open();
     }
 
+    void OnProviderSyncResult(const Json &message)
+    {
+        const bool ok = message.value("ok", false);
+        if (!ok)
+            expectedProvider.clear();
+        if (pendingProviderSync.empty() || message.value("requestId", std::string()) != pendingProviderSync)
+            return;
+        pendingProviderSync.clear();
+        const std::string text = message.value("message", std::string());
+        fetchStatus->Set(text.empty() ? (ok ? L"配置已保存" : L"保存失败") : Widen(text), ok ? "success" : "error");
+    }
+
     // applyAiConfig
     void Sync()
     {
         if (localWrites > 0)
             return;
         const SettingsModel &m = context.model;
-        provider = m.GetString("ai_assistant.provider", "local");
-        endpoint->SetText(Widen(EndpointForDisplay(provider, m.GetString("ai_assistant.endpoint"))));
-        model->Input()->SetText(Widen(m.GetString("ai_assistant.model")));
-        tokens = ReadProviderMap(m, "ai_assistant", "token", provider, kProviders, true);
-        endpoints = ReadProviderMap(m, "ai_assistant", "endpoint", provider, kProviders, false);
-        models = ReadProviderMap(m, "ai_assistant", "model", provider, kProviders, false);
+        const std::string incomingProvider = m.GetString("ai_assistant.provider", "local");
+        if (!expectedProvider.empty())
+        {
+            if (incomingProvider != expectedProvider)
+                return;
+            expectedProvider.clear();
+        }
+        provider = incomingProvider;
+
+        providers.clear();
+        std::vector<std::string> allProviderIds = kBuiltinProviders;
+        if (const Json *rawProviders = m.Find("ai_assistant.providers"); rawProviders && rawProviders->is_array())
+        {
+            for (const auto &item : *rawProviders)
+            {
+                if (!item.is_object())
+                    continue;
+                AiAssistant::AiProvider entry;
+                entry.id = item.value("id", std::string());
+                if (entry.id.empty())
+                    continue;
+                entry.name = item.value("name", std::string());
+                entry.endpoint = item.value("endpoint", std::string());
+                entry.model = item.value("model", std::string());
+                providers.push_back(entry);
+                if (std::find(allProviderIds.begin(), allProviderIds.end(), entry.id) == allProviderIds.end())
+                    allProviderIds.push_back(entry.id);
+            }
+        }
+        EnsureProvidersPopulated();
+        if (std::find(allProviderIds.begin(), allProviderIds.end(), provider) == allProviderIds.end())
+            allProviderIds.push_back(provider);
+
+        tokens = ReadProviderMap(m, "ai_assistant", "token", provider, allProviderIds, true);
+        endpoints = ReadProviderMap(m, "ai_assistant", "endpoint", provider, allProviderIds, false);
+        models = ReadProviderMap(m, "ai_assistant", "model", provider, allProviderIds, false);
+
+        if (const Json *rawProviders = m.Find("ai_assistant.providers"); rawProviders && rawProviders->is_array())
+        {
+            for (const auto &item : *rawProviders)
+            {
+                if (!item.is_object())
+                    continue;
+                const std::string id = item.value("id", std::string());
+                if (!IsUserAddedProvider(id))
+                    continue;
+                endpoints[id] = item.value("endpoint", std::string());
+                models[id] = item.value("model", std::string());
+                const std::string tok = item.value("token", std::string());
+                if (!tok.empty() || tokens.find(id) == tokens.end())
+                    tokens[id] = tok;
+            }
+        }
+        if (const std::string activeEp = m.GetString("ai_assistant.endpoint"); !activeEp.empty())
+            endpoints[provider] = activeEp;
+        if (const std::string activeModel = m.GetString("ai_assistant.model"); !activeModel.empty())
+            models[provider] = activeModel;
+
+        RebuildProviderDropdown();
         token->SetText(Widen(tokens[provider]));
-        providerDropdown->SetValue(provider);
+        ApplyProviderFields();
         thinkingField->SetVisible(provider == "deepseek");
-        model->Input()->SetPlaceholder(Widen(DefaultsOf(provider).model));
         if (const Json *raw = m.Find("ai_assistant.prompt_presets"); raw && raw->is_array())
         {
             std::vector<Preset> next;
@@ -828,47 +1165,83 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             heading->SetMargin({0.0f, 0.0f, 0.0f, 18.0f});
             column->Add(heading);
             auto description = MakeDescription(
-                L"整句翻译（及可选的候选词翻译）使用这里的 OpenAI 兼容接口和模型配置。访问密钥可为空，"
-                L"是否需要密钥由接口服务决定。127.0.0.1 只表示访问本机接口；该接口可能继续调用远程模型，"
-                L"请按实际服务配置确认文字会发送到哪里。DeepSeek、OpenAI、SiliconFlow、Groq 使用 OpenAI 兼容的 Chat "
-                L"Completions 接口。Custom 用于接入兼容服务，各提供商凭据分开保存。");
+                L"整句翻译（及可选的候选词翻译）使用这里的 OpenAI 兼容接口和模型配置。支持点击「+ 新增 API」添加"
+                L"多个自定义接口（可自定义备注、Base URL、可选 API Key 与模型名，例如 http://tx-sv-ecpa:8317/v1）。"
+                L"「本机接口」仅限 127.0.0.1 / localhost / ::1；局域网、Tailscale 或远程 OpenAI 兼容服务请使用 "
+                L"Custom 或新增自定义 API，各提供商凭据分开保存。");
             description->SetMargin({0.0f, -10.0f, 0.0f, 16.0f});
             column->Add(description);
 
             auto grid = std::make_shared<FormGrid>();
-            providerDropdown = GridDropdown(Options({{"local", L"本机接口（兼容 API）"},
-                                                     {"deepseek", L"DeepSeek"},
-                                                     {"openai", L"OpenAI"},
-                                                     {"siliconflow", L"SiliconFlow"},
-                                                     {"groq", L"Groq"},
-                                                     {"minimax", L"MiniMax"},
-                                                     {"moonshot", L"Moonshot (Kimi)"},
-                                                     {"zhipu", L"智谱 AI"},
-                                                     {"dashscope", L"通义千问 (DashScope)"},
-                                                     {"volcengine", L"火山方舟 (豆包)"},
-                                                     {"openrouter", L"OpenRouter"},
-                                                     {"custom", L"Custom"}}));
+            EnsureProvidersPopulated();
+            providerDropdown = GridDropdown(BuildProviderOptions());
             providerDropdown->SetOnChanged(
                 [this](size_t, const DropdownOption &option) { SwitchProvider(option.value); });
-            grid->Add(std::make_shared<Field>(L"服务提供商", providerDropdown));
+            addProviderButton = std::make_shared<PlainButton>(L"+ 新增 API", ModelFetchButtonStyle());
+            addProviderButton->SetOnClick([this]() { AddCustomProvider(); });
+            deleteProviderButton = std::make_shared<PlainButton>(L"删除", ModelFetchButtonStyle());
+            deleteProviderButton->SetOnClick([this]() { DeleteCurrentProvider(); });
+            deleteProviderWrap = std::make_shared<Hideable>(deleteProviderButton, false);
+            auto providerRow = std::make_shared<Row>(8.0f);
+            providerRow->SetAlign(Row::Align::Stretch);
+            providerRow->Add(providerDropdown, 1.0f);
+            providerRow->Add(addProviderButton);
+            providerRow->Add(deleteProviderWrap);
+            grid->Add(std::make_shared<Field>(L"服务提供商", providerRow), true);
+
+            remark = GridInput();
+            remark->SetPlaceholder(L"例如 tx-sv-ecpa");
+            remark->SetOnCommit([this](const std::wstring &text) {
+                if (!IsUserAddedProvider(provider))
+                    return;
+                if (auto *entry = FindProviderEntry(provider))
+                {
+                    const std::string nextName = Narrow(Trim(text));
+                    entry->name = nextName.empty() ? entry->id : nextName;
+                    RebuildProviderDropdown();
+                    PostProviderSync(false);
+                }
+            });
+            remarkField = std::make_shared<Hideable>(std::make_shared<Field>(L"备注", remark), false);
+            grid->Add(remarkField);
 
             model = std::make_shared<ModelCombo>();
-            model->SetOnPicked([this](const std::wstring &value) { Write("ai_assistant.model", Narrow(value)); });
+            model->SetOnPicked([this](const std::wstring &value) {
+                const std::string nextModel = Narrow(Trim(value));
+                models[provider] = nextModel;
+                if (auto *entry = FindProviderEntry(provider); entry && IsUserAddedProvider(provider))
+                {
+                    entry->model = nextModel;
+                    PostProviderSync(false);
+                }
+                Write("ai_assistant.model", nextModel);
+            });
             model->SetOnFetch([this]() { Fetch(); });
             model->Input()->SetOnCommit([this](const std::wstring &text) {
-                Write("ai_assistant.model", Narrow(text));
-                if (text.empty())
-                    model->Input()->SetText(Widen(DefaultsOf(provider).model));
+                const std::string nextModel = Narrow(Trim(text));
+                models[provider] = nextModel;
+                if (auto *entry = FindProviderEntry(provider); entry && IsUserAddedProvider(provider))
+                {
+                    entry->model = nextModel;
+                    PostProviderSync(false);
+                }
+                Write("ai_assistant.model", nextModel);
+                const std::string fallback = DefaultsOf(provider).model;
+                if (nextModel.empty() && !fallback.empty())
+                    model->Input()->SetText(Widen(fallback));
             });
-            fetchButton = std::make_shared<PlainButton>(L"查询模型", ModelFetchButtonStyle());
+            fetchButton = std::make_shared<PlainButton>(L"获取模型", ModelFetchButtonStyle());
             fetchButton->SetOnClick([this]() { Fetch(); });
             auto modelRow = std::make_shared<Row>(8.0f);
             modelRow->SetAlign(Row::Align::Stretch);
             modelRow->Add(model, 1.0f);
             modelRow->Add(fetchButton);
+            saveButton = std::make_shared<PlainButton>(L"保存", CredentialButtonStyle());
+            saveButton->SetOnClick([this]() { SaveCurrentProvider(true); });
             auto testButton = std::make_shared<PlainButton>(L"测试连接", CredentialButtonStyle());
             auto testStatus = std::make_shared<StatusText>();
             auto actions = std::make_shared<Row>(10.0f);
+            actions->Add(saveButton);
             actions->Add(testButton);
             actions->Add(testStatus, 1.0f);
             fetchStatus = std::make_shared<StatusText>();
@@ -888,13 +1261,18 @@ struct AiPage : std::enable_shared_from_this<AiPage>
                 if (auto page = weak.lock())
                     page->OnModels(message);
             });
+            context.OnMessage("aiProviderSyncResult", [weak](const Json &message) {
+                if (auto page = weak.lock())
+                    page->OnProviderSyncResult(message);
+            });
 
             token = GridInput(true);
             token->SetOnCommit([this](const std::wstring &text) {
                 tokens[provider] = Narrow(Trim(text));
                 Write("ai_assistant.token_" + provider, tokens[provider]);
             });
-            grid->Add(std::make_shared<Field>(provider == "local" ? L"访问密钥（可选）" : L"访问密钥", token));
+            tokenField = std::make_shared<Field>(L"API Key / 访问密钥（可选）", token);
+            grid->Add(tokenField);
 
             auto thinking =
                 BindDropdown(context, "ai_assistant.thinking",
@@ -906,11 +1284,19 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             grid->Add(thinkingField);
 
             endpoint = GridInput();
+            endpoint->SetPlaceholder(EndpointPlaceholderFor(provider));
             endpoint->SetOnCommit([this](const std::wstring &text) {
-                endpoints[provider] = EndpointForStorage(provider, Narrow(text));
-                Write("ai_assistant.endpoint", endpoints[provider]);
-                if (text.empty())
-                    endpoint->SetText(Widen(DefaultsOf(provider).endpoint));
+                const std::string stored = EndpointForStorage(provider, Narrow(text));
+                endpoints[provider] = stored;
+                if (auto *entry = FindProviderEntry(provider); entry && IsUserAddedProvider(provider))
+                {
+                    entry->endpoint = stored;
+                    PostProviderSync(false);
+                }
+                Write("ai_assistant.endpoint", stored);
+                const std::string fallback = DefaultsOf(provider).endpoint;
+                if (stored.empty() && !fallback.empty())
+                    endpoint->SetText(Widen(EndpointForDisplay(provider, fallback)));
             });
             grid->Add(std::make_shared<Field>(L"接口地址 / Base URL", endpoint), true);
             column->Add(grid);
