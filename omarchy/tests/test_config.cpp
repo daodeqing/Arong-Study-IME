@@ -149,6 +149,47 @@ int main() {
 #endif
     }
 
+    // DefaultDevSpokenDictPath resolves env override, XDG_DATA_HOME file, and /usr/share fallback
+    {
+        const char *old_dev_env = std::getenv("ARONG_DEV_SPOKEN_DICT_PATH");
+        const std::string saved_dev_env = old_dev_env != nullptr ? old_dev_env : "";
+        const char *old_xdg_env = std::getenv("XDG_DATA_HOME");
+        const std::string saved_xdg_env = old_xdg_env != nullptr ? old_xdg_env : "";
+
+        const std::filesystem::path custom_dict = temp_dir / "custom_dev_spoken.dict";
+        ::setenv("ARONG_DEV_SPOKEN_DICT_PATH", custom_dict.c_str(), 1);
+        EXPECT(DefaultDevSpokenDictPath() == custom_dict);
+
+        ::unsetenv("ARONG_DEV_SPOKEN_DICT_PATH");
+        const std::filesystem::path xdg_data = temp_dir / "xdg_data";
+        const std::filesystem::path user_dict = xdg_data / "arong-study-ime" / "arong_dev_spoken.dict";
+        std::filesystem::create_directories(user_dict.parent_path(), ec);
+        {
+            const std::filesystem::path marker_dir = user_dict.parent_path();
+            EXPECT(std::filesystem::exists(marker_dir));
+            if (FILE *fp = std::fopen(user_dict.c_str(), "wb"); fp != nullptr) {
+                std::fputs("stub", fp);
+                std::fclose(fp);
+            }
+        }
+        ::setenv("XDG_DATA_HOME", xdg_data.c_str(), 1);
+        EXPECT(DefaultDevSpokenDictPath() == user_dict);
+
+        std::filesystem::remove(user_dict, ec);
+        EXPECT(DefaultDevSpokenDictPath() == std::filesystem::path("/usr/share/arong-study-ime/arong_dev_spoken.dict"));
+
+        if (old_dev_env != nullptr) {
+            ::setenv("ARONG_DEV_SPOKEN_DICT_PATH", saved_dev_env.c_str(), 1);
+        } else {
+            ::unsetenv("ARONG_DEV_SPOKEN_DICT_PATH");
+        }
+        if (old_xdg_env != nullptr) {
+            ::setenv("XDG_DATA_HOME", saved_xdg_env.c_str(), 1);
+        } else {
+            ::unsetenv("XDG_DATA_HOME");
+        }
+    }
+
     std::filesystem::remove_all(temp_dir, ec);
 
     if (g_failures != 0) {

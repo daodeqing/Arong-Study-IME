@@ -43,6 +43,7 @@ struct Config {
 std::filesystem::path DefaultConfigPath(const std::filesystem::path &config_root_override = {});
 std::filesystem::path DefaultStateDir(const std::filesystem::path &state_root_override = {});
 std::filesystem::path DefaultCetDictPath();
+std::filesystem::path DefaultDevSpokenDictPath();
 
 Config ParseConfigToml(std::string_view content);
 std::string SerializeConfigToml(const Config &config);

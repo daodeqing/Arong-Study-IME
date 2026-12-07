@@ -9,9 +9,11 @@
 #include <cstdint>
 #include <ctime>
 #include <exception>
+#include <filesystem>
 #include <istream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 #include <fcitx-utils/capabilityflags.h>
@@ -249,6 +251,21 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
         }
     } catch (const std::exception &e) {
         FCITX_WARN() << "ArongStudy: failed to load libime sc.dict: " << e.what();
+    }
+
+    {
+        std::error_code dict_ec;
+        const auto extra_dict = DefaultDevSpokenDictPath();
+        if (std::filesystem::is_regular_file(extra_dict, dict_ec)) {
+            try {
+                ime_->dict()->addEmptyDict();
+                const std::size_t extra_idx = ime_->dict()->dictSize() - 1;
+                ime_->dict()->load(extra_idx, extra_dict.string().c_str(), libime::PinyinDictFormat::Binary);
+            } catch (const std::exception &e) {
+                FCITX_WARN() << "ArongStudy: failed to load supplementary dict " << extra_dict.string() << ": "
+                             << e.what();
+            }
+        }
     }
 
     // 3. Register per-IC isolated state factory before applying config to existing ICs
@@ -1197,6 +1214,9 @@ std::string ArongStudyEngine::BuildStatusJson() {
         {"translation_state", translation_state},
         {"prompt_preset", config_.prompt_id},
         {"cet_gloss", config_.sentence_vocabulary},
+        {"schema", config_.schema},
+        {"shuangpin_schema", config_.shuangpin_schema},
+        {"fuzzy_pinyin", config_.fuzzy_pinyin},
         {"api_configured", api_ok},
         {"label", label},
         {"tooltip", tooltip},

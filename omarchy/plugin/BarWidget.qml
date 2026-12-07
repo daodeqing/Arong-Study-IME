@@ -18,10 +18,14 @@ BarWidget {
     translation_state: "idle",
     prompt_preset: "daily",
     cet_gloss: true,
+    schema: "quanpin",
+    shuangpin_schema: "xiaohe",
+    fuzzy_pinyin: false,
+    api_configured: false,
     startupLanguage: "en",
     label: "--",
     tooltip: "",
-    message: "Connecting to Arong Study IME..."
+    message: "正在连接阿龍学习输入法..."
   })
   property bool watchEverHealthy: false
   property int reconnectAttempts: 0
@@ -40,34 +44,36 @@ BarWidget {
     if (!state || state.ready !== true) return "--"
     if (typeof state.label === "string" && state.label.length > 0) return state.label
     if (state.active !== true) return "en"
+    if (state.translation_state === "offline") return "离线"
+    if (state.translation_state === "unconfigured") return "未配置"
     if (state.translation_state === "pending") return "译…"
     if (state.sentence_translation === true && state.output_mode === "en") return "EN译"
-    return "cn"
+    return "中"
   }
 
   function computeTooltip(state) {
     if (!state || state.ready !== true) {
       var msg = (state && typeof state.message === "string" && state.message.length > 0)
         ? state.message
-        : "Setup required"
-      return msg + "\nClick to open guided setup"
+        : "尚未完成初始化配置"
+      return msg + "\n点击打开配置与向导"
     }
     if (typeof state.tooltip === "string" && state.tooltip.length > 0) {
       return state.tooltip
     }
     var modeText = state.active === true
       ? (state.sentence_translation === true
-          ? ("Arong Study (" + (state.output_mode === "cn" ? "CN output" : "EN translation") + ")")
-          : "Arong Study (Chinese)")
-      : "English input"
+          ? ("阿龍学习输入法（" + (state.output_mode === "cn" ? "中文输出" : "英文整句译文") + "）")
+          : "阿龍学习输入法（中文拼音）")
+      : "英文直通"
     var presetText = typeof state.prompt_preset === "string" && state.prompt_preset.length > 0
       ? state.prompt_preset
       : "daily"
-    var cetText = state.cet_gloss === true ? "ON" : "OFF"
+    var cetText = state.cet_gloss === true ? "开启" : "关闭"
+    var schemaText = state.schema === "shuangpin" ? "双拼" : "全拼"
     return modeText
-      + "\nPreset: " + presetText + " | CET-4/6: " + cetText
-      + "\nLeft click to switch"
-      + "\nRight click for study settings"
+      + "\n场景: " + presetText + " | 方案: " + schemaText + " | CET-4/6: " + cetText
+      + "\n左键切换中英 · 右键打开学习面板"
   }
 
   function applyStatus(value) {
@@ -190,8 +196,8 @@ BarWidget {
     onExited: function(exitCode, exitStatus) {
       if (!root.watchEverHealthy) {
         var missingMsg = exitCode === 127
-          ? "arong-studyctl is not installed"
-          : "Arong Study IME is not configured"
+          ? "未安装 arong-studyctl 控制端"
+          : "阿龍学习输入法尚未启用"
         root.applyStatus({
           ready: false,
           active: false,
@@ -202,6 +208,10 @@ BarWidget {
           translation_state: "idle",
           prompt_preset: "daily",
           cet_gloss: true,
+          schema: "quanpin",
+          shuangpin_schema: "xiaohe",
+          fuzzy_pinyin: false,
+          api_configured: false,
           startupLanguage: "en",
           label: "--",
           tooltip: "",
@@ -225,10 +235,14 @@ BarWidget {
           translation_state: "idle",
           prompt_preset: "daily",
           cet_gloss: true,
+          schema: "quanpin",
+          shuangpin_schema: "xiaohe",
+          fuzzy_pinyin: false,
+          api_configured: false,
           startupLanguage: "en",
           label: "--",
           tooltip: "",
-          message: "Event stream disconnected. Click to reconnect or open setup."
+          message: "状态监听已断开，点击重连或打开引导"
         })
       }
     }

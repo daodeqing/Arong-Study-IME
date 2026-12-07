@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-set(ARONG_VERSION "0.8.20")
+set(ARONG_VERSION "0.9.0")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../version.txt")
     file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../version.txt" ARONG_VERSION_LINES LIMIT_COUNT 1)
     list(GET ARONG_VERSION_LINES 0 ARONG_VERSION_RAW)
@@ -20,6 +20,8 @@ option(ARONG_BUILD_CTL "Build the native arong-studyctl CLI (requires libsystemd
 option(ARONG_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 set(ARONG_CET_JSON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../server/assets/vocabulary/cet.json"
     CACHE FILEPATH "Path to cet.json source dictionary")
+set(ARONG_DEV_SPOKEN_TXT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/data/arong_dev_spoken.txt"
+    CACHE FILEPATH "Path to arong_dev_spoken.txt source dictionary")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -143,6 +145,36 @@ if(ARONG_BUILD_ADDON)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/arongstudy-addon.conf"
             DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon"
             RENAME "arongstudy.conf")
+
+    set(ARONG_DEV_SPOKEN_DICT_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/arong_dev_spoken.dict")
+    set(ARONG_PINYINDICT_CMD "")
+    if(TARGET LibIME::pinyindict)
+        set(ARONG_PINYINDICT_CMD "$<TARGET_FILE:LibIME::pinyindict>")
+    else()
+        find_program(LIBIME_PINYINDICT_EXECUTABLE libime_pinyindict)
+        if(LIBIME_PINYINDICT_EXECUTABLE)
+            set(ARONG_PINYINDICT_CMD "${LIBIME_PINYINDICT_EXECUTABLE}")
+        endif()
+    endif()
+    if(EXISTS "${ARONG_DEV_SPOKEN_TXT_PATH}" AND NOT ARONG_PINYINDICT_CMD STREQUAL "")
+        add_custom_command(
+            OUTPUT "${ARONG_DEV_SPOKEN_DICT_OUTPUT}"
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_libime_dict.py"
+                --input "${ARONG_DEV_SPOKEN_TXT_PATH}"
+                --output "${ARONG_DEV_SPOKEN_DICT_OUTPUT}"
+                --pinyindict "${ARONG_PINYINDICT_CMD}"
+            DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_libime_dict.py"
+                "${ARONG_DEV_SPOKEN_TXT_PATH}"
+            COMMENT "Building compiled LibIME supplementary dictionary (arong_dev_spoken.dict)"
+            VERBATIM
+        )
+        add_custom_target(arong_dev_spoken_dict ALL DEPENDS "${ARONG_DEV_SPOKEN_DICT_OUTPUT}")
+        install(FILES "${ARONG_DEV_SPOKEN_DICT_OUTPUT}" DESTINATION "${CMAKE_INSTALL_DATADIR}/arong-study-ime")
+    else()
+        message(WARNING "Skipping arong_dev_spoken.dict generation (txt=${ARONG_DEV_SPOKEN_TXT_PATH}, pinyindict=${ARONG_PINYINDICT_CMD})")
+    endif()
 endif()
 
 # Install Omarchy 4 Quattro bar plugin files (non-symlink copy target for `omarchy plugin add --enable`)

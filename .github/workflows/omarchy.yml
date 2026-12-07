@@ -83,45 +83,95 @@ jobs:
           set -euo pipefail
           shellcheck --severity=warning \
             omarchy/plugin/scripts/setup \
+            omarchy/scripts/sync-and-test-remote.sh \
             omarchy/tests/test_ctl_cli.sh \
             omarchy/packaging/arong-study-ime.install
 
-      - name: Validate Omarchy 4 plugin manifest schema
+      - name: Validate Omarchy 4 plugin manifest schema and version parity
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import json
+          import os
+          import re
           from pathlib import Path
 
-          manifest_path = Path("omarchy/plugin/manifest.json")
+          repo_ver = Path("version.txt").read_text(encoding="utf-8").strip()
+          assert re.fullmatch(r"\d+\.\d+\.\d+", repo_ver), f"invalid version.txt: {repo_ver!r}"
+
+          pkgbuild_text = Path("omarchy/packaging/PKGBUILD").read_text(encoding="utf-8")
+          m_pkg = re.search(r"^pkgver=([^\s]+)", pkgbuild_text, re.MULTILINE)
+          assert m_pkg and m_pkg.group(1) == repo_ver, (
+              f"PKGBUILD pkgver {m_pkg.group(1) if m_pkg else None!r} != version.txt {repo_ver!r}"
+          )
+
+          plugin_dir = Path("omarchy/plugin")
+          manifest_path = plugin_dir / "manifest.json"
           data = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-          assert data.get("schemaVersion") == 1, f"schemaVersion must be 1, got {data.get('schemaVersion')!r}"
-          assert data.get("id") == "community.arong-study-ime", f"unexpected plugin id: {data.get('id')!r}"
+          sv = data.get("schemaVersion")
+          assert type(sv) is int and sv == 1, f"schemaVersion must be integer 1, got {sv!r}"
+
+          pid = data.get("id")
+          assert isinstance(pid, str) and pid == "community.arong-study-ime", f"unexpected plugin id: {pid!r}"
+          assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", pid), f"invalid plugin id: {pid!r}"
+          assert ".." not in pid and not pid.startswith("omarchy."), f"disallowed plugin id: {pid!r}"
+
           for key in ("name", "version", "author", "license", "description"):
               val = data.get(key)
               assert isinstance(val, str) and val.strip(), f"missing or empty required field: {key}"
+          assert data["version"] == repo_ver, (
+              f"manifest.json version {data['version']!r} != version.txt {repo_ver!r}"
+          )
 
           kinds = data.get("kinds")
-          assert isinstance(kinds, list) and "bar-widget" in kinds, f"kinds must contain 'bar-widget': {kinds!r}"
+          assert isinstance(kinds, list) and len(kinds) > 0 and "bar-widget" in kinds, (
+              f"kinds must be non-empty list containing 'bar-widget': {kinds!r}"
+          )
 
           entry_points = data.get("entryPoints")
           assert isinstance(entry_points, dict), "entryPoints must be an object"
-          bar_widget_entry = entry_points.get("barWidget")
-          assert isinstance(bar_widget_entry, str) and bar_widget_entry.strip(), "entryPoints.barWidget required"
-          assert (manifest_path.parent / bar_widget_entry).is_file(), f"missing entryPoint file: {bar_widget_entry}"
+          for ep_name, ep_val in entry_points.items():
+              assert isinstance(ep_val, str) and ep_val, f"entryPoints.{ep_name} must be non-empty string"
+              assert "\n" not in ep_val and not ep_val.startswith("/") and ".." not in ep_val, (
+                  f"unsafe entryPoints.{ep_name}: {ep_val!r}"
+              )
+              assert (plugin_dir / ep_val).is_file(), f"missing entryPoint file: {ep_val}"
+
+          kind_map = {
+              "bar": "bar",
+              "bar-widget": "barWidget",
+              "menu": "menu",
+              "overlay": "overlay",
+              "panel": "panel",
+              "service": "service",
+          }
+          for k in kinds:
+              if k in kind_map:
+                  req_ep = kind_map[k]
+                  assert req_ep in entry_points, f"kind {k!r} requires entryPoints.{req_ep}"
 
           bar_widget = data.get("barWidget")
           assert isinstance(bar_widget, dict), "barWidget section required"
           for key in ("displayName", "description", "category", "defaultSection"):
               val = bar_widget.get(key)
               assert isinstance(val, str) and val.strip(), f"missing or empty barWidget.{key}"
+          assert bar_widget["defaultSection"] in {"left", "centerBegin", "center", "centerEnd", "tray", "right"}, (
+              f"invalid barWidget.defaultSection: {bar_widget['defaultSection']!r}"
+          )
           assert isinstance(bar_widget.get("allowMultiple"), bool), "barWidget.allowMultiple must be boolean"
 
-          print("Omarchy 4 manifest.json schema check passed.")
+          for root, dirs, files in os.walk(plugin_dir, followlinks=False):
+              if ".git" in dirs:
+                  dirs.remove(".git")
+              for name in dirs + files:
+                  p = Path(root) / name
+                  assert not p.is_symlink(), f"symlinks are not allowed inside plugin directory: {p}"
+
+          print(f"Omarchy 4 manifest.json schema + version parity ({repo_ver}) check passed.")
           PY
 
-      - name: Build CET binary dictionary via build_cet_bin.py
+      - name: Build CET binary dictionary and validate libime supplement text conversion
         run: |
           set -euo pipefail
           mkdir -p omarchy/build-sanitizers
@@ -129,6 +179,16 @@ jobs:
             --input server/assets/vocabulary/cet.json \
             --output omarchy/build-sanitizers/cet.bin
           test -s omarchy/build-sanitizers/cet.bin
+          python3 omarchy/scripts/build_libime_dict.py \
+            --input omarchy/data/arong_dev_spoken.txt \
+            --text-only omarchy/build-sanitizers/arong_dev_spoken.libime.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          lines = Path("omarchy/build-sanitizers/arong_dev_spoken.libime.txt").read_text(encoding="utf-8").splitlines()
+          assert len(lines) > 6000, f"expected > 6000 entries, got {len(lines)}"
+          assert not any(l.startswith("#") or not l.strip() for l in lines), "unexpected comment or blank line"
+          print(f"Validated {len(lines)} converted libime supplement entries.")
+          PY
 
       - name: Configure and build portable core & CLI with ASan + UBSan
         run: |
@@ -282,6 +342,17 @@ jobs:
             echo '::error::namcap reported package errors'
             exit 1
           fi
+
+          pkg_files="$(bsdtar -tf "$pkg_file")"
+          for expected_entry in \
+            'usr/share/arong-study-ime/cet.bin' \
+            'usr/share/arong-study-ime/arong_dev_spoken.dict'; do
+            if ! printf '%s\n' "$pkg_files" | grep -Fxq "$expected_entry"; then
+              echo "::error::Arch package missing expected file: $expected_entry"
+              exit 1
+            fi
+          done
+          echo "Verified cet.bin and arong_dev_spoken.dict in $pkg_file."
 
       - name: Build portable bundle and standalone Omarchy 4 plugin archive
         env:

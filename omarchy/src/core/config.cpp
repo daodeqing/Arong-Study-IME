@@ -214,6 +214,20 @@ std::filesystem::path DefaultCetDictPath() {
     return std::filesystem::path("/usr/share/arong-study-ime/cet.bin");
 }
 
+std::filesystem::path DefaultDevSpokenDictPath() {
+    if (const char *override_path = std::getenv("ARONG_DEV_SPOKEN_DICT_PATH");
+        override_path != nullptr && override_path[0] != '\0') {
+        return std::filesystem::path(override_path);
+    }
+    const auto user_path =
+        EnvPathOrSubdir("XDG_DATA_HOME", ".local/share") / "arong-study-ime" / "arong_dev_spoken.dict";
+    std::error_code ec;
+    if (std::filesystem::exists(user_path, ec)) {
+        return user_path;
+    }
+    return std::filesystem::path("/usr/share/arong-study-ime/arong_dev_spoken.dict");
+}
+
 Config ParseConfigToml(std::string_view content) {
     Config cfg;
     if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
