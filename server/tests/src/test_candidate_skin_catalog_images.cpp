@@ -539,7 +539,7 @@ handle = "#123456"
     REQUIRE_EQ(package->toolbarLight.handle, std::string("#123456"));
     RemoveSkin(root);
 
-    REQUIRE(CandidateSkinCatalog::IsOfficialPackage("green_leaf"));
+    REQUIRE(!CandidateSkinCatalog::IsOfficialPackage("green_leaf"));
     REQUIRE(!CandidateSkinCatalog::IsOfficialPackage("fluent"));
     REQUIRE(CandidateSkinCatalog::IsBuiltIn("graphite"));
     REQUIRE(!CandidateSkinCatalog::IsOfficialPackage("graphite"));

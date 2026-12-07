@@ -1336,7 +1336,7 @@ TEST_CASE(credentials_are_stored_encrypted_and_plaintext_is_migrated)
         text.replace(key_at, line_end - key_at, "token_openai = \"dpapi:AAAA\"");
         WriteText(config_path, text);
         InitImeConfig();
-        REQUIRE(!GetConfiguredAiAssistant().tokens.contains("openai") ||
+        REQUIRE(GetConfiguredAiAssistant().tokens.count("openai") == 0 ||
                 GetConfiguredAiAssistant().tokens.at("openai").empty());
     }
 
