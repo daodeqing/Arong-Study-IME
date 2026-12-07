@@ -8,14 +8,23 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from threading import Thread
-import time
+from threading import Event, Thread
+
+
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], OSError):
+            return
+        super().handle_error(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
     requests_seen = []
     delay = 0
     finish_reason = "legacy_no_reason"
+    stop_event = Event()
 
     def log_message(self, *_):
         pass
@@ -33,7 +42,9 @@ class Handler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, TypeError):
             pass
         self.requests_seen.append(text)
-        time.sleep(0 if text == "投机测试" else (6 if text == "旧句测试" else self.delay))
+        delay = 0 if text == "投机测试" else (6 if text == "旧句测试" else self.delay)
+        if delay > 0 and self.stop_event.wait(delay):
+            return
         translations = {
             "你": "You.",
             "你好": "Hello.",
@@ -50,13 +61,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.finish_reason not in ("stop", "STOP", "end_turn", None):
                 choice["message"]["content"] = "Partial translation"
         result = json.dumps({"choices": [choice]}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(result)))
-        self.end_headers()
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
             self.wfile.write(result)
-        except (BrokenPipeError, ConnectionResetError):
+        except OSError:
             pass
 
 
@@ -81,7 +92,8 @@ def main():
     temporary_root = Path(__file__).resolve().parents[2] / ".tmp-test"
     temporary_root.mkdir(exist_ok=True)
     config = Path(tempfile.mkdtemp(prefix="sentence-probe-", dir=temporary_root))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    Handler.stop_event.clear()
+    server = QuietThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -106,6 +118,7 @@ def main():
             Handler.finish_reason = reason
             subprocess.run([executable, "--sentence-output-probe", "online"], env=env, check=True, timeout=45)
         Handler.finish_reason = "legacy_no_reason"
+        Handler.stop_event.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
@@ -113,6 +126,7 @@ def main():
         print("sentence flow passed: separate selections, retained Chinese, English sentence, pending/offline retention, "
               "Chinese confirmation, undo, stale owner protection, incomplete response rejection, empty Authorization and proxy bypass")
     finally:
+        Handler.stop_event.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
