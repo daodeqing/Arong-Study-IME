@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <toml++/toml.h>
 #include <vector>
 
 struct AiAssistantConfig
