@@ -164,7 +164,10 @@ TEST_CASE(QuanpinDictionaryUsesSyllableGraphAlternativeSegmentations)
                                             [](const WordItem &item) { return item.word == "西安"; });
     REQUIRE(xian_solution != xian_candidates.end());
     REQUIRE_EQ(xian_solution->canonical_pinyin, std::string("xi'an"));
-    REQUIRE(static_cast<size_t>(std::distance(xian_candidates.begin(), xian_solution)) <= static_cast<size_t>(1));
+    // Per QuanpinDictionaryLeavesAnAlternativeSegmentationAtItsEarnedRankOnTheFirstPage below,
+    // merge_alternative_segmentations keeps an alternative already on the first page (< 5) at its
+    // natural frequency rank rather than pinning it above higher-weight primary readings.
+    REQUIRE(static_cast<size_t>(std::distance(xian_candidates.begin(), xian_solution)) < static_cast<size_t>(5));
 }
 
 TEST_CASE(QuanpinDictionaryRequiresCompletePrimarySegmentsBeforeTryingAlternatives)
