@@ -67,7 +67,11 @@ std::string SentenceStatus(const SentenceTranslation::Snapshot &snapshot, const 
     if (pending.request)
         return "正在翻译，完成后自动上屏；继续编辑可撤销，Ctrl+Enter 提交中文";
     if (snapshot.source != source || snapshot.status == SentenceTranslation::Status::Idle)
+    {
+        if (SentenceTranslation::detail::CountHanChars(source) < SentenceTranslation::detail::kMinAutoPreviewHanChars)
+            return "继续选词满 2 字自动预览；Enter 立即翻译，Ctrl+Enter 提交中文";
         return "空格只选中文；Enter 翻译整句，Ctrl+Enter 提交中文";
+    }
     switch (snapshot.status)
     {
     case SentenceTranslation::Status::Pending:
@@ -81,7 +85,7 @@ std::string SentenceStatus(const SentenceTranslation::Snapshot &snapshot, const 
     case SentenceTranslation::Status::TimedOut:
         return "翻译超时：Enter 重试，Ctrl+Enter 提交中文";
     case SentenceTranslation::Status::Offline:
-        return "无法连接翻译服务：Enter 重试，Ctrl+Enter 提交中文";
+        return "离线 · Enter 重试，Ctrl+Enter 提交中文";
     case SentenceTranslation::Status::Unconfigured:
         return "请在设置中配置接口与模型并测试连接；Ctrl+Enter 可提交中文";
     default:
@@ -146,17 +150,18 @@ bool SentenceModeForClient(uint64_t client_id)
         !ClientNegotiatedCompositionRestore(client_id) || !g_inputSession || g_english_input_mode ||
         event_listener_detail::IsSensitiveInputField())
         return false;
+    if (!HasSentenceText() && !SentenceTranslation::IsConfigured())
+        return false;
     const auto scheme = g_inputSession->current_scheme_type();
-    return (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin) &&
-           !event_listener_detail::IsSpecialModeCompositionActive(g_inputSession->get_pinyin_sequence_with_cases());
+    return scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin;
 }
 void SendSentenceTranslationState(uint64_t client_id, uint64_t activation_epoch)
 {
     if (!ClientNegotiatedSentenceTranslation(client_id))
         return;
     const auto scheme = GetConfiguredActiveInputScheme();
-    const bool enabled =
-        GetConfiguredSentenceTranslationEnabled() && (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
+    const bool enabled = GetConfiguredSentenceTranslationEnabled() && SentenceTranslation::IsConfigured() &&
+                         (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
     const std::wstring payload = enabled ? L"1" : L"0";
     if (activation_epoch != 0)
         SendToTsfWorkerThreadClientViaNamedpipe(client_id, activation_epoch,
@@ -205,7 +210,7 @@ bool RefreshSentenceTranslationPreview()
     // Keep a live page while only selected Chinese remains. Its row cannot commit:
     // all Space/digit/mouse selection paths return HoldSentenceComposition.
     auto &ui = Global::candidate_ui;
-    ui.set_items({WordItem{std::string{}, "整句编辑中", 0, CandidateSource::Fallback}});
+    ui.set_items({WordItem{std::string{}, "整句编辑中", 0, CandidateSource::Generated}});
     ui.page_index = 0;
     ui.selected_index_in_page = 0;
     RefreshCandidatePageUi(true);
@@ -214,8 +219,7 @@ bool RefreshSentenceTranslationPreview()
 bool AccumulateSentenceCandidate(const WordItem &item, uint64_t client_id, uint64_t activation_epoch)
 {
     if (!SentenceModeForClient(client_id) || !g_inputSession ||
-        g_inputSession->get_pinyin_sequence_with_cases().empty() || item.word.empty() ||
-        item.scheme == SchemeType::JapaneseRomaji)
+        g_inputSession->get_pinyin_sequence_with_cases().empty() || item.word.empty())
         return false;
     auto &composition = GlobalIme::composition;
     const std::string word = CandidateTextForOutput(item.word);
@@ -248,9 +252,7 @@ bool AccumulateSentenceCandidate(const WordItem &item, uint64_t client_id, uint6
     composition.shuangpin_forms_source.clear();
     composition.caret_position = composition.raw_input_with_cases.size();
     PublishCandidateUiOwner(client_id, activation_epoch);
-    UpdateCloudInput("");
     UpdateEnglishInput("");
-    UpdateAiInput("");
     UpdateSentenceTranslationPreview();
     if (composition.raw_input_with_cases.empty())
         RefreshSentenceTranslationPreview();
@@ -271,6 +273,7 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
     const auto chinese = CandidateTextForOutput(GlobalIme::composition.creating_word.word);
     if (force_chinese || !IsEnglishOutputEnabled())
     {
+        SentenceTranslation::Cancel();
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
         Global::candidate_ui.selected_text = string_to_wstring(chinese);
         return;

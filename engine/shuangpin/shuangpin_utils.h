@@ -37,7 +37,4 @@ class ShuangpinUtil
     static bool is_all_complete_pinyin(std::string pure_pinyin, std::string seg_pinyin);
     static std::string convert_seg_shuangpin_to_seg_complete_pinyin(
         std::string seg_shangpin, const ShuangpinProfile &profile = GetXiaoheShuangpinProfile());
-
-    static bool IsFullHelpMode(std::string pinyin, const ShuangpinProfile &profile = GetXiaoheShuangpinProfile());
-    static std::string GetFullHelpCodes(std::string pinyin);
 };

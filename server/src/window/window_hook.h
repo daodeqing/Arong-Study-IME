@@ -7,7 +7,6 @@ inline HHOOK g_mouseHook = NULL;
 
 constexpr UINT WM_APP_REQUEST_SHUTDOWN = WM_APP + 10;
 constexpr UINT WM_APP_REQUEST_RESTART = WM_APP + 11;
-constexpr UINT WM_APP_OPEN_KEYBOARD_PANEL = WM_APP + 12;
 constexpr UINT WM_APP_DISMISS_TRAY_MENU = WM_APP + 13;
 
 void InitServerCapsLockState();

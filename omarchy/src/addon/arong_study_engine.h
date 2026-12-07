@@ -87,6 +87,9 @@ public:
     const Config &CurrentConfig() const noexcept {
         return config_;
     }
+    bool IsSentenceModeActive() const noexcept {
+        return config_.sentence_translation && IsUsableApiConfig(config_);
+    }
 
     void SelectCandidate(fcitx::InputContext *ic, std::size_t index);
 
@@ -103,6 +106,7 @@ private:
     void InvalidateActiveTranslations();
     void ApplySentenceAction(fcitx::InputContext *ic, ArongStudyState *state, const SentenceAction &action,
                              bool keep_candidates = false);
+    void MaybeScheduleSpeculativePreview(fcitx::InputContext *ic, ArongStudyState *state);
     bool FlushRemainingPinyinToSentence(fcitx::InputContext *ic, ArongStudyState *state);
     void ArmWatchdog(fcitx::InputContext *ic, ArongStudyState *state, std::uint64_t request_id);
     void OnWatchdogTimeout(fcitx::InputContext *ic, std::uint64_t request_id);

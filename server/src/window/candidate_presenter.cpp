@@ -28,7 +28,6 @@
 #include "msimeui/Theme.h"
 #include "msimeui/Window.h"
 
-#include "engine/common/helpcode_utils.h"
 #include "engine/core/scheme_type.h"
 #include "engine/core/word_item.h"
 
@@ -108,21 +107,6 @@ constexpr float kStickyCardShrinkRatio = 0.7f;
 float StickyCardExtent(float kept, float natural)
 {
     return natural >= kept || natural < kept * kStickyCardShrinkRatio ? natural : kept;
-}
-
-// 候选窗 HWND 上的动图帧定时器。宿主自己的定时器编号见 ime_windows_internal.h（2–14），这里避开它们。
-constexpr UINT_PTR kCandidateAnimationTimerId = 0x0A11;
-
-// 系统「显示动画」关闭（设置 → 辅助功能 → 视觉效果 → 动画效果）时只显示动图首帧，与浏览器的
-// prefers-reduced-motion 同一个开关。读不到时按开启处理。
-bool SystemAnimationsEnabled()
-{
-    BOOL enabled = TRUE;
-    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0))
-    {
-        return true;
-    }
-    return enabled != FALSE;
 }
 
 // 系统「透明效果」（设置 → 个性化 → 颜色）。关掉时系统材质一律退回纯色，皮肤的亚克力也跟着退回不透明底色。
@@ -281,10 +265,7 @@ void CandidatePresenter::ApplySkin()
         return;
     }
     lastSkinFingerprint_ = skinKey;
-    // 换了皮肤：旧皮肤的动图不再续帧，新皮肤的动画从这一次显示重新起算。强制重载（重载代数变了）
-    // 也走到这里，丢掉已解码的图片，皮肤目录里换过的图才会重新读取。
-    StopAnimationFrames();
-    animationClockRunning_ = false;
+    // 换了皮肤或强制重载（重载代数变了）时丢掉已解码的图片，皮肤目录里换过的图才会重新读取。
     impl_->resources.ClearImageCaches();
 
     CandidateSkinScene::Settings settings;
@@ -319,7 +300,6 @@ void CandidatePresenter::ApplySkin()
     expandRowStepDip_ = result.expandRowStepDip;
     fitContent_ = result.fitContent;
     cardMinWidthDip_ = result.cardMinWidthDip;
-    skinAnimates_ = result.skinAnimates;
     backdropActive_ = result.backdropActive;
     backdropRadiusDip_ = tokens.radius;
     if (backdropActive_)
@@ -388,11 +368,25 @@ std::uint64_t CandidatePresenter::FillItemsFromUi()
         for (const auto &view : page->page_views)
             if (!view.learning_notes.empty())
                 text += string_to_wstring(view.learning_notes);
+        const bool fixedVocabSlot = GetConfiguredSentenceVocabularyEnabled() && !page->sentence_source.empty();
+        if (fixedVocabSlot && text.empty())
+        {
+            text = page->sentence_preview.empty() ? L"四六级词卡：等待译文…" : L"四六级词卡：当前译文无重点词";
+        }
         notes->SetText(text);
-        if (text.empty())
+        if (fixedVocabSlot && !page->sentence_preview_expanded)
+        {
+            const float noteFont = (std::max)(14.0f, static_cast<float>(GetConfiguredCandidateFontSize()) * 0.85f);
+            notes->SetHeight(noteFont * 1.45f + 6.0f);
+        }
+        else if (text.empty())
+        {
             notes->SetHeight(0.0f);
+        }
         else
+        {
             notes->ClearHeight();
+        }
     }
     impl_->list->SetSelectedIndex(static_cast<size_t>((std::max)(0, page->selected_index_in_page)));
     ignoreSelectionCallback_ = false;
@@ -951,7 +945,6 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     if (caret.y == Global::INVALID_Y)
     {
         CloseContextMenu(false);
-        StopAnimationFrames();
         SetCandidateHostCloaked(true);
         ::is_global_wnd_cand_shown = true;
         Global::SetCandidateWindowRenderedVisible(true);
@@ -960,13 +953,7 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     }
     CloseContextMenu(false);
     ApplySkin();
-    // Keep the typing surface still. Explicit candidate expansion can animate.
-    impl_->resources.SetAnimationsEnabled(expanded_ && skinAnimates_ && SystemAnimationsEnabled());
-    if (!animationClockRunning_)
-    {
-        impl_->resources.SetAnimationEpoch(msimeui::DeviceResources::AnimationClock::now());
-        animationClockRunning_ = true;
-    }
+    impl_->resources.SetAnimationsEnabled(false);
     std::wstring preedit;
     size_t caretIndex = 0;
     if (GetConfiguredCandidateWindowPreeditStyle() != "empty")
@@ -1049,8 +1036,10 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     const HalfScreenDipLimits limits = ApplyScaleToHalfScreenLimits(caret, scale.scale);
     const float maxW = limits.maxWidthDip > 1.0 ? static_cast<float>(limits.maxWidthDip) : 480.0f;
     const float maxH = limits.maxHeightDip > 1.0 ? static_cast<float>(limits.maxHeightDip) : 640.0f;
+    const float availableCardInner = (std::max)(1.0f, maxW - kShadowPadLeft - kShadowPadRight - 36.0f);
+    const float previewWidth = (std::clamp)(availableCardInner, (std::min)(260.0f, availableCardInner), 380.0f);
     if (sentenceVisible)
-        supplementary->SetWidth(std::clamp(maxW - kShadowPadLeft - kShadowPadRight - 36.0f, 1.0f, 380.0f));
+        supplementary->SetWidth(previewWidth);
     float widthDip = 0.0f;
     float heightDip = 0.0f;
     auto layoutRoot = [&]() {
@@ -1071,7 +1060,8 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     // carrying the old size over leaves blank rows at the bottom.
     if (impl_->card)
     {
-        impl_->card->SetMinWidth(cardMinWidthDip_);
+        impl_->card->SetMinWidth(sentenceVisible ? (std::max)(cardMinWidthDip_, previewWidth + 24.0f)
+                                                 : cardMinWidthDip_);
         impl_->card->ClearMinHeight();
     }
     layoutRoot();
@@ -1121,8 +1111,6 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     Global::SetCandidateWindowRenderedVisible(true);
     // 后续候选不够填满一屏时，不用等滚动就再要一批。
     RequestMoreExpandedIfNearEnd();
-    // PlaceAndShow presented while the host was still being placed; it is placed and shown only now.
-    ScheduleAnimationFrame();
     // PlaceAndShow paints synchronously, so the page is on screen now. Echo the generation of the
     // snapshot that was actually rendered (not the latest published one) so a pending digit/space
     // selection can settle against the same page the user is looking at.
@@ -1136,8 +1124,6 @@ void CandidatePresenter::Hide()
         return;
     }
     CloseContextMenu(false);
-    StopAnimationFrames();
-    animationClockRunning_ = false;
     ::is_global_wnd_cand_shown = false;
     Global::SetCandidateWindowRenderedVisible(false);
     hoverArmed_ = false;
@@ -1237,39 +1223,6 @@ void CandidatePresenter::Present()
         return;
     }
     impl_->resources.Present();
-    ScheduleAnimationFrame();
-}
-
-void CandidatePresenter::ScheduleAnimationFrame()
-{
-    if (!hwnd_ || !impl_ || !impl_->window)
-    {
-        return;
-    }
-    const msimeui::Scene *scene = impl_->window->GetScene();
-    const auto deadline = scene ? scene->GetNextFrameDeadline() : std::nullopt;
-    // While placing, PlaceAndShow presents and schedules once the host is visible; a hidden or
-    // parked host has nothing on screen to animate.
-    if (!deadline || placingHost_ || !::is_global_wnd_cand_shown || !IsWindowVisible(hwnd_))
-    {
-        StopAnimationFrames();
-        return;
-    }
-    const auto wait =
-        std::chrono::ceil<std::chrono::milliseconds>(*deadline - msimeui::DeviceResources::AnimationClock::now());
-    const UINT delay = static_cast<UINT>((std::clamp)(wait.count(), static_cast<long long>(USER_TIMER_MINIMUM),
-                                                      static_cast<long long>(USER_TIMER_MAXIMUM)));
-    // One shot per frame, replacing any pending one. A little slack lets Windows batch the wake-up
-    // with others without visibly changing the frame timing.
-    SetCoalescableTimer(hwnd_, kCandidateAnimationTimerId, delay, nullptr, (std::min)(delay / 10U, 8U));
-}
-
-void CandidatePresenter::StopAnimationFrames()
-{
-    if (hwnd_)
-    {
-        KillTimer(hwnd_, kCandidateAnimationTimerId);
-    }
 }
 
 void CandidatePresenter::PresentEmptyFrame()
@@ -1352,18 +1305,6 @@ bool CandidatePresenter::HandleMessage(UINT message, WPARAM wParam, LPARAM lPara
     switch (message)
     {
     case WM_ERASEBKGND:
-        return true;
-    case WM_TIMER:
-        if (wParam != kCandidateAnimationTimerId)
-        {
-            return false;
-        }
-        // One-shot: the Present below schedules the next frame if anything still animates.
-        StopAnimationFrames();
-        if (::is_global_wnd_cand_shown && !placingHost_)
-        {
-            Present();
-        }
         return true;
     case WM_PAINT: {
         PAINTSTRUCT ps{};

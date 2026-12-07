@@ -169,4 +169,73 @@ std::string wstring_to_string(const std::wstring &wstr)
     }
     return result;
 }
+
+namespace
+{
+bool is_han_code_point(std::uint32_t code_point)
+{
+    return code_point == 0x3007 || (code_point >= 0x3400 && code_point <= 0x4DBF) ||
+           (code_point >= 0x4E00 && code_point <= 0x9FFF) || (code_point >= 0xF900 && code_point <= 0xFAFF) ||
+           (code_point >= 0x20000 && code_point <= 0x2FA1F) || (code_point >= 0x30000 && code_point <= 0x323AF);
+}
+} // namespace
+
+std::string get_first_han_char(const std::string &words)
+{
+    std::size_t index = 0;
+    while (index < words.size())
+    {
+        const std::size_t start = index;
+        const std::uint32_t code_point = next_utf8_code_point(words, index);
+        if (is_han_code_point(code_point))
+        {
+            return words.substr(start, index - start);
+        }
+    }
+    return "";
+}
+
+std::string get_last_han_char(const std::string &words)
+{
+    std::size_t index = 0;
+    std::size_t last_start = 0;
+    std::size_t last_len = 0;
+    while (index < words.size())
+    {
+        const std::size_t start = index;
+        const std::uint32_t code_point = next_utf8_code_point(words, index);
+        if (is_han_code_point(code_point))
+        {
+            last_start = start;
+            last_len = index - start;
+        }
+    }
+    return last_len > 0 ? words.substr(last_start, last_len) : "";
+}
+
+std::string::size_type count_han_chars(const std::string &words)
+{
+    std::size_t index = 0;
+    std::size_t cnt = 0;
+    while (index < words.size())
+    {
+        if (is_han_code_point(next_utf8_code_point(words, index)))
+        {
+            ++cnt;
+        }
+    }
+    return cnt;
+}
+
+std::string::size_type count_utf8_chars(const std::string &text)
+{
+    std::size_t index = 0;
+    std::size_t cnt = 0;
+    while (index < text.size())
+    {
+        (void)next_utf8_code_point(text, index);
+        ++cnt;
+    }
+    return cnt;
+}
 } // namespace CommonUtils

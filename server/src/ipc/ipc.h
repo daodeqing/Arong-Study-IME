@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ipc_protocol_limits.h"
-#include "voice_composition_pipe.h"
 
 #include <Windows.h>
 #include <cstddef>
@@ -95,8 +94,6 @@ int CloseNamedPipe();
 HANDLE CreateMainNamedPipeInstance();
 HANDLE CreateAuxNamedPipeInstance();
 HANDLE CreateTsfDiagnosticNamedPipeInstance();
-// Session-suffixed statistics channel; the TSF DLL is the only client.
-HANDLE CreateStatsNamedPipeInstance();
 HANDLE CreateToTsfNamedPipeInstance();
 HANDLE CreateToTsfWorkerThreadNamedPipeInstance();
 int OpenToTsfNamedPipe();
@@ -189,10 +186,6 @@ struct WorkerPipeNotification
 };
 bool SendToTsfWorkerThreadNotificationsViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, bool require_active,
                                                     const std::vector<WorkerPipeNotification> &notifications);
-// Full-snapshot voice composition. Frames are written under one worker lock so
-// the TIP can assemble them before touching ITfComposition.
-bool SendVoiceCompositionToTsfWorker(uint64_t client_id, uint64_t activation_epoch, UINT msg_type,
-                                     const std::wstring &text);
 void SendToTsfViaNamedpipe(UINT msg_type, const std::wstring &pipeData);
 void SendToTsfWorkerThreadViaNamedpipe(UINT msg_type, const std::wstring &pipeData);
 // Config-style notifications must reach every connected TIP, not only the
@@ -201,10 +194,6 @@ void BroadcastToTsfWorkerThreadViaNamedpipe(UINT msg_type, const std::wstring &p
                                             uint64_t excluded_client_id = 0);
 // Sends active language and scheme-dependent key policies without reloading a session.
 void BroadcastConfiguredInputModeState(uint64_t excluded_input_mode_client_id = 0);
-// TrilingualCycleChanged goes only to clients that negotiated TrilingualCycle.
-// A non-zero activation_epoch also requires that activation to be current.
-bool SendTrilingualCycleState(uint64_t client_id, uint64_t activation_epoch = 0);
-void BroadcastTrilingualCycleState();
 void BroadcastSentenceTranslationState();
 
 namespace Global

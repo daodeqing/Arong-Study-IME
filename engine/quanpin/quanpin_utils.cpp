@@ -2,7 +2,6 @@
 #include "quanpin_query.h"
 
 #include "autocorrect_table.h"
-#include "../common/helpcode_utils.h"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -537,85 +536,6 @@ std::string canonical_umlaut_spelling(std::string syllable)
         syllable[1] = 'v';
     }
     return syllable;
-}
-
-std::string to_google_spelling(const std::string &segmentation)
-{
-    // canonical_umlaut_spelling 把 ü 的两种写法归到词库存的那一种
-    // （l/n 后面写 v：lve、nve）。Google 的两个解码器要的正好是另一种：本地
-    // googlepinyinime-rev 的音节表来自 rawdict_utf16_65105_freq.txt，里面只有
-    // nue/lue 和 nv/lv，没有 nve/lve，splparser 也不做 v→ü 转写；inputtools 云输入
-    // 表现一致。把 nve'dai'dong'wu 原样送过去，nve 会被拆成 nv + e，「虐待动物」
-    // 于是变成「女蛾黛动物」。j/q/x/y 后面它们同样只认 u 写法（ju、jue）。
-    //
-    // 按音节整体替换，认不出的原样透传：手打分隔符切出来的块可能不止一个音节，
-    // 那种块交给解码器自己再切。
-    const auto &valid_pinyin = intact_pinyin_set();
-
-    std::string result;
-    result.reserve(segmentation.size());
-    size_t chunk_start = 0;
-    while (true)
-    {
-        const size_t separator = segmentation.find('\'', chunk_start);
-        const size_t chunk_end = separator == std::string::npos ? segmentation.size() : separator;
-        std::string chunk = segmentation.substr(chunk_start, chunk_end - chunk_start);
-        if (valid_pinyin.count(chunk))
-        {
-            chunk = canonical_umlaut_spelling(std::move(chunk));
-            if (chunk == "nve" || chunk == "lve")
-            {
-                chunk[1] = 'u';
-            }
-        }
-        result += chunk;
-        if (separator == std::string::npos)
-        {
-            break;
-        }
-        result += '\'';
-        chunk_start = separator + 1;
-    }
-    return result;
-}
-
-size_t detect_active_helpcode_length(const std::string &raw_input, const std::string &raw_input_with_cases)
-{
-    const auto &input_with_cases = raw_input_with_cases.empty() ? raw_input : raw_input_with_cases;
-    if (HelpcodeUtils::is_quanpin_double_help_mode(input_with_cases) && raw_input.size() >= 2 &&
-        is_complete_pinyin_input(raw_input.substr(0, raw_input.size() - 2)))
-    {
-        return 2;
-    }
-
-    if (HelpcodeUtils::is_quanpin_single_help_mode(input_with_cases) && !raw_input.empty() &&
-        is_complete_pinyin_input(raw_input.substr(0, raw_input.size() - 1)))
-    {
-        return 1;
-    }
-
-    return 0;
-}
-
-std::string strip_active_helpcodes(const std::string &raw_input, const std::string &raw_input_with_cases)
-{
-    const size_t helpcode_length = detect_active_helpcode_length(raw_input, raw_input_with_cases);
-    if (helpcode_length == 0 || raw_input.size() < helpcode_length)
-    {
-        return raw_input;
-    }
-    return raw_input.substr(0, raw_input.size() - helpcode_length);
-}
-
-std::string strip_active_helpcodes_with_cases(const std::string &raw_input, const std::string &raw_input_with_cases)
-{
-    const auto &input_with_cases = raw_input_with_cases.empty() ? raw_input : raw_input_with_cases;
-    const size_t helpcode_length = detect_active_helpcode_length(raw_input, raw_input_with_cases);
-    if (helpcode_length == 0 || input_with_cases.size() < helpcode_length)
-    {
-        return input_with_cases;
-    }
-    return input_with_cases.substr(0, input_with_cases.size() - helpcode_length);
 }
 
 std::vector<Segments> sparse_pinyin_fallback_segments(const Segments &segments)

@@ -101,24 +101,18 @@ struct PageInfo
     PageFactory build;
 };
 
-// Sidebar order, as in partials/sidebar.html except that 输入 now comes before 外观. The
-// first entry is the page the window opens on.
+// Sidebar order. The first entry is the page the window opens on.
 const std::vector<PageInfo> &Pages();
 
-VisualPtr BuildAppearancePage(PageContext &context);
-VisualPtr BuildInputPage(PageContext &context);
-VisualPtr BuildHelpcodePage(PageContext &context);
-VisualPtr BuildShortcutPage(PageContext &context);
-VisualPtr BuildDictionaryPage(PageContext &context);
-VisualPtr BuildSkinPage(PageContext &context);
-VisualPtr BuildVoicePage(PageContext &context);
-VisualPtr BuildScreenKeyboardPage(PageContext &context);
-VisualPtr BuildHandwritingPage(PageContext &context);
-VisualPtr BuildToolsPage(PageContext &context);
 VisualPtr BuildAiPage(PageContext &context);
-VisualPtr BuildFloatingToolbarPage(PageContext &context);
-VisualPtr BuildStatsPage(PageContext &context);
-VisualPtr BuildHelpPage(PageContext &context);
+VisualPtr BuildInputPage(PageContext &context);
+VisualPtr BuildAppearancePage(PageContext &context);
+VisualPtr BuildDictionaryPage(PageContext &context);
 VisualPtr BuildAboutPage(PageContext &context);
-VisualPtr BuildFeedbackPage(PageContext &context);
+
+// Section builders embedded inside the top-level pages above.
+VisualPtr BuildShortcutPage(PageContext &context);
+VisualPtr BuildSkinPage(PageContext &context);
+VisualPtr BuildFloatingToolbarPage(PageContext &context);
+VisualPtr BuildHelpPage(PageContext &context);
 } // namespace native_settings

@@ -237,8 +237,6 @@ int main(int argc, char **argv)
     size_t pressure_mb = 0;
     int cpu_load_threads = 0;
     bool purge_standby = false;
-    bool octagram = false;
-    std::string model_override;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -263,14 +261,6 @@ int main(int argc, char **argv)
         {
             purge_standby = true;
         }
-        else if (arg == "octagram")
-        {
-            octagram = true;
-        }
-        else if (arg.rfind("model=", 0) == 0)
-        {
-            model_override = arg.substr(6);
-        }
         else
         {
             repeats = (std::max)(1, std::atoi(argv[i]));
@@ -279,37 +269,12 @@ int main(int argc, char **argv)
 
     SentenceAssociationOptions options;
     options.word_lattice = true;
-    options.google = true;
-    options.neural_keyboard = true;
-    options.neural_desktop_model = metasequoia::path_to_utf8(
-        metasequoia::RuntimePaths::legacy().resource(metasequoia::assets::neural_model_desktop));
-    // 与出厂默认一致：octagram 默认关（config.default.toml 的 sentence_collocation_enabled=false），
-    // 写 octagram 或给 model= 时才挂上模型，用来单独量那 390MB 映射的成本。
-    std::filesystem::path collocation;
-    if (!model_override.empty())
-    {
-        collocation = model_override;
-    }
-    else if (const char *env_model = std::getenv("METASEQUOIA_IME_TEST_COLLOCATION_MODEL"))
-    {
-        collocation = env_model;
-    }
-    else
-    {
-        collocation = metasequoia::data_directory() / "models" / "wanxiang-lts-zh-hans" / "wanxiang-lts-zh-hans.gram";
-    }
-    if (octagram && std::filesystem::exists(collocation))
-    {
-        options.collocation_rerank = true;
-        options.collocation_model = metasequoia::path_to_utf8(collocation);
-    }
 
     std::printf("data dir      : %s\n", metasequoia::path_to_utf8(metasequoia::data_directory()).c_str());
     std::printf("repeats       : %d\n", repeats);
     std::printf("trim-every    : %d (0 = 不裁剪工作集)\n", trim_every);
     std::printf("pressure      : %zu MB\n", pressure_mb);
     std::printf("cpu-load      : %d threads\n", cpu_load_threads);
-    std::printf("octagram      : %s\n", options.collocation_model.empty() ? "off" : options.collocation_model.c_str());
     if (purge_standby)
     {
         const std::string result = purge_standby_list();

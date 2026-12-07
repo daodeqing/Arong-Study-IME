@@ -2,8 +2,8 @@ Metasequoia IME for Windows - Third-Party Notices
 =================================================
 
 The installer ships the TSF text service, the Server process and its helper
-executables, the settings window's image assets, and the dictionary and helpcode
-data. Every binary in it statically links the input engine in engine/, which is
+executables, the settings window's image assets, and the slim dictionary data.
+Every binary in it statically links the input engine in engine/, which is
 licensed under the GNU General Public License version 3, so the product as a
 whole is distributed under the GPLv3; see the LICENSE file for its full text.
 
@@ -15,14 +15,12 @@ Third-party components in the installed product
 -----------------------------------------------
 
 The TSF text service is built against the static vcpkg triplet, so what it uses
-is compiled into MetasequoiaImeTsf.dll. The Server is built against the dynamic
+is compiled into ArongStudyImeTsf.dll. The Server is built against the dynamic
 triplet and the installer copies its whole build output, so the Server's
 dependencies are installed beside it as DLLs rather than linked into it.
 
   input engine            GPL-3.0       engine/ in this repository
   msimeui                 GPL-3.0       ui/ in this repository
-  googlepinyinime-rev     Apache-2.0    https://github.com/metasequoiaime/Google-PinyinIME-Rev
-  OpenCC                  Apache-2.0    https://github.com/byvoid/opencc
   cpp-pinyin              Apache-2.0    https://github.com/wolfgitpr/cpp-pinyin
   kenlm                   LGPL-2.1+     https://github.com/kpu/kenlm
   utfcpp                  BSL-1.0       https://github.com/nemtrif/utfcpp
@@ -34,7 +32,6 @@ dependencies are installed beside it as DLLs rather than linked into it.
   zlib                    zlib          https://github.com/madler/zlib
   SQLite                  public domain https://www.sqlite.org/
   Boost                   BSL-1.0       https://www.boost.org/
-  miniaudio               MIT-0         https://github.com/mackron/miniaudio
 
 Interface resources
 -------------------
@@ -52,7 +49,7 @@ same license as the rest of it.
 The input engine, the msimeui GUI framework and the settings window's image
 assets are all parts of this project and are licensed under the GNU General
 Public License version 3. Its full text is reproduced in the LICENSE file at the
-root of this repository and is not duplicated here. All three are directories of
+root of the repository and is not duplicated here. All three are directories of
 this repository rather than separate projects; the GUI framework was MSIME-UI
 and the engine was MSIME-Engine, until those repositories were archived or, in
 the engine's case, imported and specialized for Windows. See engine/UPSTREAM.md.
@@ -61,19 +58,13 @@ Sources:
   engine/, ui/ and server/assets/settings/ in this repository
 
 ------------------------------------------------------------------------------
-2. googlepinyinime-rev, OpenCC and cpp-pinyin - Apache License 2.0
+2. cpp-pinyin - Apache License 2.0
 ------------------------------------------------------------------------------
 
-googlepinyinime-rev is a continuation of the Google Pinyin IME sources; the files
-under googlepinyinime-rev/src/share are compiled into the engine. OpenCC provides
-the Simplified and Traditional Chinese conversion the Server performs on output.
-cpp-pinyin provides Han-to-pinyin conversion used by the Server.
-
-All three are distributed under the Apache License 2.0, reproduced once below.
+cpp-pinyin provides Han-to-pinyin conversion used by the Server and is distributed
+under the Apache License 2.0, reproduced below.
 
 Sources:
-  https://github.com/metasequoiaime/Google-PinyinIME-Rev
-  https://github.com/byvoid/opencc
   https://github.com/wolfgitpr/cpp-pinyin
 
                                  Apache License
@@ -534,36 +525,7 @@ SQLite is in the public domain. Its authors have dedicated the code to the
 public domain and it carries no copyright claim; see https://www.sqlite.org/copyright.html.
 
 ------------------------------------------------------------------------------
-12. miniaudio - MIT No Attribution
-------------------------------------------------------------------------------
-
-Audio capture and playback for the voice input feature. The Server used to vendor its own copy of
-the single header; it now builds against the one vendored at
-engine/voice/third_party/miniaudio, so there is a single copy in the tree.
-Either way its code is compiled into the Server and redistributed in the installer. Its author
-offers a choice of the Unlicense or MIT-0; MIT-0 is taken here and reproduced below.
-
-Source: https://github.com/mackron/miniaudio
-
-Copyright 2025 David Reid
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-of the Software, and to permit persons to whom the Software is furnished to do
-so.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-------------------------------------------------------------------------------
-13. kenlm - GNU Lesser General Public License version 2.1
+12. kenlm - GNU Lesser General Public License version 2.1
 ------------------------------------------------------------------------------
 
 The n-gram query engine that scores whole-sentence candidates. Its query subset
@@ -1094,73 +1056,36 @@ That's all there is to it!
 Bundled data files
 ------------------------------------------------------------------------------
 
-The installer writes dictionary and helpcode data from these sources:
+The installer writes slim dictionary, language-model, and CET vocabulary data
+from these sources:
 
   dictionaries              downloaded at build time from the dict-* release
                             pinned in product-lock.json
-  helpcodes                 engine/helpcode/ in this repository
   language model            converted at build time from the libime ARPA corpus
                             pinned in language-model/lock.json
-  pinyin decoder dictionary engine/googlepinyinime-rev/data/ in this repository,
-                            under that component's own terms (see above)
-  (originally the archived MSIME-Dict and MSIME-HelpCode; the upstream
-   attribution below is retained)
+  CET vocabulary            compiled at build time from server/assets/vocabulary/cet.json
+                            into zero-copy mmap assets/vocabulary/cet.bin
 
-Installed as msime.db, others.db, english.db, dict_japanese.dat, sc.lm,
-dict_pinyin.dat, pinyin.txt, helpcodes/*.txt and radical/decomposition.txt
-under the application data directory.
+Installed as msime.db, english.db, sc.lm, assets/vocabulary/cet.bin, and
+assets/vocabulary/ECDICT-LICENSE.txt under the application data directory.
 
-The sources do not declare a license of their own, because most of their content
-is not their own work. They aggregate word lists and code tables from upstream
-projects. The upstream terms, which travel with the data, are as follows.
+Upstream sources of msime.db, english.db, and cet.bin:
 
-Sources of msime.db, others.db and english.db:
-
-  rime-ice                GPL-3.0    https://github.com/iDvel/rime-ice
-  CustomPinyinDictionary  none       https://github.com/wuhgit/CustomPinyinDictionary
-  pinyin-data             MIT        https://github.com/mozillazg/pinyin-data
-  rime-wubi86-jidian      Apache-2.0 https://github.com/KyleBing/rime-wubi86-jidian
-  rime-jp_sela            none       https://github.com/Selaube/rime-jp_sela
-  rime_kaomoji_dict       MIT        https://github.com/aoguai/rime_kaomoji_dict
+  rime-frost              GPL-3.0    https://github.com/gaboolic/rime-frost
+  THUOCL (THUOCL_IT)      MIT        https://github.com/thunlp/THUOCL
   ECDICT                  MIT        https://github.com/skywind3000/ECDICT
-  Windows-classic-samples MIT        https://github.com/microsoft/Windows-classic-samples
-  Google count_1w         see source https://www.norvig.com/ngrams/count_1w.txt
-  OALD word forms         none       extracted headword list; rights with the dictionary's publisher
-  rime-wanxiang           CC-BY-4.0  https://github.com/amzxyz/rime-wanxiang
-  typst/codex             Apache-2.0 https://github.com/typst/codex
-  rime-prelude            LGPL-3.0   https://github.com/rime/rime-prelude
-
-The symbol tables in others.db (symbol_catalog and symbol_code, used by the emoji panel, S mode and mixed symbol candidates) are built from wanxiang_symbols.yaml and lua/data/codex_sym.txt of rime-wanxiang v18.0.16, copyright amzxyz and contributors, licensed under Creative Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/). The data was changed: only the symbol groups are kept, the emoji, periodic table and XCompose sections are left out, symbols that Windows' bundled fonts cannot display are removed, and the groups are regrouped under Chinese headings and keyed for typing. wanxiang_symbols.yaml started as Rime's symbols.yaml from rime-prelude; codex_sym.txt was generated by rime-wanxiang from the symbol names of typst/codex.
-
-The Chinese tables that msime.db is built from (cn/BaseDictAllV1Part1.txt and cn/BaseDictAllV1Part2.txt) merge rime-ice with CustomPinyinDictionary. rime-ice is licensed under the GNU General Public License version 3, which is the same license this project is distributed under, so its terms are satisfied by the distribution as a whole; this notice serves as its attribution, and its source remains available at the URL above.
-
-sc.lm is the Simplified Chinese trigram language model distributed with libime, converted from its ARPA form by kenlm's build_binary. It is copyright 2022~2026 CSSlayer and licensed under the GNU Lesser General Public License version 2.1 or later; that text is the one reproduced in section 13 below. Its notice is installed beside the model as libime-lm-NOTICE.md.
-
+  SCOWL (Aspell en)       BSD-like   http://wordlist.aspell.net/ (Copyright bundled in english.db:source_notices)
   libime                  LGPL-2.1+  https://github.com/fcitx/libime
 
-dict_japanese.dat is a Viterbi model built from the Mozc open source dictionary. The notice that dictionary ships with, which itself carries the IPAdic and Okinawa dictionary terms, is installed beside the model as MOZC_DICTIONARY_LICENSE.txt and is not duplicated here.
+rime-frost (based on rime-ice / Simplified Chinese pinyin dictionaries) is
+licensed under the GNU General Public License version 3, matching this project's
+license. Its source remains available at the URL above.
 
-  Mozc open source dictionary  https://github.com/google/mozc
+THUOCL_IT (Tsinghua University Open Chinese Lexicon - IT subset) and ECDICT are
+licensed under the MIT License; ECDICT-LICENSE.txt is installed beside cet.bin.
 
-Sources of helpcodes/*.txt, via MSIME-HelpCode:
-
-  helpcode.txt                    lantian      蓝天小雨点 helpcode scheme
-  zrm_helpcode_big_unique.txt     ziranma      自然码, derived from
-                                               https://github.com/copperay/ZRM_Aux-code
-  shouyou2_0_helpcode.txt         shouyou2_0   首右 2.0 helpcode scheme
-  shouyouplus_helpcode.txt        shouyouplus  首右 plus helpcode scheme
-  xiaohe_helpcode.txt             xiaohe       小鹤 shape-code scheme
-  jiajia_helpcode.txt             jiajia       加加辅助码, aligned with the helpcode table
-                                               embedded in the commercial 拼音加加 5.x
-                                               installer (fzm.bin); not an official
-                                               拼音加加 table
-
-Sources of radical/decomposition.txt, the U-mode radical-reverse-lookup table:
-
-  rime-radical-pinyin  GPL-3.0  https://github.com/mirtlecn/rime-radical-pinyin
-                               its decomposition data aggregates chaizi
-                               (CC-BY-3.0), CHISE (GPL-2.0-or-later) and
-                               yi-bai/ids (MIT); the converted table keeps the
-                               GPL-3.0 terms
-
-Unresolved: CustomPinyinDictionary, rime-jp_sela and ZRM_Aux-code publish no license; the English word list in english.db includes word forms extracted from a commercial dictionary, whose rights belong to its publisher; and the helpcode tables reproduce input schemes whose rights belong to their respective authors. jiajia_helpcode.txt additionally aligns its codes with a data table extracted from the commercial 拼音加加 5.x installer. Redistributors who need an explicit grant for those parts should raise it with the Metasequoia IME maintainers rather than assume one. This notice will be updated as those terms are clarified.
+sc.lm is the Simplified Chinese trigram language model distributed with libime,
+converted from its ARPA form by kenlm's build_binary. It is copyright 2022~2026
+CSSlayer and licensed under the GNU Lesser General Public License version 2.1 or
+later (reproduced in section 12 above). Its notice is installed beside the
+model as libime-lm-NOTICE.md.

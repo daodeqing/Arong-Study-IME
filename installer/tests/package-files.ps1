@@ -30,23 +30,18 @@ try {
         'server/assets/config/config.toml',
         'server/src/resource/MetasequoiaIME.ico',
         'windows/image/msime.ico',
-        'engine/helpcode/helpcodes/helpcode.txt',
-        'engine/radical/decomposition.txt',
-        'engine/googlepinyinime-rev/data/dict_pinyin.dat',
         'MetasequoiaImeDict/out/msime.db',
-        'MetasequoiaImeDict/out/others.db',
-        'MetasequoiaImeDict/out/dict_japanese.dat',
-        'MetasequoiaImeDict/source/mozc_dictionary_oss/README.txt',
         'language-model/sc.lm',
         'language-model/NOTICE.md',
-        'neural-model/sentence-model-desktop.safetensors',
-        'neural-model/sentence-model.safetensors',
-        'neural-model/NOTICE.md',
         'server/assets/settings/arrow.svg',
         'server/assets/settings/sidebar/about.svg',
         'skins/default/fluent/skin.toml',
         'skins/default/canvas/skin.toml'
     )) { Write-Fixture $file }
+    New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'omarchy/scripts') | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot '../../omarchy/scripts/build_cet_bin.py') (Join-Path $fixture 'omarchy/scripts/build_cet_bin.py')
+    Write-Fixture 'server/assets/vocabulary/cet.json' '{"schema":1,"entries":[{"word":"environment","level":"CET4","phonetic":"in-vai-ren-ment","pos":"n.","gloss":"环境","forms":["environments"]}]}'
+    Write-Fixture 'server/assets/vocabulary/ECDICT-LICENSE.txt' 'MIT'
     Write-Fixture 'skins/demo-skin/skin.toml' "schema_version = 1`nid = `"demo-skin`"`n"
     Write-Fixture 'skins/demo-skin/assets/background.png' 'png'
     Write-Fixture 'skins/unverified/skin.toml' "schema_version = 1`nid = `"unverified`"`n[license]`nassets = `"UNVERIFIED-DEMO-ONLY`"`n"
@@ -57,17 +52,19 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Failed to create packaging fixture' }
     & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -TargetVersion '2026.9.1' -IncludeSymbols
     foreach ($file in @('app_data/assets/settings/arrow.svg', 'app_data/assets/settings/sidebar/about.svg',
+                         'app_data/assets/vocabulary/cet.bin', 'app_data/assets/vocabulary/ECDICT-LICENSE.txt',
                          'app_data/dictionary-manifest.json',
-                         'app_data/sc.lm', 'app_data/libime-lm-NOTICE.md', 'app_data/dict_pinyin.dat',
-                         'app_data/sentence-model.safetensors', 'app_data/chinese-ime-lm-NOTICE.md',
+                         'app_data/sc.lm', 'app_data/libime-lm-NOTICE.md',
                          'tsf_dll/32/ArongStudyImeTsf.dll', 'tsf_dll/32/ArongStudyImeTsf.pdb',
                          'tsf_dll/64/ArongStudyImeTsf.dll', 'tsf_dll/64/ArongStudyImeTsf.pdb',
                          'server_exe/ArongStudyImeServer.pdb',
                          'server_exe/ArongStudyImeDictionaryReplay.pdb',
-                         'app_data/helpcodes/helpcode.txt', 'app_data/radical/decomposition.txt',
                          'default_skins/fluent/skin.toml',
                          'THIRD_PARTY_NOTICES.txt', 'LICENSE.txt', 'ArongStudyImeTip.ico')) {
         if (-not (Test-Path (Join-Path $installer $file))) { throw "Missing packaged file: $file" }
+    }
+    if (Test-Path (Join-Path $installer 'app_data/assets/vocabulary/cet.json')) {
+        throw 'Raw cet.json must not be staged alongside compiled cet.bin'
     }
     # 语言配置图标必须在 TSF DLL 的 regserver 之前装好：DLL 注册时才看得到它，否则又会把图标
     # 注册成随版本目录变化的 DLL 路径。32 位、64 位 DLL 各自找自己的上一级目录，两份都要有。
@@ -90,10 +87,6 @@ try {
     if ($issForIcon -notmatch '#define MyTsfRoot64\s+"\{sys\}\\IME\\' -or $issForIcon -notmatch '#define MyTsfRoot32\s+"\{syswow64\}\\IME\\') {
         throw 'MyTsfRoot32/MyTsfRoot64 must point into the system directories'
     }
-    # 神经整句效果档模型由设置页按需下载，仓库的 neural-model/ 里有它也不能进安装包。
-    if (Test-Path (Join-Path $installer 'app_data/sentence-model-desktop.safetensors')) {
-        throw 'The on-demand desktop neural model was packaged'
-    }
     # 内置皮肤清单落在数据目录的 skins 下，那是用户目录（外部皮肤也在里面），卸载时不能删；
     # 它若经 app_data 暂存，就得进 IsShippedAppDataItem 名单，卸载会把整个 skins 带走。
     if (Test-Path (Join-Path $installer 'app_data/skins')) { throw 'Default skin settings were staged under app_data' }
@@ -109,7 +102,7 @@ try {
     if ($issText -match 'bundled_skins|BackupChangedBundledSkins') {
         throw 'Installer must leave external skin directories alone'
     }
-    # 数据目录不整个归输入法时（旧版安装器把标记写进了用户原有的文件夹，#537），卸载只按
+    # 数据目录不归输入法单独所有时（旧版安装器把标记写进了用户原有的文件夹，#537），卸载只按
     # IsShippedAppDataItem 等名单删。包里新增了顶层条目而名单没跟上，卸载就会把它漏在用户目录里。
     $iss = [IO.File]::ReadAllText((Join-Path $installer 'msime_setup.iss'))
     $shippedBody = [regex]::Match($iss, '(?s)function IsShippedAppDataItem\(.*?\r?\nend;').Value
@@ -173,22 +166,6 @@ try {
     try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture } catch { $rejected = $_.Exception.Message -match 'sc\.lm' }
     if (-not $rejected) { throw 'Missing language model was accepted' }
     [IO.File]::WriteAllText($languageModelFixture, 'fixture')
-    # dict_pinyin.dat 同理：缺了它 im_open_decoder 返回 false，Google 那条 Fallback 整句
-    # 候选悄无声息地消失。它长期没被打包进去，测试却是绿的，因为测试用的是
-    # server/assets/tables 那份开发副本 —— 所以这条断言要盯的是安装包，不是数据目录。
-    $pinyinModelFixture = Join-Path $fixture 'engine/googlepinyinime-rev/data/dict_pinyin.dat'
-    Remove-Item $pinyinModelFixture -Force
-    $rejected = $false
-    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture } catch { $rejected = $_.Exception.Message -match 'dict_pinyin\.dat' }
-    if (-not $rejected) { throw 'Missing pinyin decoder model was accepted' }
-    [IO.File]::WriteAllText($pinyinModelFixture, 'fixture')
-    # 随包的神经整句速度档模型同理：缺文件时 shared_sentence_model 返回 nullptr，设置页开关能开但不出候选。
-    $neuralModelFixture = Join-Path $fixture 'neural-model/sentence-model.safetensors'
-    Remove-Item $neuralModelFixture -Force
-    $rejected = $false
-    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture } catch { $rejected = $_.Exception.Message -match 'safetensors' }
-    if (-not $rejected) { throw 'Missing neural sentence model was accepted' }
-    [IO.File]::WriteAllText($neuralModelFixture, 'fixture')
     Remove-Item (Join-Path $fixture 'server/assets/settings') -Recurse -Force
     $rejected = $false
     try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -TsfDirectory windows -ServerDirectory server -NoticesDirectory . } catch { $rejected = $_.Exception.Message -match '设置窗口图片资源' }

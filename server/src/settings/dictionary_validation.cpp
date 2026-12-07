@@ -1,92 +1,13 @@
 #include "dictionary_validation.h"
 
-#include "ipc/ipc_protocol_limits.h"
-#include "utils/common_utils.h"
 #include "engine/quanpin/quanpin_utils.h"
 
-#include <utf8.h>
 #include <algorithm>
 #include <cctype>
 #include <vector>
 
 namespace SettingsDictionary::Validation
 {
-namespace
-{
-// 五笔码表里一个字可能有多个 4 级全码（实测 468 个字）。取字典序第一个即可：
-// 全部 62662 条多字词条里，含「前 2 位互相冲突」的字的有 0 条，消歧是为不存在的问题写代码。
-const std::string &PreferredWubiCode(const WubiCharCodes &char_codes, const std::string &ch)
-{
-    static const std::string kEmpty;
-    const auto found = char_codes.find(ch);
-    return found == char_codes.end() ? kEmpty : found->second;
-}
-} // namespace
-
-std::string ComposeWubiPhraseCode(const std::string &word, const WubiCharCodes &char_codes)
-{
-    if (word.empty())
-        return {};
-
-    // 按码位切分，不能按字节：扩展区汉字一个码位 3~4 字节，按字节切会切出半个字。
-    // utf8::next 按引用推进 it 并返回码位，所以要先记下起点再取 [start, it) 这一段。
-    std::vector<std::string> chars;
-    try
-    {
-        auto it = word.begin();
-        while (it != word.end())
-        {
-            const auto start = it;
-            utf8::next(it, word.end());
-            chars.emplace_back(start, it);
-        }
-    }
-    catch (...)
-    {
-        return {};
-    }
-
-    std::string code;
-    const auto take = [&](size_t index, size_t width) {
-        const std::string &full = PreferredWubiCode(char_codes, chars[index]);
-        if (full.empty())
-            return false;
-        // 多字词要求该位恰好取到 width 个字母。取不满说明码表里这个字的码太短，硬拼会
-        // 得到一个短一位的 key——它能查得到、能上屏，但永远凑不满 has_complete_code()
-        // 要求的 4 位。宁可让这一步失败，也不能把这样的码写进 wubi86。
-        // 单字传 npos 表示「全取」，不适用这条约束。
-        if (width != std::string::npos && full.size() < width)
-            return false;
-        code.append(full, 0, width);
-        return true;
-    };
-
-    const size_t n = chars.size();
-    if (n == 1)
-    {
-        if (!take(0, std::string::npos))
-            return {};
-        return code;
-    }
-
-    bool ok = false;
-    if (n == 2)
-    {
-        ok = take(0, 2) && take(1, 2);
-    }
-    else if (n == 3)
-    {
-        ok = take(0, 1) && take(1, 1) && take(2, 2);
-    }
-    else
-    {
-        // 4 字以上取首、次、三、末——末字是最后一个字，不是第 4 个字。
-        // 5~8 字词实测 100% 命中这条规则。
-        ok = take(0, 1) && take(1, 1) && take(2, 1) && take(n - 1, 1);
-    }
-    return ok ? code : std::string{};
-}
-
 bool NormalizeFullPinyin(const std::string &input, quanpin::Segments &segments, std::string &normalized,
                          std::size_t expected_syllables)
 {
@@ -228,18 +149,6 @@ bool ParseCodedImportLine(const std::string &line, std::string &word, std::strin
     catch (...)
     {
         message = "权重数值无效";
-        return false;
-    }
-}
-
-bool QuickPhraseFitsNamedPipe(const std::string &phrase)
-{
-    try
-    {
-        return string_to_wstring(phrase).size() <= FanyImePipeLimits::CandidateTextMaxLength;
-    }
-    catch (...)
-    {
         return false;
     }
 }

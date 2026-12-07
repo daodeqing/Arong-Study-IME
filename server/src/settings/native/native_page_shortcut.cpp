@@ -1027,15 +1027,6 @@ VisualPtr BuildShortcutPage(PageContext &context)
     page.AddRaw(intro, 18.0f);
     intro->SetMargin({8.0f, -4.0f, 8.0f, 18.0f});
 
-    // 简繁切换
-    {
-        auto column = std::make_shared<Column>(0.0f);
-        column->Add(Heading(L"简繁切换", L"仅在中文输入状态生效，切换时保留正在输入的内容"));
-        column->Add(
-            Options({BindCheck(context, L"Ctrl + Shift + F", "keybindings.toggle_character_set_ctrl_shift_f")}));
-        page.AddRaw(std::make_shared<FlatSection>(column), 18.0f);
-    }
-
     // 输入与输出语言快捷键
     {
         auto column = std::make_shared<Column>(0.0f);
@@ -1047,11 +1038,6 @@ VisualPtr BuildShortcutPage(PageContext &context)
         column->Add(Options({BindCheck(context, L"Shift", "keybindings.switch_language_shift"),
                              BindCheck(context, L"Ctrl", "keybindings.switch_language_ctrl"),
                              BindCheck(context, L"Ctrl + Alt + Space", "keybindings.switch_language_ctrl_alt_space")}));
-        auto cycle = Heading(L"", L"开启后，Ctrl 与 Ctrl + Alt + Space 按 中文 → 日文 → 英文 → 中文 "
-                                  L"依次切换；有输入时先上屏原始字母，中文和日文分别保留各自的输入方案");
-        cycle->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        column->Add(cycle);
-        column->Add(Options({BindCheck(context, L"允许中日英循环切换", "keybindings.trilingual_cycle")}));
         auto guide = std::make_shared<TopRule>(std::make_shared<SystemGuide>());
         guide->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
         column->Add(guide);
@@ -1185,7 +1171,6 @@ VisualPtr BuildShortcutPage(PageContext &context)
             bool danger;
         };
         const std::vector<Entry> entries = {
-            {L"打开屏幕键盘", Keys({L"Ctrl", L"|+", L"Shift", L"|+", L"Win", L"|+", L"K"}), false},
             {L"删除当前候选窗口中的第 1–8 项", Keys({L"Ctrl", L"|+", L"Shift", L"|+", L"Alt", L"|+", L"1–8"}), false},
             {L"清除输入法引擎缓存", Keys({L"Ctrl", L"|+", L"Shift", L"|+", L"Alt", L"|+", L"C"}), false},
             {L"重启输入法服务", Keys({L"Ctrl", L"|+", L"Shift", L"|+", L"Alt", L"|+", L"R"}), false},

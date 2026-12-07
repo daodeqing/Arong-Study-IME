@@ -498,8 +498,6 @@ jobs:
       # outside, so it lands beside the components in the one checkout.
       STAGING_ROOT: .
     steps:
-      # The helpcodes are collected out of engine/helpcode, which is a directory of this repository,
-      # so a plain checkout of the release commit already carries them.
       - name: Check out the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -590,13 +588,6 @@ jobs:
         shell: pwsh
         run: ./scripts/build-language-model.ps1
 
-      # The neural sentence models are downloaded from the chinese-ime-lm release pinned in
-      # neural-model/lock.json and checked against the SHA256 recorded there. Prepare-PackageFiles.ps1
-      # asserts they exist, so this has to run before the payload is collected.
-      - name: Download the neural sentence models
-        shell: pwsh
-        run: ./scripts/fetch-neural-model.ps1
-
       - name: Decide the signing mode
         id: signing
         shell: pwsh
@@ -622,8 +613,7 @@ jobs:
         run: >
           pwsh -File ./Prepare-PackageFiles.ps1 -TargetVersion $env:TARGET_VERSION
           -RepoRoot (Resolve-Path '..').Path
-          -TsfDirectory windows -ServerDirectory server -NoticesDirectory .
-          -HelpCodeDirectory engine/helpcode -IncludeSymbols
+          -TsfDirectory windows -ServerDirectory server -NoticesDirectory . -IncludeSymbols
 
       - name: Embed the exact product dependency manifest
         env:

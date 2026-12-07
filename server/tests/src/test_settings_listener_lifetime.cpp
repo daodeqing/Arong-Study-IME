@@ -34,8 +34,8 @@ int main()
     model.Update("appearance.candidate_skin", "fluent");
     if (globalUpdates != 101 || model.GetString("appearance.candidate_skin") != "fluent")
         throw std::runtime_error("An optimistic skin selection did not notify settings pages");
-    model.Receive(R"({"type":"configSnapshot","data":{"revision":100,"appearance":{"candidate_skin":"wechat"}}})");
-    if (globalUpdates != 102 || model.GetString("appearance.candidate_skin") != "wechat")
+    model.Receive(R"({"type":"configSnapshot","data":{"revision":100,"appearance":{"candidate_skin":"graphite"}}})");
+    if (globalUpdates != 102 || model.GetString("appearance.candidate_skin") != "graphite")
         throw std::runtime_error("An authoritative settings change was suppressed");
     return 0;
 }

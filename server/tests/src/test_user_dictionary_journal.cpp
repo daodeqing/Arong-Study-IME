@@ -1,6 +1,5 @@
 #include "tests/includes/test_framework.h"
 #include "tests/includes/test_utf8_path.h"
-#include "engine/local_modes/date_time_query.h"
 #include "engine/user_dictionary/user_dictionary_journal.h"
 
 #include <sqlite3.h>
@@ -112,10 +111,7 @@ TEST_CASE(UserDictionaryReplayIsIdempotentAcrossAllSettingsDictionaries)
         TestDatabase main_db(main_path);
         main_db.exec("CREATE TABLE tbl_2_n(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
                      "CREATE TABLE tbl_others_s(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
-                     "CREATE TABLE wubi86(key TEXT,value TEXT,weight INTEGER);"
-                     "CREATE TABLE quick_parases(key TEXT,value TEXT,weight INTEGER);"
-                     "INSERT INTO tbl_2_n VALUES('ni''hao','nh','旧词',1);"
-                     "INSERT INTO wubi86 VALUES('abcd','旧五笔',1);");
+                     "INSERT INTO tbl_2_n VALUES('ni''hao','nh','旧词',1);");
         TestDatabase english_db(english_path);
         english_db.exec("CREATE TABLE english_words(word TEXT PRIMARY KEY,display TEXT);"
                         "INSERT INTO english_words VALUES('obsolete','obsolete');");
@@ -127,12 +123,6 @@ TEST_CASE(UserDictionaryReplayIsIdempotentAcrossAllSettingsDictionaries)
                                            "旧词"));
     REQUIRE(user_dictionary::record_upsert(test::Utf8(user_path), user_dictionary::DictionaryKind::Pinyin,
                                            "shui'shan'shu'ru'fa'hai'ke'yi", "阿龍学习输入法还可以", 5000));
-    REQUIRE(user_dictionary::record_upsert(test::Utf8(user_path), user_dictionary::DictionaryKind::Wubi, "wxyz",
-                                           "新五笔", 88));
-    REQUIRE(
-        user_dictionary::record_delete(test::Utf8(user_path), user_dictionary::DictionaryKind::Wubi, "abcd", "旧五笔"));
-    REQUIRE(user_dictionary::record_upsert(test::Utf8(user_path), user_dictionary::DictionaryKind::QuickPhrase, "mail",
-                                           "example@example.com", 20));
     REQUIRE(user_dictionary::record_upsert(test::Utf8(user_path), user_dictionary::DictionaryKind::English, "codex",
                                            "codex", 0, "Codex"));
     REQUIRE(user_dictionary::record_delete(test::Utf8(user_path), user_dictionary::DictionaryKind::English, "obsolete",
@@ -144,7 +134,7 @@ TEST_CASE(UserDictionaryReplayIsIdempotentAcrossAllSettingsDictionaries)
             user_dictionary::replay(test::Utf8(user_path), test::Utf8(main_path), test::Utf8(english_path));
         REQUIRE(replay.error.empty());
         REQUIRE_EQ(replay.failed, 0);
-        REQUIRE_EQ(replay.applied, 8);
+        REQUIRE_EQ(replay.applied, 5);
     }
 
     {
@@ -157,10 +147,6 @@ TEST_CASE(UserDictionaryReplayIsIdempotentAcrossAllSettingsDictionaries)
             main_db.scalar_int("SELECT COUNT(*) FROM tbl_others_s WHERE key='shui''shan''shu''ru''fa''hai''ke''yi' "
                                "AND value='阿龍学习输入法还可以' AND jp='sssrfhky' AND weight=5000"),
             1);
-        REQUIRE_EQ(main_db.scalar_int("SELECT COUNT(*) FROM wubi86 WHERE key='wxyz' AND value='新五笔' AND weight=88"),
-                   1);
-        REQUIRE_EQ(main_db.scalar_int("SELECT COUNT(*) FROM wubi86 WHERE value='旧五笔'"), 0);
-        REQUIRE_EQ(main_db.scalar_int("SELECT COUNT(*) FROM quick_parases WHERE key='mail' AND weight=20"), 1);
         TestDatabase english_db(english_path);
         REQUIRE_EQ(english_db.scalar_int("SELECT COUNT(*) FROM english_words WHERE word='codex' AND display='Codex'"),
                    1);
@@ -193,13 +179,11 @@ TEST_CASE(UserDictionaryReplayKeepsNewShippedWeightsWhenTheDictionaryChanged)
             TestDatabase main_db(main_path);
             main_db.exec("CREATE TABLE tbl_1_l(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
                          "CREATE TABLE tbl_2_z(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
-                         "CREATE TABLE wubi86(key TEXT,value TEXT,weight INTEGER);"
                          "INSERT INTO tbl_1_l VALUES('le','l','了',52009647);"
                          "INSERT INTO tbl_1_l VALUES('le','l','乐',6501204);"
                          "INSERT INTO tbl_1_l VALUES('lai','l','来',9077734);"
                          "INSERT INTO tbl_2_z VALUES('zhi''dao','zd','知道',1807266);"
-                         "INSERT INTO tbl_2_z VALUES('zhi''dao','zd','直到',364449);"
-                         "INSERT INTO wubi86 VALUES('bnhn','了',900);");
+                         "INSERT INTO tbl_2_z VALUES('zhi''dao','zd','直到',364449);");
         }
         if (sha256 == nullptr)
         {
@@ -214,8 +198,8 @@ TEST_CASE(UserDictionaryReplayKeepsNewShippedWeightsWhenTheDictionaryChanged)
         english_db.exec("CREATE TABLE english_words(word TEXT PRIMARY KEY,display TEXT);");
     }
 
-    // Learned on the previous dictionary: 了 and 乐 by the old staircase, 直到 promoted past 知道,
-    // 了 in wubi. 来 was added by hand and 知道 lowered by hand in settings; both are replayed as
+    // Learned on the previous dictionary: 了 and 乐 by the old staircase, 直到 promoted past 知道.
+    // 来 was added by hand and 知道 lowered by hand in settings; both are replayed as
     // written whatever the dictionary says.
     REQUIRE(user_dictionary::record_upsert(test::Utf8(user_path), user_dictionary::DictionaryKind::Pinyin, "le", "了",
                                            6501704));
@@ -223,8 +207,6 @@ TEST_CASE(UserDictionaryReplayKeepsNewShippedWeightsWhenTheDictionaryChanged)
                                            6501204));
     REQUIRE(user_dictionary::record_upsert(test::Utf8(user_path), user_dictionary::DictionaryKind::Pinyin, "zhi'dao",
                                            "直到", 5052903));
-    REQUIRE(user_dictionary::record_upsert(test::Utf8(user_path), user_dictionary::DictionaryKind::Wubi, "bnhn", "了",
-                                           100));
     REQUIRE(user_dictionary::record_user_insert(test::Utf8(user_path), user_dictionary::DictionaryKind::Pinyin, "lai",
                                                 "来", 10000));
     REQUIRE(user_dictionary::record_weight_edit(test::Utf8(user_path), user_dictionary::DictionaryKind::Pinyin,
@@ -245,23 +227,19 @@ TEST_CASE(UserDictionaryReplayKeepsNewShippedWeightsWhenTheDictionaryChanged)
     replay = user_dictionary::replay(test::Utf8(user_path), test::Utf8(main_path), test::Utf8(english_path));
     REQUIRE(replay.error.empty());
     REQUIRE_EQ(replay.failed, 0);
-    REQUIRE_EQ(replay.applied, 6);
-    REQUIRE_EQ(replay.rebased, 2);
+    REQUIRE_EQ(replay.applied, 5);
+    REQUIRE_EQ(replay.rebased, 1);
     {
         TestDatabase main_db(main_path);
         REQUIRE_EQ(main_db.scalar_int64("SELECT weight FROM tbl_1_l WHERE value='了'"), 52009647);
         REQUIRE_EQ(main_db.scalar_int64("SELECT weight FROM tbl_1_l WHERE value='乐'"), 6501204);
         REQUIRE_EQ(main_db.scalar_int64("SELECT weight FROM tbl_2_z WHERE value='直到'"), 5052903);
         REQUIRE_EQ(main_db.scalar_int64("SELECT weight FROM tbl_2_z WHERE value='知道'"), 1);
-        REQUIRE_EQ(main_db.scalar_int64("SELECT weight FROM wubi86 WHERE value='了'"), 900);
         REQUIRE_EQ(main_db.scalar_int64("SELECT weight FROM tbl_1_l WHERE value='来'"), 10000);
         TestDatabase journal(user_path);
         REQUIRE_EQ(journal.scalar_int64("SELECT weight FROM user_dictionary_operations WHERE value='了' AND "
                                         "dictionary='pinyin'"),
                    52009647);
-        REQUIRE_EQ(journal.scalar_int64("SELECT weight FROM user_dictionary_operations WHERE value='了' AND "
-                                        "dictionary='wubi'"),
-                   900);
         REQUIRE_EQ(journal.scalar_int64("SELECT weight FROM user_dictionary_operations WHERE value='直到'"), 5052903);
         REQUIRE_EQ(journal.scalar_int("SELECT COUNT(*) FROM dictionary_state WHERE "
                                       "name='replayed_dictionary_sha256' AND value='a'"),
@@ -416,24 +394,11 @@ TEST_CASE(UserDictionarySupportsFixedPositionsAndDeferredSafeRanking)
 
     REQUIRE(user_dictionary::set_fixed_position(test::Utf8(user_path), "ni", "ni", "己", 2));
     REQUIRE(!user_dictionary::set_fixed_position(test::Utf8(user_path), "ni", "ni", "己", 6));
-    candidates.insert(candidates.begin() + 1, {"ni", "云", 1, CandidateSource::CloudSuggestion});
-    candidates.insert(candidates.begin() + 2, {"ni", "AI", 1, CandidateSource::AiSuggestion});
     user_dictionary::apply_fixed_positions(test::Utf8(user_path), "ni", candidates, false);
-    REQUIRE_EQ(candidates[1].word, std::string("云"));
-    REQUIRE_EQ(candidates[2].word, std::string("AI"));
-    REQUIRE_EQ(candidates[3].word, std::string("己"));
-    REQUIRE_EQ(candidates[3].fixed_position, 2);
+    REQUIRE_EQ(candidates[1].word, std::string("己"));
+    REQUIRE_EQ(candidates[1].fixed_position, 2);
 
     REQUIRE(user_dictionary::clear_fixed_position(test::Utf8(user_path), "ni", "ni", "己"));
-
-    // With a helpcode active the caller already ordered the suggestions, so they
-    // must not be hoisted back to slots 1 and 2.
-    candidates = {{"ni", "甲", 100}, {"ni", "乙", 90}, {"ni", "丙", 80}};
-    candidates.insert(candidates.begin(), {"ni", "AI", 1, CandidateSource::AiSuggestion});
-    candidates.insert(candidates.begin() + 3, {"ni", "云", 1, CandidateSource::CloudSuggestion});
-    user_dictionary::apply_fixed_positions(test::Utf8(user_path), "ni", candidates, false, {}, true);
-    REQUIRE_EQ(candidates[0].word, std::string("AI"));
-    REQUIRE_EQ(candidates[3].word, std::string("云"));
 
     candidates = {{"ni", "甲", 100}, {"ni", "乙", 90}, {"ni", "丙", 80},
                   {"ni", "丁", 70},  {"ni", "戊", 60}, {"ni", "己", 50}};
@@ -976,121 +941,5 @@ TEST_CASE(UserDictionaryRankingKeepsWritesOnTheEntryKeyWhenKeysAreReconstructed)
         REQUIRE_EQ(db.scalar_int64("SELECT weight FROM tbl_1_x WHERE value='先'"), 1662684);
         REQUIRE_EQ(db.scalar_int64("SELECT weight FROM tbl_2_x WHERE value='先亡'"), 1);
     }
-    std::filesystem::remove_all(directory);
-}
-
-TEST_CASE(UserDictionaryWubiPromoteUpdatesWubiTable)
-{
-    const auto directory =
-        std::filesystem::temp_directory_path() / ("msime-wubi-ranking-" + std::to_string(GetCurrentProcessId()));
-    std::filesystem::create_directories(directory);
-    const auto user_path = directory / "msime_user.db";
-    const auto main_path = directory / "msime.db";
-    {
-        TestDatabase db(main_path);
-        db.exec("CREATE TABLE wubi86(key TEXT,value TEXT,weight INTEGER);"
-                "CREATE TABLE tbl_1_a(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
-                "INSERT INTO wubi86 VALUES('aaaa','工',100),('aaaa','或',50);"
-                "INSERT INTO tbl_1_a VALUES('aaaa','a','啊',1);");
-    }
-    std::vector<WordItem> candidates = {
-        {"aaaa", "工", 100},
-        {"aaaa", "或", 50},
-    };
-    bool ranking_changed = false;
-    REQUIRE(user_dictionary::adjust_candidate_ranking(test::Utf8(main_path), test::Utf8(user_path), "aaaa", candidates,
-                                                      "aaaa", "或", "promote", 1, 1, false, &ranking_changed,
-                                                      user_dictionary::DictionaryKind::Wubi));
-    REQUIRE(ranking_changed);
-    {
-        TestDatabase db(main_path);
-        REQUIRE(db.scalar_int64("SELECT weight FROM wubi86 WHERE value='或'") >
-                db.scalar_int64("SELECT weight FROM wubi86 WHERE value='工'"));
-        REQUIRE_EQ(db.scalar_int64("SELECT weight FROM tbl_1_a WHERE value='啊'"), 1);
-    }
-    {
-        TestDatabase user_db(user_path);
-        REQUIRE_EQ(user_db.scalar_int(
-                       "SELECT COUNT(*) FROM user_dictionary_operations WHERE dictionary='wubi' AND value='或'"),
-                   1);
-        REQUIRE_EQ(user_db.scalar_int("SELECT COUNT(*) FROM user_dictionary_operations WHERE dictionary='pinyin'"), 0);
-    }
-    std::filesystem::remove_all(directory);
-}
-
-// 日期时间格式按格式 ID 调频：日期文本每天都变，学到的顺序和固定位置都不能按文字记。
-TEST_CASE(DateTimeFormatOrderIsLearnedPinnedAndFixedByFormatId)
-{
-    const auto directory =
-        std::filesystem::temp_directory_path() / ("msime-date-time-order-" + std::to_string(GetCurrentProcessId()));
-    std::filesystem::remove_all(directory);
-    std::filesystem::create_directories(directory);
-    const std::string user_path = test::Utf8(directory / "msime_user.db");
-    const metasequoia::local_modes::LocalDateTime now{2026, 8, 9, 0, 14, 30, 0};
-    const auto default_ids = metasequoia::local_modes::date_time_format_ids("rq");
-    const auto ordered = [&](const char *keyword, bool learned_order = true) {
-        auto items = metasequoia::local_modes::query_date_time(keyword, &now);
-        user_dictionary::apply_date_time_order(user_path, metasequoia::local_modes::date_time_category(keyword), items,
-                                               learned_order);
-        return items;
-    };
-    // REQUIRE_EQ 按引用接住参数，取首位 ID 要按值返回，不能引用临时列表里的元素。
-    const auto first = [&](const char *keyword, bool learned_order = true) {
-        return ordered(keyword, learned_order)[0].pinyin;
-    };
-    const auto index_of = [](const std::vector<WordItem> &items, const std::string &format_id) {
-        return static_cast<size_t>(
-            std::find_if(items.begin(), items.end(), [&](const WordItem &item) { return item.pinyin == format_id; }) -
-            items.begin());
-    };
-
-    REQUIRE_EQ(first("rq"), std::string("date:ymd_cn"));
-
-    // 已在首位的格式没有可学的；第二位的按 pin 模式一次到顶。
-    REQUIRE(user_dictionary::learn_date_time_selection(user_path, "date", default_ids, "date:ymd_cn", "pin", 1, 1));
-    REQUIRE_EQ(first("rq"), std::string("date:ymd_cn"));
-    REQUIRE(user_dictionary::learn_date_time_selection(user_path, "date", default_ids, "date:ymd_dash", "pin", 1, 1));
-    auto items = ordered("rq");
-    REQUIRE_EQ(items[0].pinyin, std::string("date:ymd_dash"));
-    REQUIRE_EQ(items[0].word, std::string("2026-08-09"));
-    REQUIRE_EQ(items[1].pinyin, std::string("date:ymd_cn"));
-    // rq / riqi / date 共用一份顺序，时间那组不受影响。
-    REQUIRE_EQ(first("riqi"), std::string("date:ymd_dash"));
-    REQUIRE_EQ(first("sj"), std::string("time:hm"));
-
-    // 计数到 trigger_count 才挪，linear 每次前移 linear_step 位。
-    const size_t lunar = index_of(ordered("rq"), "date:lunar");
-    REQUIRE(user_dictionary::learn_date_time_selection(user_path, "date", default_ids, "date:lunar", "linear", 3, 2));
-    REQUIRE_EQ(index_of(ordered("rq"), "date:lunar"), lunar);
-    REQUIRE(user_dictionary::learn_date_time_selection(user_path, "date", default_ids, "date:lunar", "linear", 3, 2));
-    REQUIRE_EQ(index_of(ordered("rq"), "date:lunar"), lunar - 3);
-
-    // 调频关闭时不学，也不用学到的顺序。
-    REQUIRE(user_dictionary::learn_date_time_selection(user_path, "date", default_ids, "date:md_cn", "disabled", 1, 1));
-    REQUIRE_EQ(first("rq"), std::string("date:ymd_dash"));
-    REQUIRE_EQ(first("rq", false), std::string("date:ymd_cn"));
-
-    // 置顶不计数。
-    REQUIRE(user_dictionary::pin_date_time_format(user_path, "date", default_ids, "date:md_cn"));
-    REQUIRE_EQ(first("rq"), std::string("date:md_cn"));
-    // Shift+T 后面写的指定日期沿用同一组格式 ID，学到的顺序跟着走；只写年月时只有年月几种，不受影响。
-    const auto christmas = ordered("20241225");
-    REQUIRE_EQ(christmas[0].pinyin, std::string("date:md_cn"));
-    REQUIRE_EQ(christmas[0].word, std::string("12月25日"));
-    REQUIRE_EQ(first("2024/12"), std::string("date:ym_cn"));
-
-    // 固定位置按格式 ID 摆，压过学到的顺序；取消后回到学到的顺序。
-    const std::string context = user_dictionary::date_time_fixed_position_context("date");
-    REQUIRE(user_dictionary::set_fixed_position(user_path, context, "date:ymd_slash", "date:ymd_slash", 1));
-    items = ordered("rq");
-    REQUIRE_EQ(items[0].pinyin, std::string("date:ymd_slash"));
-    REQUIRE_EQ(items[0].fixed_position, 1);
-    REQUIRE_EQ(items[1].pinyin, std::string("date:md_cn"));
-    // 固定位置只挪位置，不多不少。格式表里还有唤醒词给不出的年月几种，所以拿未排序的结果比。
-    REQUIRE_EQ(items.size(), metasequoia::local_modes::query_date_time("rq", &now).size());
-    REQUIRE(user_dictionary::clear_fixed_position(user_path, context, "date:ymd_slash", "date:ymd_slash"));
-    REQUIRE_EQ(first("rq"), std::string("date:md_cn"));
-    items = ordered("rq");
-    REQUIRE_EQ(items[0].fixed_position, 0);
     std::filesystem::remove_all(directory);
 }

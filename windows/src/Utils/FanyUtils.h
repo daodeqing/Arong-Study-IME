@@ -15,7 +15,7 @@ std::string::size_type count_utf8_chars(const std::string &str);
 // (%LOCALAPPDATA%\ArongStudyIme by default; the installer may place it on another volume).
 // Returns TRUE for Chinese (default), FALSE for English.
 BOOL ReadConfiguredDefaultImeModeChinese();
-// Read input.mode from the shared config. TRUE when Japanese input is active.
+// Retired Japanese input mode query; always returns FALSE.
 BOOL ReadConfiguredJapaneseInputMode();
 // Read input.punctuation_lock from shared config.toml.
 // 0 = follow IME, 1 = always Chinese punctuation, 2 = always English punctuation.
@@ -28,7 +28,7 @@ struct SwitchLanguageHotkeys
     bool shift = true;
     bool ctrl = false;
     bool ctrl_alt_space = true;
-    bool character_set_ctrl_shift_f = true;
+    bool character_set_ctrl_shift_f = false;
     FanyImeInputStateShortcuts::Snapshot input_state;
 };
 // Read keybindings.switch_language_* from shared config.toml.

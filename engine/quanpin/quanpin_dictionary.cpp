@@ -2,7 +2,7 @@
 #include "quanpin_dictionary.h"
 #include "../user_dictionary/user_dictionary_journal.h"
 
-#include "../common/helpcode_utils.h"
+#include "../common/string_utils.h"
 #include "quanpin_query.h"
 #include "quanpin_utils.h"
 #include "../shuangpin/shuangpin_utils.h"
@@ -417,10 +417,7 @@ constexpr std::int64_t kManagedWeightCeiling = 100000000LL;
 QuanpinDictionary::QuanpinDictionary(std::string db_path, metasequoia::RuntimePaths paths)
     : cache_(128, kCandidateCacheBudget), series_cache_(128, kCandidateCacheBudget), segmentation_cache_(128),
       prefix_miss_cache_(128), resolution_cache_(128), lattice_best_path_cache_(64), paths_(std::move(paths)),
-      decoder_(paths_.resource(metasequoia::assets::pinyin_model),
-               paths_.user(metasequoia::assets::pinyin_user_dictionary)),
       language_model_(&ngram::shared_language_model(paths_.resource(metasequoia::assets::language_model))),
-      neural_keyboard_model_(metasequoia::path_to_utf8(paths_.resource(metasequoia::assets::neural_model_keyboard))),
       db_path_(db_path.empty() ? metasequoia::path_to_utf8(paths_.dictionary(metasequoia::assets::main_dictionary))
                                : std::move(db_path))
 {
@@ -446,10 +443,7 @@ QuanpinDictionary::QuanpinDictionary(std::string db_path, metasequoia::RuntimePa
         return;
     }
 
-    // A learning write (or the settings app) holds the write lock for a few
-    // milliseconds at commit; without a busy timeout a query landing in that
-    // window fails with SQLITE_BUSY and the page comes back empty.
-    sqlite3_busy_timeout(db_, quanpin::kDictionaryBusyTimeoutMs);
+    quanpin::configure_dictionary_connection(db_);
     quanpin::warm_up(db_, statement_cache_);
     reset_cache_if_database_changed();
 }
@@ -916,119 +910,22 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         quanpin::Segments partial_segments(segments.begin(), segments.begin() + static_cast<std::ptrdiff_t>(count));
         const std::string partial_segmentation = quanpin::join_segments(partial_segments);
         const std::string partial_input = remove_delimiters(partial_segmentation);
-        // 整句联想只对完整输入出一句。前缀查不到词时 query_single_path 会补一条 Google 整句，
-        // 留着就会在长句后面缀上一串越来越短的子串整句；前缀只取词库里真有的词，
-        // 查不到就交给更短的前缀。
         auto partial_result = count < segments.size()
                                   ? query_prefix_path(partial_input, partial_segmentation, partial_segments)
                                   : query_single_path(partial_input, partial_segmentation, partial_segments);
-        // 前缀命中的 cache_ 条目可能是这串当初作为完整输入时查的，带着兜底整句。
-        if (count < segments.size())
-        {
-            partial_result.erase(std::remove_if(partial_result.begin(), partial_result.end(),
-                                                [](const WordItem &item) {
-                                                    return item.source == CandidateSource::Fallback &&
-                                                           item.sentence_association;
-                                                }),
-                                 partial_result.end());
-        }
         result.insert(result.end(), partial_result.begin(), partial_result.end());
     }
 
-    if (segments.size() >= 2 && quanpin::has_only_complete_pinyin_segments(segments))
+    if (segments.size() >= 2 && quanpin::has_only_complete_pinyin_segments(segments) &&
+        sentence_association_.word_lattice)
     {
-        // 两条整句来源各出一句：词格（kenlm 三元模型打分）在前，Google 解码器在后。
-        // 词格换成 sc.lm 之后整体比 Google 那条准，所以由它占首位；Google 那条保留，
-        // 它在词格覆盖不到的输入上仍然有用。两边都只出一句，免得近似重复的整句把
-        // 候选页挤满。
-        //
-        // 两条都插在 generated_sentence_insert_position 给的位置上，也就是开头那串
-        // 「整串拼音精确命中词库」的候选之后：整句是猜出来的，不该压过词库里真有的
-        // 短语。相对次序仍由插入点决定——merge_lattice_candidates 算出的位置就是这条
-        // Fallback 所在的下标，词格随后落在它之前。
-        //
-        // Google 解码器自己重新切分，这正是它的价值所在（词格覆盖不到的输入靠它），
-        // 所以默认喂裸串。但手动分隔符是用户明确表达的切分意图，去掉之后 nu'e 会被
-        // 它读成 nüe 而出「虐」。撇号本来就是它认的音节分隔符（双拼那条一直是连着
-        // 撇号传的），手打分隔符时原样传下去即可。
-        //
-        // 不管走哪条，送进去之前都要把 ü 换成它认的写法：它的音节表里只有 nue/lue，
-        // nve 会被拆成 nv + e。见 quanpin::to_google_spelling。
-        // Google 整句（Fallback）：仅在开关打开时才解码、才出候选。
-        if (sentence_association_.google)
-        {
-            const std::string google_input =
-                raw_input.find('\'') != std::string::npos
-                    ? quanpin::to_google_spelling(raw_input)
-                    : remove_delimiters(quanpin::to_google_spelling(segmentation.empty() ? raw_input : segmentation));
-            const std::string google_sentence = search_sentence_from_ime_engine(google_input);
-            if (!google_sentence.empty())
-            {
-                const auto duplicate = std::find_if(result.begin(), result.end(),
-                                                    [&](const WordItem &item) { return item.word == google_sentence; });
-                if (duplicate == result.end())
-                {
-                    // 整句 fallback 必须带上 canonical quanpin，否则以它结尾的造词无法落库：
-                    // update_creating_word_progress 依赖 canonical_pinyin 才能拼出完整读音。
-                    // segmentation 为空时保持为空，交由既有逻辑判定为不可落库。
-                    const size_t insert_at = quanpin::generated_sentence_insert_position(result, segments);
-                    WordItem sentence(segmentation.empty() ? raw_input : segmentation, google_sentence, 1,
-                                      CandidateSource::Fallback, segmentation);
-                    sentence.sentence_association = true;
-                    result.insert(result.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(sentence));
-                }
-            }
-        }
-
-        // 词格给 Trigram 候选和神经模型共用：只开神经时仍在内部解出 n-best 供它重排，
-        // 但不把词格自己的首选显示出来。神经模型不自己造句，只在这批路径中选一句。
-        std::vector<quanpin::SourcedLatticeReranker> neural_rerankers;
-        if (sentence_association_.neural_keyboard)
-        {
-            if (auto model = neural_keyboard_model_.shared())
-            {
-                neural_rerankers.push_back({quanpin::make_neural_reranker(std::move(model), rescoring_context_),
-                                            CandidateSource::NeuralKeyboard});
-            }
-        }
-        if (sentence_association_.neural_desktop)
-        {
-            if (auto model = neural_desktop_model_.shared())
-            {
-                neural_rerankers.push_back({quanpin::make_neural_reranker(std::move(model), rescoring_context_),
-                                            CandidateSource::NeuralDesktop});
-            }
-        }
-        // 万象语法模型不再单独重排：加成分只在词格解码期注入一次，〔万象〕行即解码最优路径
-        // （见 WordLatticeOptions::include_collocation_best）。
         quanpin::WordLatticeOptions lattice_options;
-        const bool has_collocation =
-            collocation_db_ != nullptr && collocation_db_->valid() && sentence_association_.collocation_weight != 0.0;
-        // 神经模型和去重补位都需要完整候选池；否则只解最优的一条。
-        const bool needs_alternatives = !neural_rerankers.empty() || (sentence_association_.word_lattice &&
-                                                                      sentence_association_.show_next_on_duplicate);
-        lattice_options.nbest = needs_alternatives ? static_cast<int>(neural::RerankOptions{}.max_paths) : 1;
-        lattice_options.include_lattice_best = sentence_association_.word_lattice;
-        lattice_options.include_collocation_best = sentence_association_.collocation_rerank && has_collocation;
+        lattice_options.nbest = sentence_association_.show_next_on_duplicate ? 12 : 1;
+        lattice_options.include_lattice_best = true;
         lattice_options.show_next_on_duplicate = sentence_association_.show_next_on_duplicate;
         lattice_options.language_model = language_model_;
-        // 万象语法模型的搭配项：逐边叠加字级搭配分，与三元模型在同一 Viterbi 里竞争。
-        // query() 是自然对数域，乘 kLnToLog10 换到词格的 log10 域；六参数来自配置。
-        if (has_collocation)
-        {
-            lattice_options.collocation_scorer = [db = collocation_db_,
-                                                  config = sentence_association_.collocation_grammar](
-                                                     std::string_view tail, std::string_view word, bool is_rear) {
-                return db->query(std::string(tail), std::string(word), is_rear, config) * quanpin::kLnToLog10;
-            };
-            lattice_options.collocation_weight = sentence_association_.collocation_weight;
-        }
-        if (sentence_association_.word_lattice || !neural_rerankers.empty() || lattice_options.include_collocation_best)
-        {
-            quanpin::merge_lattice_candidates(result, segments, lattice_lookup(lattice_options.span_limit),
-                                              segmentation.empty() ? raw_input : segmentation, lattice_options,
-                                              neural_rerankers);
-        }
+        quanpin::merge_lattice_candidates(result, segments, lattice_lookup(lattice_options.span_limit),
+                                          segmentation.empty() ? raw_input : segmentation, lattice_options);
     }
 
     if (result.size() < kSparsePinyinFallbackThreshold)
@@ -1050,7 +947,6 @@ std::vector<WordItem> QuanpinDictionary::query_single_path(const std::string &ra
     }
 
     std::vector<WordItem> result = query_database(segments, segmentation);
-    result = append_ime_fallback(raw_input, segmentation, std::move(result));
     cache_.insert(cache_key, result);
     return result;
 }
@@ -1203,7 +1099,7 @@ std::vector<WordItem> QuanpinDictionary::query_initial(const std::string &code, 
         return {};
     }
 
-    const auto rows = quanpin::query_initial(db_, code, limit);
+    const auto rows = quanpin::query_initial(db_, statement_cache_, code, limit);
     std::vector<WordItem> result;
     result.reserve(rows.size());
     for (const auto &item : rows)
@@ -1581,46 +1477,11 @@ std::optional<quanpin::LatticePath> QuanpinDictionary::lattice_best_path(const q
     return best;
 }
 
-// 用户在这个读音键上有过调频或造词记录。只在边际已达标、要决定是否接管时才查，
-// 不给每次按键加一次日志查询。
 bool QuanpinDictionary::user_prefers_reading(const std::string &key)
 {
     return user_dictionary::has_user_upsert_for_key(
         metasequoia::path_to_utf8(paths_.user(metasequoia::assets::user_journal)),
         user_dictionary::DictionaryKind::Pinyin, key);
-}
-
-std::vector<WordItem> QuanpinDictionary::append_ime_fallback(const std::string &raw_input,
-                                                             const std::string &segmentation,
-                                                             std::vector<WordItem> result)
-{
-    if (!result.empty())
-    {
-        return result;
-    }
-    // 这条兜底整句也来自 Google 解码器，随「Google 整句联想」开关一起关闭。
-    if (!sentence_association_.google)
-    {
-        return result;
-    }
-
-    const std::string normalized = remove_delimiters(segmentation.empty() ? raw_input : segmentation);
-    const std::string sentence = search_sentence_from_ime_engine(normalized);
-    if (sentence.empty())
-    {
-        return result;
-    }
-
-    const auto exists =
-        std::find_if(result.begin(), result.end(), [&](const WordItem &item) { return item.word == sentence; });
-    if (exists == result.end())
-    {
-        // 同上，整句 fallback 需要 canonical quanpin 才能参与造词落库。
-        result.emplace_back(segmentation.empty() ? raw_input : segmentation, sentence, 1, CandidateSource::Fallback,
-                            segmentation);
-        result.back().sentence_association = true;
-    }
-    return result;
 }
 
 std::vector<WordItem> QuanpinDictionary::append_sparse_pinyin_fallbacks(const quanpin::Segments &segments,
@@ -1752,7 +1613,7 @@ int QuanpinDictionary::create_word(std::string pinyin, std::string word)
 int QuanpinDictionary::create_word_from_canonical_pinyin(std::string pinyin, std::string word)
 {
     const auto segments = quanpin::split_segments(pinyin);
-    const size_t han_count = HelpcodeUtils::count_han_chars(word);
+    const size_t han_count = CommonUtils::count_han_chars(word);
     if (segments.empty() || segments.size() != han_count ||
         std::any_of(segments.begin(), segments.end(), [](const std::string &segment) {
             return segment.empty() || !quanpin::is_complete_pinyin_input(segment);
@@ -1770,8 +1631,6 @@ int QuanpinDictionary::create_word_from_canonical_pinyin(std::string pinyin, std
     }
     // 不再走 do_validate：这里的音节边界由调用方（canonical 键）显式给定，上面已按
     // split_segments 校验过段数、逐段完整性，jp 也是每段一字母、长度必然等于字数。
-    // do_validate 会先 remove_delimiters 再用贪心 correction 重切，把 qi'e'huan 断成
-    // qie'huan（段数 3→2），从而误杀这条合法整句——正是 AI / 云联想选中却入不了库的根因。
     if (check_word_exists(table, pinyin, word))
     {
         return OK;
@@ -1801,7 +1660,7 @@ int QuanpinDictionary::update_weight_by_pinyin_and_word(std::string pinyin, std:
     // 别名拼写（nue/lue 等词库不存在的键）不得承载用户调频数据：改写为标准键，
     // 保证权重更新落在标准字典行上（PRD R3）。
     segments = normalize_umlaut_aliases(std::move(segments));
-    const size_t han_count = HelpcodeUtils::count_han_chars(word);
+    const size_t han_count = CommonUtils::count_han_chars(word);
     if (segments.size() > han_count)
         segments.resize(han_count);
     const std::string normalized = quanpin::join_segments(segments);
@@ -1834,83 +1693,6 @@ int QuanpinDictionary::delete_by_pinyin_and_word(std::string pinyin, std::string
         return ERROR_CODE;
     reset_cache();
     return OK;
-}
-
-int QuanpinDictionary::insert_word_to_series_cache(const std::string &pinyin, const std::string &word,
-                                                   CandidateSource source)
-{
-    if (pinyin.empty() || word.empty())
-    {
-        return ERROR_CODE;
-    }
-
-    const auto cuts = cut_for_write(pinyin);
-    const std::string segmentation = cuts.empty() ? pinyin : quanpin::join_segments(cuts.front());
-    const std::string cache_key = series_cache_key(pinyin, segmentation);
-    return insert_word_to_series_cache_key(cache_key, pinyin, word, source);
-}
-
-int QuanpinDictionary::insert_word_to_series_cache(const std::string &raw_input, const std::string &segmentation,
-                                                   unsigned autocorrect_types, const std::string &word,
-                                                   CandidateSource source)
-{
-    if (raw_input.empty() || word.empty())
-    {
-        return ERROR_CODE;
-    }
-
-    const auto segments =
-        resolve_segments(raw_input, segmentation, quanpin::correction_aliases_enabled(autocorrect_types));
-    const auto resolution = resolve_series_query(raw_input, segments, autocorrect_types);
-    return insert_word_to_series_cache_key(resolution.cache_key, raw_input, word, source);
-}
-
-int QuanpinDictionary::insert_word_to_series_cache_key(const std::string &cache_key, const std::string &pinyin,
-                                                       const std::string &word, CandidateSource source)
-{
-    auto list = series_cache_.get(cache_key).value_or(std::vector<WordItem>{});
-
-    // Keep at most one cloud/AI suggestion in the series cache for this key.
-    if (source == CandidateSource::AiSuggestion || source == CandidateSource::CloudSuggestion)
-    {
-        list.erase(
-            std::remove_if(list.begin(), list.end(), [source](const WordItem &item) { return item.source == source; }),
-            list.end());
-    }
-
-    const auto exists = std::find_if(list.begin(), list.end(), [&](const WordItem &item) { return item.word == word; });
-    if (exists == list.end())
-    {
-        if (list.empty())
-        {
-            list.emplace_back(pinyin, word, 1, source);
-        }
-        else
-        {
-            const size_t index = source == CandidateSource::AiSuggestion ? std::min<size_t>(2, list.size()) : 1;
-            list.insert(list.begin() + index, WordItem(pinyin, word, 1, source));
-        }
-    }
-
-    if (source == CandidateSource::CloudSuggestion)
-    {
-        const auto ai = std::find_if(list.begin(), list.end(),
-                                     [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; });
-        if (ai != list.end())
-        {
-            WordItem ai_item = std::move(*ai);
-            list.erase(ai);
-            list.insert(list.begin() + std::min<size_t>(2, list.size()), std::move(ai_item));
-        }
-    }
-
-    series_cache_.insert(cache_key, list);
-    return OK;
-}
-
-std::string QuanpinDictionary::search_sentence_from_ime_engine(const std::string &user_pinyin)
-{
-    return decoder_.sentence(user_pinyin);
 }
 
 void QuanpinDictionary::reset_state()
@@ -1973,7 +1755,7 @@ void QuanpinDictionary::set_fuzzy_pinyin(metasequoia::FuzzyPinyinOptions options
 void QuanpinDictionary::reset_sentence_cache()
 {
     // 词格整句只在 query_series 里合入，结果只经 series_cache_ 缓存；cache_ 是逐前缀的
-    // 词库行加 Google 整句，segmentation_cache_ 是纯切分，都不受重排影响。
+    // 词库行，segmentation_cache_ 是纯切分。
     series_cache_.clear();
 }
 
@@ -1984,38 +1766,9 @@ void QuanpinDictionary::set_sentence_association(const SentenceAssociationOption
         return;
     }
     sentence_association_ = options;
-    // 模型路径随开关一起变更时才重新解析：进程内按路径共享（shared_gram_db），
-    // 重复解析只是查一次表，路径无效时拿到 valid()==false 的实例，词格静默降级。
-    // 路径是宿主下发的 UTF-8，必须显式按 UTF-8 转，隐式转换走 ANSI 代码页。
-    collocation_db_ =
-        sentence_association_.collocation_model.empty()
-            ? nullptr
-            : gram::shared_gram_db(metasequoia::path_from_utf8(sentence_association_.collocation_model.c_str()));
-    // 高精度档模型的路径同样随选项下发（模型按需下载，不在资源目录）。重建句柄只是丢掉
-    // 已解析的指针，模型本身由 shared_sentence_model 按路径持有，重排线程手里的指针不失效。
-    neural_desktop_model_ = neural::LazySentenceModel(sentence_association_.neural_desktop_model);
     // 开关变了，之前缓存的候选列表按旧开关算出，必须清掉，否则打开/关闭后要到缓存过期
     // 才见效。整句候选都进这几个缓存，见 query_series / query_single_path。
     reset_cache();
-}
-
-void QuanpinDictionary::set_rescoring_context(const std::string &context)
-{
-    if (rescoring_context_ == context)
-    {
-        return;
-    }
-    rescoring_context_ = context;
-    // 上文变了，缓存里的顺序是按旧上文重排出来的，同 set_sentence_association。
-    // 上文只经神经重排进入候选；没有生效的神经模型时缓存与上文无关，不清。
-    // 每次上屏都会换上文，无条件清会让下一个词的前几键都变成冷查询。之后
-    // 打开神经重排会经 set_sentence_association 清缓存，不会沿用旧结果。
-    const bool rescoring_active = (sentence_association_.neural_keyboard && neural_keyboard_model_.get() != nullptr) ||
-                                  (sentence_association_.neural_desktop && neural_desktop_model_.get() != nullptr);
-    if (rescoring_active)
-    {
-        reset_sentence_cache();
-    }
 }
 
 void QuanpinDictionary::reset_cache_if_database_changed()
@@ -2353,7 +2106,7 @@ std::string QuanpinDictionary::build_sql_for_updating_word(std::string pinyin, c
         return "";
     }
 
-    size_t han_cnt = HelpcodeUtils::count_han_chars(word);
+    size_t han_cnt = CommonUtils::count_han_chars(word);
     auto segments = cuts.front();
     if (segments.size() > han_cnt)
     {
@@ -2401,7 +2154,7 @@ bool QuanpinDictionary::do_validate(const std::string &key, const std::string &j
         return false;
     }
 
-    const size_t han_count = HelpcodeUtils::count_han_chars(value);
+    const size_t han_count = CommonUtils::count_han_chars(value);
     if (jp.size() != han_count)
     {
         return false;

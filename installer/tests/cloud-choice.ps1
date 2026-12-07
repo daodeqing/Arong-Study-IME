@@ -33,14 +33,14 @@ try {
     # Fail：安装应当停止，两份配置保持原样，日志里有 Message。
     # Lock：安装期间独占打开原目录的 config.toml，让迁移失败。
     $cases = @(
-        @{ Name = 'fresh-default'; SameDir = $true; Previous = ''; Target = ''; Choice = '0'; Expected = 'false' },
-        @{ Name = 'fresh-moved'; SameDir = $false; Previous = ''; Target = ''; Choice = '0'; Expected = 'false' },
-        @{ Name = 'target-existing'; SameDir = $false; Previous = ''; Target = 'true'; Choice = '0'; Expected = 'true' },
-        @{ Name = 'upgrade-moved'; SameDir = $false; Previous = 'true'; Target = ''; Choice = '0'; Expected = 'true' },
-        @{ Name = 'upgrade-in-place'; SameDir = $true; Previous = 'false'; Target = ''; Choice = '1'; Expected = 'false' },
-        @{ Name = 'migration-retry'; SameDir = $false; Previous = 'false'; Target = 'false'; Choice = '1'; Expected = 'false' },
-        @{ Name = 'migration-conflict'; SameDir = $false; Previous = 'false'; Target = 'true'; Choice = '0'; Fail = '目标数据目录已有 config.toml' },
-        @{ Name = 'migration-locked'; SameDir = $false; Previous = 'false'; Target = ''; Choice = '1'; Fail = '无法把用户配置'; Lock = $true }
+        @{ Name = 'fresh-default'; SameDir = $true; Previous = ''; Target = ''; Expected = 'true' },
+        @{ Name = 'fresh-moved'; SameDir = $false; Previous = ''; Target = ''; Expected = 'true' },
+        @{ Name = 'target-existing'; SameDir = $false; Previous = ''; Target = 'true'; Expected = 'true' },
+        @{ Name = 'upgrade-moved'; SameDir = $false; Previous = 'true'; Target = ''; Expected = 'true' },
+        @{ Name = 'upgrade-in-place'; SameDir = $true; Previous = 'false'; Target = ''; Expected = 'false' },
+        @{ Name = 'migration-retry'; SameDir = $false; Previous = 'false'; Target = 'false'; Expected = 'false' },
+        @{ Name = 'migration-conflict'; SameDir = $false; Previous = 'false'; Target = 'true'; Fail = '目标数据目录已有 config.toml' },
+        @{ Name = 'migration-locked'; SameDir = $false; Previous = 'false'; Target = ''; Fail = '无法把用户配置'; Lock = $true }
     )
 
     foreach ($case in $cases) {
@@ -51,10 +51,10 @@ try {
         $oldConfig = Join-Path $previous 'config.toml'
         $targetConfig = Join-Path $target 'config.toml'
         if ($case.Previous) {
-            [IO.File]::WriteAllText($oldConfig, "[general]`ncloud_candidates = $($case.Previous)`n")
+            [IO.File]::WriteAllText($oldConfig, "[general]`nsentence_translation = $($case.Previous)`n")
         }
         if ($case.Target) {
-            [IO.File]::WriteAllText($targetConfig, "[general]`ncloud_candidates = $($case.Target)`n")
+            [IO.File]::WriteAllText($targetConfig, "[general]`nsentence_translation = $($case.Target)`n")
         }
         $app = Join-Path $caseRoot 'app'
         $installLog = Join-Path $caseRoot 'install.log'
@@ -68,7 +68,7 @@ try {
             $lock = [IO.File]::Open($oldConfig, 'Open', 'Read', 'None')
         }
         try {
-            & $binary '/VERYSILENT' '/SUPPRESSMSGBOXES' '/NORESTART' "/DIR=$app" "/TARGET=$target" "/PREVIOUS=$previous" "/CLOUD=$($case.Choice)" "/LOG=$installLog" | Out-Null
+            & $binary '/VERYSILENT' '/SUPPRESSMSGBOXES' '/NORESTART' "/DIR=$app" "/TARGET=$target" "/PREVIOUS=$previous" "/LOG=$installLog" | Out-Null
             $exitCode = $LASTEXITCODE
         }
         finally {
@@ -92,11 +92,11 @@ try {
             throw "$($case.Name): previous config was not moved"
         }
         $config = [IO.File]::ReadAllText($targetConfig)
-        if ($config -notmatch "(?m)^cloud_candidates = $($case.Expected)\r?$") {
-            $found = [regex]::Match($config, '(?m)^cloud_candidates[^\r\n]*').Value
+        if ($config -notmatch "(?m)^sentence_translation = $($case.Expected)\r?$") {
+            $found = [regex]::Match($config, '(?m)^sentence_translation[^\r\n]*').Value
             throw "$($case.Name): expected $($case.Expected), found [$found]"
         }
-        if ($case.Name -like 'fresh-*' -and $config -notmatch '云候选') {
+        if ($case.Name -like 'fresh-*' -and $config -notmatch '拼音整句翻译成英文') {
             throw "$($case.Name): fresh config lost UTF-8 text"
         }
     }

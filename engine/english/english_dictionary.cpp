@@ -309,6 +309,11 @@ bool EnglishDictionary::ensure_query_statement()
             return false;
         }
         sqlite3_busy_timeout(db_, 5000);
+        (void)sqlite3_exec(db_,
+                           "PRAGMA temp_store=MEMORY;"
+                           "PRAGMA mmap_size=16777216;"
+                           "PRAGMA cache_size=-1024;",
+                           nullptr, nullptr, nullptr);
     }
 
     constexpr const char *query_sql =

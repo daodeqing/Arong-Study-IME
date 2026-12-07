@@ -61,20 +61,18 @@ TEST_CASE(MixedEnglishFirstPageCountShowsRealInflectionsWithoutRemovingOtherCand
     }
 }
 
-TEST_CASE(MixedEnglishFirstPageCountReservesEmojiAndClampsLearnedSlots)
+TEST_CASE(MixedEnglishFirstPageCountClampsLearnedSlots)
 {
     auto items = MixedEnglishItems();
-    items.emplace_back("work", "😀", 0, CandidateSource::Emoji);
     FanyImeIpc::EnglishPlacement placement;
     placement.page_size = 6;
     placement.first_page_count = 3;
     placement.slot = 5;
     FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
     REQUIRE_EQ(items.front().word, std::string("中文0"));
-    REQUIRE_EQ(items[2].word, std::string("work"));
-    REQUIRE_EQ(items[3].word, std::string("works"));
-    REQUIRE_EQ(items[4].word, std::string("worked"));
-    REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
+    REQUIRE_EQ(items[3].word, std::string("work"));
+    REQUIRE_EQ(items[4].word, std::string("works"));
+    REQUIRE_EQ(items[5].word, std::string("worked"));
 }
 
 TEST_CASE(MixedEnglishFirstPageCountHonorsSmallPagesAndExplicitFixedPositions)
@@ -103,54 +101,10 @@ TEST_CASE(MixedEnglishFirstPageCountHonorsSmallPagesAndExplicitFixedPositions)
         REQUIRE_EQ(items[index].word, normalized[index].word);
 }
 
-TEST_CASE(MixedEnglishFirstPageCountSharesThePageWithCloudAiAndEmoji)
-{
-    auto items = MixedEnglishItems();
-    items.emplace_back("work", "云", 0, CandidateSource::CloudSuggestion);
-    items.emplace_back("work", "AI", 0, CandidateSource::AiSuggestion);
-    items.emplace_back("work", "😀", 0, CandidateSource::Emoji);
-    FanyImeIpc::EnglishPlacement placement;
-    placement.page_size = 6;
-    placement.first_page_count = 3;
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items.front().word, std::string("中文0"));
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(EnglishOnFirstPage(items, 6), size_t{2});
-    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
-    REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
-    REQUIRE_EQ(std::count_if(items.begin(), items.end(),
-                             [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; }),
-               1);
-    const auto normalized = items;
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    for (size_t index = 0; index < items.size(); ++index)
-        REQUIRE_EQ(items[index].word, normalized[index].word);
-}
-
-TEST_CASE(MixedEnglishFirstPageCountDoesNotSplitQuickPhraseGroupsOrDisplaceTheChineseHead)
-{
-    for (size_t phrases : {size_t{3}, size_t{4}})
-    {
-        auto items = MixedEnglishItems();
-        for (size_t index = 0; index < phrases; ++index)
-            items.insert(items.begin() + static_cast<std::ptrdiff_t>(index),
-                         WordItem("work", "短语" + std::to_string(index), 0, CandidateSource::QuickPhrase));
-        FanyImeIpc::EnglishPlacement placement;
-        placement.page_size = 6;
-        placement.first_page_count = 3;
-        FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-        for (size_t index = 0; index < phrases; ++index)
-            REQUIRE_EQ(items[index].source, CandidateSource::QuickPhrase);
-        REQUIRE_EQ(items[phrases].word, std::string("中文0"));
-        REQUIRE_EQ(EnglishOnFirstPage(items, 6), size_t{5} - phrases);
-    }
-}
-
-TEST_CASE(MixedEnglishFirstPageCountIncludesFixedEnglishAndKeepsTheEmojiSlot)
+TEST_CASE(MixedEnglishFirstPageCountIncludesFixedEnglish)
 {
     auto items = MixedEnglishItems();
     items.back().fixed_position = 2;
-    items.emplace_back("work", "😀", 0, CandidateSource::Emoji);
     FanyImeIpc::EnglishPlacement placement;
     placement.page_size = 6;
     placement.first_page_count = 3;
@@ -158,7 +112,6 @@ TEST_CASE(MixedEnglishFirstPageCountIncludesFixedEnglishAndKeepsTheEmojiSlot)
     REQUIRE_EQ(EnglishOnFirstPage(items, 6), size_t{3});
     REQUIRE_EQ(items.front().word, std::string("中文0"));
     REQUIRE_EQ(items[1].word, std::string("workplace"));
-    REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
 }
 
 TEST_CASE(MixedEnglishFixedFirstWordLeavesTheSlotToTheNextUnfixedWord)
@@ -174,44 +127,6 @@ TEST_CASE(MixedEnglishFixedFirstWordLeavesTheSlotToTheNextUnfixedWord)
     const auto slotted = FanyImeIpc::SlottedEnglishIndex(items);
     REQUIRE(slotted.has_value());
     REQUIRE_EQ(items[*slotted].word, std::string("works"));
-}
-
-TEST_CASE(MixedEnglishSingleCompletionStillMovesAheadOfAsyncCandidates)
-{
-    auto items = MixedEnglishItems();
-    items.emplace_back("work", "日期", 0, CandidateSource::DateTime);
-    items.emplace_back("work", "云", 0, CandidateSource::CloudSuggestion);
-    items.emplace_back("work", "AI", 0, CandidateSource::AiSuggestion);
-    items.emplace_back("work", "😀", 0, CandidateSource::Emoji);
-    FanyImeIpc::EnglishPlacement placement;
-    placement.page_size = 5;
-    placement.require_exact = true;
-    placement.input = "wor";
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items[3].word, std::string("work"));
-    REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
-}
-
-TEST_CASE(MixedEnglishLearnedSlotDoesNotPushCloudOrAiOffTheFirstPage)
-{
-    auto items = MixedEnglishItems();
-    items.emplace_back("work", "云", 0, CandidateSource::CloudSuggestion);
-    items.emplace_back("work", "AI", 0, CandidateSource::AiSuggestion);
-    items.emplace_back("work", "😀", 0, CandidateSource::Emoji);
-    FanyImeIpc::EnglishPlacement placement;
-    placement.page_size = 6;
-    placement.first_page_count = 3;
-    placement.slot = 1;
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items.front().word, std::string("中文0"));
-    REQUIRE_EQ(items[1].word, std::string("work"));
-    const auto on_first_page = [&](CandidateSource source) {
-        return std::any_of(items.begin(), items.begin() + 6,
-                           [&](const WordItem &item) { return item.source == source; });
-    };
-    REQUIRE(on_first_page(CandidateSource::CloudSuggestion));
-    REQUIRE(on_first_page(CandidateSource::AiSuggestion));
-    REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
 }
 
 TEST_CASE(MixedEnglishFirstPageCountUsesDifferentWordsRatherThanCaseVariants)

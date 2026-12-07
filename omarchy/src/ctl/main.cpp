@@ -40,7 +40,7 @@
 #include <vector>
 
 #ifndef ARONG_STUDY_VERSION
-#define ARONG_STUDY_VERSION "0.8.20"
+#define ARONG_STUDY_VERSION "0.9.0"
 #endif
 
 namespace {
@@ -184,6 +184,7 @@ struct Options {
     bool no_plugin = false;
     bool waybar = false;
     bool pause_on_exit = false;
+    bool json_output = false;
 };
 
 std::string Trim(std::string_view view) {
@@ -474,6 +475,105 @@ std::string ReadStartupLanguage(const std::filesystem::path &fcitx_config) {
         return "cn";
     }
     return "en";
+}
+
+struct ClassicUiInfo {
+    bool present = false;
+    std::string theme;
+    std::string dark_theme;
+    std::string scale_with_dpi;
+};
+
+bool IsCustomThirdPartyTheme(std::string_view theme) {
+    const std::string lower = ToLower(Trim(theme));
+    return !lower.empty() && lower != "default" && lower != "default-dark" && lower != "omarchy";
+}
+
+ClassicUiInfo InspectClassicUiTheme(const std::filesystem::path &classicui_path) {
+    ClassicUiInfo info;
+    std::string content;
+    if (!ReadFileToString(classicui_path, &content)) {
+        return info;
+    }
+    info.present = true;
+    for (const std::string &line : SplitLines(content)) {
+        if (ParseSectionHeader(line).has_value()) {
+            break;
+        }
+        const std::string trimmed = Trim(line);
+        if (trimmed.empty() || trimmed.front() == '#') {
+            continue;
+        }
+        const std::size_t eq = trimmed.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        const std::string key = Trim(std::string_view(trimmed).substr(0, eq));
+        const std::string val = Trim(std::string_view(trimmed).substr(eq + 1));
+        if (key == "Theme") {
+            info.theme = val;
+        } else if (key == "DarkTheme") {
+            info.dark_theme = val;
+        } else if (key == "ScaleWithDPI") {
+            info.scale_with_dpi = val;
+        }
+    }
+    return info;
+}
+
+struct EnvironmentDInfo {
+    bool found = false;
+    std::filesystem::path path;
+    bool has_xmodifiers_fcitx = false;
+    bool has_gtk_im_fcitx = false;
+};
+
+EnvironmentDInfo InspectEnvironmentD(const std::filesystem::path &cfg_root, bool include_system_dirs) {
+    std::vector<std::filesystem::path> candidates = {
+        cfg_root / "environment.d" / "10-omarchy-fcitx.conf",
+        cfg_root / "environment.d" / "fcitx.conf",
+    };
+    if (include_system_dirs) {
+        candidates.emplace_back("/etc/environment.d/10-omarchy-fcitx.conf");
+        candidates.emplace_back("/etc/environment.d/fcitx.conf");
+    }
+
+    EnvironmentDInfo info;
+    std::error_code ec;
+    for (const auto &cand : candidates) {
+        if (!std::filesystem::is_regular_file(cand, ec)) {
+            continue;
+        }
+        std::string content;
+        if (!ReadFileToString(cand, &content)) {
+            continue;
+        }
+        info.found = true;
+        info.path = cand;
+        for (const std::string &line : SplitLines(content)) {
+            const std::string trimmed = Trim(line);
+            if (trimmed.empty() || trimmed.front() == '#') {
+                continue;
+            }
+            const std::size_t eq = trimmed.find('=');
+            if (eq == std::string::npos) {
+                continue;
+            }
+            const std::string key = Trim(std::string_view(trimmed).substr(0, eq));
+            std::string val = Trim(std::string_view(trimmed).substr(eq + 1));
+            if (val.size() >= 2 &&
+                ((val.front() == '"' && val.back() == '"') || (val.front() == '\'' && val.back() == '\''))) {
+                val = val.substr(1, val.size() - 2);
+            }
+            if (key == "XMODIFIERS" && val.find("fcitx") != std::string::npos) {
+                info.has_xmodifiers_fcitx = true;
+            } else if (key == "GTK_IM_MODULE" && val == "fcitx") {
+                info.has_gtk_im_fcitx = true;
+            }
+        }
+        return info;
+    }
+    return info;
 }
 
 struct ImEntry {
@@ -1119,6 +1219,13 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
         have_arong_dbus ? engine_json.value("prompt_preset", cfg.prompt_id) : cfg.prompt_id;
     const bool cet_gloss =
         have_arong_dbus ? engine_json.value("cet_gloss", cfg.sentence_vocabulary) : cfg.sentence_vocabulary;
+    const std::string schema = have_arong_dbus ? engine_json.value("schema", cfg.schema) : cfg.schema;
+    const std::string shuangpin_schema =
+        have_arong_dbus ? engine_json.value("shuangpin_schema", cfg.shuangpin_schema) : cfg.shuangpin_schema;
+    const bool fuzzy_pinyin = have_arong_dbus ? engine_json.value("fuzzy_pinyin", cfg.fuzzy_pinyin) : cfg.fuzzy_pinyin;
+    const bool api_configured = have_arong_dbus
+                                    ? engine_json.value("api_configured", arong_study::IsUsableApiConfig(cfg))
+                                    : arong_study::IsUsableApiConfig(cfg);
 
     bool ready = false;
     std::string message;
@@ -1142,6 +1249,10 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
             label = "en";
         } else if (translation_state == "pending") {
             label = "译…";
+        } else if (translation_state == "offline") {
+            label = "离线";
+        } else if (translation_state == "unconfigured") {
+            label = "未配置";
         } else if (sentence_translation && output_mode == "en") {
             label = "EN译";
         } else {
@@ -1176,6 +1287,10 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
     out["translation_state"] = translation_state;
     out["prompt_preset"] = prompt_preset;
     out["cet_gloss"] = cet_gloss;
+    out["schema"] = schema;
+    out["shuangpin_schema"] = shuangpin_schema;
+    out["fuzzy_pinyin"] = fuzzy_pinyin;
+    out["api_configured"] = api_configured;
     out["startupLanguage"] = startup_lang;
     out["label"] = label;
     out["tooltip"] = tooltip;
@@ -1199,7 +1314,11 @@ nlohmann::json FormatWaybarJson(const nlohmann::json &status) {
             css_class = "arong-en";
         } else if (trans_state == "pending") {
             css_class = "arong-pending";
-        } else if (trans_state == "failed") {
+        } else if (trans_state == "offline") {
+            css_class = "arong-offline";
+        } else if (trans_state == "unconfigured") {
+            css_class = "arong-unconfigured";
+        } else if (trans_state == "failed" || trans_state == "timeout") {
             css_class = "arong-failed";
         } else if (sentence && output_mode == "en") {
             css_class = "arong-translate";
@@ -1565,6 +1684,11 @@ int RunEnableCommand(const Options &opts) {
     std::error_code ec;
     const bool has_omarchy = !opts.no_plugin && CommandExistsOnPath("omarchy");
     const bool has_plugin_manifest = std::filesystem::is_regular_file(plugin_dir / "manifest.json", ec);
+    const auto classicui_path = fcitx_dir / "conf" / "classicui.conf";
+    const ClassicUiInfo classicui = InspectClassicUiTheme(classicui_path);
+    const bool has_theme_sync = CommandExistsOnPath("omarchy-theme-set-fcitx5");
+    const bool has_custom_theme =
+        IsCustomThirdPartyTheme(classicui.theme) || IsCustomThirdPartyTheme(classicui.dark_theme);
 
     if (opts.dry_run) {
         std::cout << "[dry-run] Would back up existing Fcitx5 config/profile from " << fcitx_dir << " into "
@@ -1582,6 +1706,13 @@ int RunEnableCommand(const Options &opts) {
         } else if (!opts.no_plugin) {
             std::cout << "[dry-run] Omarchy 4 plugin install skipped (omarchy=" << (has_omarchy ? "found" : "not found")
                       << ", plugin_dir=" << plugin_dir << ")\n";
+        }
+        if (has_theme_sync) {
+            if (has_custom_theme) {
+                std::cout << "[dry-run] Would preserve custom Fcitx5 theme in " << classicui_path << '\n';
+            } else {
+                std::cout << "[dry-run] Would run: omarchy-theme-set-fcitx5 --activate\n";
+            }
         }
         return 0;
     }
@@ -1647,6 +1778,19 @@ int RunEnableCommand(const Options &opts) {
 
     if (bus && opts.config_root.empty()) {
         CallArongStudyVoid(bus.get(), "ReloadConfig");
+    }
+
+    if (has_theme_sync) {
+        if (has_custom_theme) {
+            std::cout << "Preserving custom Fcitx5 theme in " << classicui_path << ".\n";
+        } else {
+            int theme_rc = 0;
+            if (RunProcess({"omarchy-theme-set-fcitx5", "--activate"}, false, nullptr, &theme_rc)) {
+                std::cout << "Synced Omarchy theme to Fcitx5 classicui.\n";
+            } else {
+                std::cerr << "Warning: omarchy-theme-set-fcitx5 --activate failed (exit " << theme_rc << ").\n";
+            }
+        }
     }
 
     if (!opts.no_plugin) {
@@ -2046,6 +2190,118 @@ int RunSetCetCommand(const Options &opts) {
     return 0;
 }
 
+int RunSetSchemaCommand(const Options &opts) {
+    const std::string raw = ToLower(Trim(opts.arg));
+    std::string schema;
+    std::string sp_layout;
+    if (raw == "quanpin" || raw == "shuangpin") {
+        schema = raw;
+    } else if (raw.rfind("shuangpin:", 0) == 0) {
+        schema = "shuangpin";
+        sp_layout = raw.substr(std::string_view("shuangpin:").size());
+        static constexpr std::array<std::string_view, 8> kLayouts = {
+            "xiaohe", "ziranma", "microsoft", "sogou", "ziguang", "zhinengabc", "guobiao", "pinyinjiajia",
+        };
+        if (std::find(kLayouts.begin(), kLayouts.end(), sp_layout) == kLayouts.end()) {
+            std::cerr << "arong-studyctl: unsupported shuangpin layout '" << sp_layout
+                      << "'. Expected xiaohe|ziranma|microsoft|sogou|ziguang|zhinengabc|guobiao|pinyinjiajia.\n";
+            return 2;
+        }
+    } else {
+        std::cerr << "arong-studyctl: --set-schema expects 'quanpin', 'shuangpin', or 'shuangpin:<layout>'.\n";
+        return 2;
+    }
+
+    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would set schema=\"" << schema << "\"";
+        if (!sp_layout.empty()) {
+            std::cout << ", shuangpin_schema=\"" << sp_layout << "\"";
+        }
+        std::cout << " in " << cfg_path << '\n';
+        return 0;
+    }
+
+    arong_study::Config cfg;
+    std::string err;
+    if (!LoadConfigForMutation(cfg_path, &cfg, &err)) {
+        std::cerr << "arong-studyctl: refusing to overwrite unreadable config: " << err << '\n';
+        return 1;
+    }
+    cfg.schema = schema;
+    if (!sp_layout.empty()) {
+        cfg.shuangpin_schema = sp_layout;
+    }
+    if (!arong_study::SaveConfigAtomic(cfg_path, cfg, &err)) {
+        std::cerr << "arong-studyctl: failed saving config: " << err << '\n';
+        return 1;
+    }
+    BusPtr bus = opts.config_root.empty() ? OpenUserBus() : nullptr;
+    if (bus) {
+        CallArongStudyVoid(bus.get(), "ReloadConfig");
+    }
+    return 0;
+}
+
+int RunSetFuzzyCommand(const Options &opts) {
+    const std::string val = ToLower(Trim(opts.arg));
+    bool enabled = false;
+    if (val == "on" || val == "true" || val == "1" || val == "yes") {
+        enabled = true;
+    } else if (val == "off" || val == "false" || val == "0" || val == "no") {
+        enabled = false;
+    } else {
+        std::cerr << "arong-studyctl: --set-fuzzy expects 'on' or 'off'.\n";
+        return 2;
+    }
+
+    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would set fuzzy_pinyin=" << (enabled ? "true" : "false") << " in " << cfg_path << '\n';
+        return 0;
+    }
+
+    arong_study::Config cfg;
+    std::string err;
+    if (!LoadConfigForMutation(cfg_path, &cfg, &err)) {
+        std::cerr << "arong-studyctl: refusing to overwrite unreadable config: " << err << '\n';
+        return 1;
+    }
+    cfg.fuzzy_pinyin = enabled;
+    if (!arong_study::SaveConfigAtomic(cfg_path, cfg, &err)) {
+        std::cerr << "arong-studyctl: failed saving config: " << err << '\n';
+        return 1;
+    }
+    BusPtr bus = opts.config_root.empty() ? OpenUserBus() : nullptr;
+    if (bus) {
+        CallArongStudyVoid(bus.get(), "ReloadConfig");
+    }
+    return 0;
+}
+
+int RunSyncThemeCommand(const Options &opts) {
+    const bool has_sync = CommandExistsOnPath("omarchy-theme-set-fcitx5");
+    if (opts.dry_run) {
+        if (has_sync) {
+            std::cout << "[dry-run] Would run: omarchy-theme-set-fcitx5 --activate\n";
+        } else {
+            std::cout << "[dry-run] omarchy-theme-set-fcitx5 not found on PATH; nothing would run.\n";
+        }
+        return 0;
+    }
+    if (!has_sync) {
+        std::cerr << "arong-studyctl: omarchy-theme-set-fcitx5 is not installed on PATH.\n";
+        return 1;
+    }
+    int exit_code = 0;
+    if (!RunProcess({"omarchy-theme-set-fcitx5", "--activate"}, false, nullptr, &exit_code)) {
+        std::cerr << "arong-studyctl: omarchy-theme-set-fcitx5 --activate failed (exit " << exit_code << ").\n";
+        return 1;
+    }
+    std::cout << "Synced Omarchy theme to Fcitx5 classicui.\n";
+    return 0;
+}
+
 std::string PromptLine(std::string_view label, std::string_view current) {
     std::cout << label;
     if (!current.empty()) {
@@ -2209,29 +2465,47 @@ int RunTestApiCommand(const Options &opts) {
     const arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
 
     const std::string endpoint = arong_study::openai_url::ChatCompletionsEndpoint(cfg.endpoint);
-    if (!arong_study::openai_url::IsHttpOrHttpsUrl(endpoint)) {
-        std::cerr << "Error: invalid endpoint URL in " << cfg_path << ". Run 'arong-studyctl --config'.\n";
+    const std::string ep_display = StripUrlQueryForDisplay(endpoint.empty() ? cfg.endpoint : endpoint);
+
+    auto fail_result = [&](long http_code, long long elapsed_ms, const std::string &err_msg) {
+        if (opts.json_output) {
+            const nlohmann::json j = {
+                {"ok", false},        {"http_code", http_code}, {"latency_ms", elapsed_ms},
+                {"model", cfg.model}, {"endpoint", ep_display}, {"error", err_msg},
+            };
+            std::cout << j.dump() << '\n';
+        } else {
+            std::cerr << "FAIL";
+            if (http_code > 0 || elapsed_ms > 0) {
+                std::cerr << " (";
+                if (http_code > 0) {
+                    std::cerr << "HTTP " << http_code << ", ";
+                }
+                std::cerr << elapsed_ms << " ms)";
+            }
+            std::cerr << ": " << err_msg << '\n';
+        }
         return 1;
+    };
+
+    if (!arong_study::openai_url::IsHttpOrHttpsUrl(endpoint)) {
+        return fail_result(0, 0, "invalid endpoint URL in " + cfg_path.string() + " (run 'arong-studyctl --config')");
     }
     if (Trim(cfg.model).empty()) {
-        std::cerr << "Error: model name is empty in " << cfg_path << ". Run 'arong-studyctl --config'.\n";
-        return 1;
+        return fail_result(0, 0, "model name is empty in " + cfg_path.string() + " (run 'arong-studyctl --config')");
     }
     const std::string api_key = arong_study::ResolveApiKey(cfg);
     if (!arong_study::openai_url::IsLoopbackUrl(endpoint) && !arong_study::IsUsableSecret(api_key)) {
-        std::cerr << "Error: API key is missing for remote endpoint. Configure token or set ARONG_API_KEY.\n";
-        return 1;
+        return fail_result(0, 0, "API key is missing for remote endpoint; configure token or set ARONG_API_KEY");
     }
 
     CurlGlobalGuard curl_guard;
     if (!curl_guard.ok) {
-        std::cerr << "Error: curl_global_init failed.\n";
-        return 1;
+        return fail_result(0, 0, "curl_global_init failed");
     }
     CurlHandle curl;
     if (curl.raw == nullptr) {
-        std::cerr << "Error: curl_easy_init failed.\n";
-        return 1;
+        return fail_result(0, 0, "curl_easy_init failed");
     }
 
     nlohmann::json req;
@@ -2261,8 +2535,8 @@ int RunTestApiCommand(const Options &opts) {
     }
 
     CurlResponseBuffer resp;
-    const long connect_ms = static_cast<long>(std::clamp(cfg.connect_timeout_ms, 500, 15000));
-    const long total_ms = static_cast<long>(std::clamp(cfg.request_timeout_ms, 2000, 60000));
+    const long connect_ms = static_cast<long>(std::clamp(cfg.connect_timeout_ms, 200, 30000));
+    const long total_ms = static_cast<long>(std::clamp(cfg.request_timeout_ms, 1000, 120000));
 
     curl_easy_setopt(curl.raw, CURLOPT_URL, endpoint.c_str());
     curl_easy_setopt(curl.raw, CURLOPT_HTTPHEADER, headers.raw);
@@ -2279,42 +2553,41 @@ int RunTestApiCommand(const Options &opts) {
     curl_easy_setopt(curl.raw, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
     curl_easy_setopt(curl.raw, CURLOPT_WRITEDATA, &resp);
 
-    if (cfg.proxy_mode == "none") {
+    if (cfg.proxy_mode == "none" || (cfg.proxy_mode == "system" && arong_study::openai_url::IsLoopbackUrl(endpoint))) {
         curl_easy_setopt(curl.raw, CURLOPT_PROXY, "");
     } else if (cfg.proxy_mode == "custom" && !Trim(cfg.proxy_server).empty()) {
         curl_easy_setopt(curl.raw, CURLOPT_PROXY, cfg.proxy_server.c_str());
     }
 
-    std::cout << "Testing " << StripUrlQueryForDisplay(endpoint) << " (model=" << cfg.model << ")...\n";
+    if (!opts.json_output) {
+        std::cout << "Testing " << ep_display << " (model=" << cfg.model << ")...\n";
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const CURLcode rc = curl_easy_perform(curl.raw);
     const auto t1 = std::chrono::steady_clock::now();
-    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+    const long long elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
 
     if (rc != CURLE_OK) {
-        std::cerr << "FAIL (" << elapsed_ms
-                  << " ms): " << (resp.overflow ? "response exceeded 1 MiB safety cap" : curl_easy_strerror(rc))
-                  << '\n';
-        return 1;
+        const std::string msg = resp.overflow ? "response exceeded 1 MiB safety cap" : curl_easy_strerror(rc);
+        return fail_result(0, elapsed_ms, msg);
     }
 
     long http_code = 0;
     curl_easy_getinfo(curl.raw, CURLINFO_RESPONSE_CODE, &http_code);
     if (http_code < 200 || http_code >= 300) {
-        std::cerr << "FAIL (HTTP " << http_code << ", " << elapsed_ms << " ms)\n";
+        std::string err_msg = "HTTP " + std::to_string(http_code);
         const auto err_json = nlohmann::json::parse(resp.body, nullptr, false);
         if (!err_json.is_discarded() && err_json.contains("error") && err_json["error"].is_object() &&
             err_json["error"].contains("message") && err_json["error"]["message"].is_string()) {
-            std::cerr << "API message: " << err_json["error"]["message"].get<std::string>() << '\n';
+            err_msg += ": " + err_json["error"]["message"].get<std::string>();
         }
-        return 1;
+        return fail_result(http_code, elapsed_ms, err_msg);
     }
 
     const auto parsed = nlohmann::json::parse(resp.body, nullptr, false);
     if (parsed.is_discarded() || !parsed.contains("choices") || !parsed["choices"].is_array() ||
         parsed["choices"].empty()) {
-        std::cerr << "FAIL (HTTP " << http_code << ", " << elapsed_ms << " ms): unexpected JSON response format\n";
-        return 1;
+        return fail_result(http_code, elapsed_ms, "unexpected JSON response format");
     }
     const auto &first = parsed["choices"][0];
     std::string preview;
@@ -2322,9 +2595,20 @@ int RunTestApiCommand(const Options &opts) {
         first["message"]["content"].is_string()) {
         preview = Trim(first["message"]["content"].get<std::string>());
     }
-    std::cout << "OK (HTTP " << http_code << ", " << elapsed_ms << " ms)\n";
-    if (!preview.empty()) {
-        std::cout << "Sample translation: " << preview << '\n';
+    if (opts.json_output) {
+        nlohmann::json out = {
+            {"ok", true},         {"http_code", http_code}, {"latency_ms", elapsed_ms},
+            {"model", cfg.model}, {"endpoint", ep_display},
+        };
+        if (!preview.empty()) {
+            out["sample"] = preview;
+        }
+        std::cout << out.dump() << '\n';
+    } else {
+        std::cout << "OK (HTTP " << http_code << ", " << elapsed_ms << " ms)\n";
+        if (!preview.empty()) {
+            std::cout << "Sample translation: " << preview << '\n';
+        }
     }
     return 0;
 }
@@ -2357,6 +2641,8 @@ int RunDoctorCommand(const Options &opts) {
         ++fails;
         std::cout << "  [FAIL] " << name << ": " << detail << '\n';
     };
+
+    const auto cfg_root = ResolveConfigRoot(opts);
 
     std::cout << "\nArong Study IME — System Diagnostics (v" << ARONG_STUDY_VERSION << ")\n";
     std::cout << "====================================================\n";
@@ -2431,7 +2717,7 @@ int RunDoctorCommand(const Options &opts) {
         fail("LibIME data", "libime pinyin data (/usr/share/libime/sc.dict) not found");
     }
 
-    // 5. cet.bin integrity (ACET v1 + CRC32 via CetDictionary::Open)
+    // 5. cet.bin integrity & supplementary dev/spoken dictionary
     const auto cet_path = arong_study::DefaultCetDictPath();
     if (std::filesystem::is_regular_file(cet_path, ec)) {
         arong_study::CetDictionary dict;
@@ -2448,13 +2734,27 @@ int RunDoctorCommand(const Options &opts) {
         warn("CET-4/6 dict", "not found at " + cet_path.string() + " (glosses will be skipped)");
     }
 
-    // 6. Wayland / XWayland IM environment
+    const auto dev_spoken_path = arong_study::DefaultDevSpokenDictPath();
+    if (std::filesystem::is_regular_file(dev_spoken_path, ec)) {
+        std::error_code sz_ec;
+        const auto dict_bytes = std::filesystem::file_size(dev_spoken_path, sz_ec);
+        if (!sz_ec && dict_bytes > 0) {
+            ok("Dev/spoken dict", dev_spoken_path.string() + " (" + std::to_string(dict_bytes) + " bytes)");
+        } else {
+            warn("Dev/spoken dict", dev_spoken_path.string() + " is empty");
+        }
+    } else {
+        warn("Dev/spoken dict", "not found at " + dev_spoken_path.string() + " (using base sc.dict only)");
+    }
+
+    // 6. Wayland / XWayland IM environment & environment.d
     const char *wayland = std::getenv("WAYLAND_DISPLAY");
     const char *session_type = std::getenv("XDG_SESSION_TYPE");
     const char *xmodifiers = std::getenv("XMODIFIERS");
     const char *gtk_im = std::getenv("GTK_IM_MODULE");
     const char *qt_im = std::getenv("QT_IM_MODULE");
-    if (wayland != nullptr && wayland[0] != '\0') {
+    const bool on_wayland = (wayland != nullptr && wayland[0] != '\0');
+    if (on_wayland) {
         ok("Display session", std::string("Wayland (") + wayland + ")");
     } else if (session_type != nullptr && session_type[0] != '\0') {
         warn("Display session", std::string("XDG_SESSION_TYPE=") + session_type + " (WAYLAND_DISPLAY unset)");
@@ -2466,7 +2766,7 @@ int RunDoctorCommand(const Options &opts) {
     } else {
         warn("XMODIFIERS", "not set to @im=fcitx (XWayland apps may not receive IME input)");
     }
-    if (wayland != nullptr && wayland[0] != '\0') {
+    if (on_wayland) {
         if (gtk_im != nullptr && std::string_view(gtk_im) == "fcitx") {
             warn("GTK_IM_MODULE", "set to 'fcitx' on Wayland (unset is preferred for native text-input-v3)");
         } else {
@@ -2479,8 +2779,20 @@ int RunDoctorCommand(const Options &opts) {
         ok("QT_IM_MODULE", "(unset — native Wayland text-input-v3)");
     }
 
+    const EnvironmentDInfo envd = InspectEnvironmentD(cfg_root, opts.config_root.empty());
+    if (!envd.found) {
+        warn("environment.d", "no 10-omarchy-fcitx.conf or fcitx.conf found under " +
+                                  (cfg_root / "environment.d").string() +
+                                  (opts.config_root.empty() ? " or /etc/environment.d" : ""));
+    } else if (!envd.has_xmodifiers_fcitx) {
+        warn("environment.d", envd.path.string() + " is missing XMODIFIERS=@im=fcitx");
+    } else if (on_wayland && envd.has_gtk_im_fcitx) {
+        warn("environment.d", envd.path.string() + " sets GTK_IM_MODULE=fcitx on Wayland (unset is preferred)");
+    } else {
+        ok("environment.d", envd.path.string() + " configures XMODIFIERS for fcitx5");
+    }
+
     // 7. Chromium / Electron Wayland IME flags
-    const auto cfg_root = ResolveConfigRoot(opts);
     const std::array<std::filesystem::path, 3> flag_files = {
         cfg_root / "chromium-flags.conf",
         cfg_root / "electron-flags.conf",
@@ -2500,7 +2812,7 @@ int RunDoctorCommand(const Options &opts) {
              "if IME does not trigger in browsers/Electron apps");
     }
 
-    // 8. Config file permissions & API config usability (never leaks secrets)
+    // 8. Config file permissions (strict 0600) & API config usability (never leaks secrets)
     const auto arong_cfg_path = arong_study::DefaultConfigPath(opts.config_root);
     if (std::filesystem::is_regular_file(arong_cfg_path, ec)) {
         struct stat st {};
@@ -2509,7 +2821,8 @@ int RunDoctorCommand(const Options &opts) {
             if ((perms & 0077) == 0) {
                 ok("Config perms", arong_cfg_path.string() + " is owner-only (0600)");
             } else {
-                warn("Config perms", arong_cfg_path.string() + " is readable by group/others; run 'chmod 600' on it");
+                fail("Config perms", arong_cfg_path.string() + " is accessible by group/others; run 'chmod 600 " +
+                                         arong_cfg_path.string() + "'");
             }
         }
         const arong_study::Config cfg = arong_study::LoadConfig(arong_cfg_path);
@@ -2524,10 +2837,76 @@ int RunDoctorCommand(const Options &opts) {
         warn("Config file", arong_cfg_path.string() + " not found (run 'arong-studyctl --enable')");
     }
 
-    // 9. Omarchy 4 plugin installation
-    const auto omarchy_plugin_manifest = cfg_root / "omarchy" / "plugins" / kPluginId / "manifest.json";
+    // 8b. Fcitx5 ClassicUI theme & HiDPI scaling
+    const auto classicui_path = ResolveFcitxDir(opts) / "conf" / "classicui.conf";
+    const ClassicUiInfo classicui = InspectClassicUiTheme(classicui_path);
+    const bool has_theme_sync = CommandExistsOnPath("omarchy-theme-set-fcitx5");
+    if (!classicui.present) {
+        if (has_theme_sync) {
+            warn("ClassicUI theme", classicui_path.string() + " not found (run 'arong-studyctl --sync-theme')");
+        } else {
+            ok("ClassicUI theme", "using Fcitx5 default (classicui.conf absent)");
+        }
+    } else {
+        const std::string lower_dpi = ToLower(classicui.scale_with_dpi);
+        const std::string theme_summary =
+            "Theme=" + (classicui.theme.empty() ? "(unset)" : classicui.theme) +
+            ", DarkTheme=" + (classicui.dark_theme.empty() ? "(unset)" : classicui.dark_theme);
+        if (lower_dpi == "false" || lower_dpi == "0" || lower_dpi == "no") {
+            warn("ClassicUI theme", theme_summary + "; ScaleWithDPI=False (enable ScaleWithDPI for crisp HiDPI)");
+        } else if (has_theme_sync && (classicui.theme.empty() || ToLower(classicui.theme) == "default")) {
+            warn("ClassicUI theme", theme_summary + " (run 'arong-studyctl --sync-theme' to match Omarchy palette)");
+        } else {
+            ok("ClassicUI theme", theme_summary);
+        }
+    }
+
+    // 9. Omarchy 4 plugin installation & manifest/symlink validation
+    const auto omarchy_plugin_dir = cfg_root / "omarchy" / "plugins" / kPluginId;
+    const auto omarchy_plugin_manifest = omarchy_plugin_dir / "manifest.json";
     if (std::filesystem::is_regular_file(omarchy_plugin_manifest, ec)) {
-        ok("Omarchy plugin", "installed at " + omarchy_plugin_manifest.parent_path().string());
+        std::string found_symlink;
+        std::error_code walk_ec;
+        for (std::filesystem::recursive_directory_iterator it(omarchy_plugin_dir, walk_ec), end; it != end && !walk_ec;
+             it.increment(walk_ec)) {
+            if (it->path().filename() == ".git") {
+                it.disable_recursion_pending();
+                continue;
+            }
+            if (it->is_symlink(walk_ec)) {
+                found_symlink = it->path().string();
+                break;
+            }
+        }
+        if (!found_symlink.empty()) {
+            fail("Omarchy plugin", "symlink not allowed inside plugin directory: " + found_symlink);
+        } else if (CommandExistsOnPath("omarchy")) {
+            std::string val_out;
+            int val_rc = 0;
+            if (RunProcess({"omarchy", "plugin", "validate", omarchy_plugin_dir.string()}, true, &val_out, &val_rc)) {
+                ok("Omarchy plugin", "validated at " + omarchy_plugin_dir.string());
+            } else {
+                const std::string detail = Trim(val_out);
+                fail("Omarchy plugin", "omarchy plugin validate failed (exit " + std::to_string(val_rc) + ")" +
+                                           (detail.empty() ? std::string{} : (": " + detail)));
+            }
+        } else {
+            std::string manifest_raw;
+            if (!ReadFileToString(omarchy_plugin_manifest, &manifest_raw)) {
+                fail("Omarchy plugin", "could not read " + omarchy_plugin_manifest.string());
+            } else {
+                const auto parsed = nlohmann::json::parse(manifest_raw, nullptr, false);
+                const bool valid_manifest =
+                    !parsed.is_discarded() && parsed.is_object() && parsed.contains("schemaVersion") &&
+                    parsed["schemaVersion"].is_number_integer() && parsed["schemaVersion"].get<int>() == 1 &&
+                    parsed.value("id", std::string{}) == kPluginId;
+                if (valid_manifest) {
+                    ok("Omarchy plugin", "installed at " + omarchy_plugin_dir.string());
+                } else {
+                    fail("Omarchy plugin", "invalid manifest.json at " + omarchy_plugin_manifest.string());
+                }
+            }
+        }
     } else if (CommandExistsOnPath("omarchy")) {
         warn("Omarchy plugin", "not installed yet (run 'arong-studyctl --enable')");
     } else {
@@ -2555,6 +2934,9 @@ void PrintUsage() {
               << "  --set-startup <en|cn>        Set Fcitx5 ActiveByDefault startup language\n"
               << "  --set-prompt <preset>        Set scene prompt (daily|casual|academic|creative|custom_1..3)\n"
               << "  --set-cet <on|off>           Enable or disable CET-4/6 vocabulary glosses\n"
+              << "  --set-schema <scheme>        Set input scheme (quanpin | shuangpin | shuangpin:<layout>)\n"
+              << "  --set-fuzzy <on|off>         Enable or disable fuzzy pinyin\n"
+              << "  --sync-theme                 Sync Omarchy color theme into Fcitx5 classicui\n"
               << "  --config, config             Interactive terminal setup wizard (0600 atomic save)\n"
               << "  --test-api, test-api         Test configured OpenAI-compatible translation endpoint\n"
               << "  --doctor, doctor             Run Fcitx5, LibIME, CET, Wayland & API diagnostics\n"
@@ -2566,11 +2948,13 @@ void PrintUsage() {
               << "  --plugin-dir <dir>           Override Omarchy plugin source directory\n"
               << "  --dry-run                    Print planned changes without modifying files or D-Bus\n"
               << "  --no-plugin                  Skip Omarchy plugin add/disable during enable/disable\n"
+              << "  --json                       Emit machine-readable JSON output (with --test-api)\n"
               << "  --pause                      Wait for Enter on TTY before exiting\n";
 }
 
 bool CommandTakesValue(std::string_view cmd) {
-    return cmd == "set-mode" || cmd == "set-startup" || cmd == "set-prompt" || cmd == "set-cet";
+    return cmd == "set-mode" || cmd == "set-startup" || cmd == "set-prompt" || cmd == "set-cet" ||
+           cmd == "set-schema" || cmd == "set-fuzzy";
 }
 
 std::string NormalizeCommand(std::string_view raw) {
@@ -2615,12 +2999,14 @@ bool ParseArgs(int argc, char **argv, Options *opts, std::string *error_out) {
             opts->waybar = true;
         } else if (tok == "--pause") {
             opts->pause_on_exit = true;
+        } else if (tok == "--json") {
+            opts->json_output = true;
         } else if (opts->command.empty()) {
             const std::string cmd = NormalizeCommand(tok);
-            static constexpr std::array<std::string_view, 17> kValid = {
-                "watch",         "enable",          "disable",  "rollback",    "status",     "toggle",
-                "toggle-output", "toggle-sentence", "set-mode", "set-startup", "set-prompt", "set-cet",
-                "config",        "test-api",        "doctor",   "help",        "version",
+            static constexpr std::array<std::string_view, 20> kValid = {
+                "watch",           "enable",   "disable",     "rollback",   "status",  "toggle",     "toggle-output",
+                "toggle-sentence", "set-mode", "set-startup", "set-prompt", "set-cet", "set-schema", "set-fuzzy",
+                "sync-theme",      "config",   "test-api",    "doctor",     "help",    "version",
             };
             const bool valid = std::any_of(kValid.begin(), kValid.end(), [&](std::string_view v) { return v == cmd; });
             if (!valid) {
@@ -2698,6 +3084,12 @@ int main(int argc, char **argv) {
         rc = RunSetPromptCommand(opts);
     } else if (opts.command == "set-cet") {
         rc = RunSetCetCommand(opts);
+    } else if (opts.command == "set-schema") {
+        rc = RunSetSchemaCommand(opts);
+    } else if (opts.command == "set-fuzzy") {
+        rc = RunSetFuzzyCommand(opts);
+    } else if (opts.command == "sync-theme") {
+        rc = RunSyncThemeCommand(opts);
     } else if (opts.command == "config") {
         rc = RunConfigWizardCommand(opts);
     } else if (opts.command == "test-api") {

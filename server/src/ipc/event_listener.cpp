@@ -1,5 +1,4 @@
 #include "event_listener.h"
-#include "engine/contracts/temporary_japanese_input.h"
 #include <Windows.h>
 #include <debugapi.h>
 #include <ioapiset.h>
@@ -10,7 +9,6 @@
 #include <utility>
 #include <unordered_map>
 #include "Ipc.h"
-#include "ipc/ai_context_policy.h"
 #include "ipc/async_request_origin.h"
 #include "ipc/candidate_ui_owner.h"
 #include "ipc/input_key_policy.h"
@@ -18,45 +16,23 @@
 #include "ipc.h"
 #include "defines/globals.h"
 #include "utils/common_utils.h"
-#include <boost/range/iterator_range_core.hpp>
-#include <boost/range/iterator_range.hpp>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string.hpp>
 #include "global/globals.h"
-#include "ipc/event_listener.h"
 #include "window/caret_state_indicator.h"
 #include "window/caret_state_indicator_policy.h"
 #include "utils/ime_utils.h"
-#include "cloud/cloud_ime.h"
 #include "cloud/cloud_translation.h"
-#include "ai/ai_assistant.h"
 #include "english/english_ime.h"
 #include "config/ime_config.h"
-#include "engine/contracts/date_time_input.h"
 #include "engine/contracts/uiless_page.h"
-#include "engine/contracts/v_mode_input.h"
-#include "conversion/chinese_converter.h"
 #include "log/candidate_diag_log.h"
 #include "ipc/event_listener_internal.h"
 #include "cloud/sentence_translation.h"
 #include "ipc/output_language_policy.h"
-#include "ai/jev_candidate_policy.h"
 
 using namespace event_listener_detail;
 
 namespace event_listener_detail
 {
-bool g_quick_phrase_triggered = false;
-bool g_radical_mode_triggered = false;
-bool g_date_time_mode_triggered = false;
-bool g_emoji_mode_triggered = false;
-bool g_kaomoji_mode_triggered = false;
-bool g_symbol_mode_triggered = false;
-bool g_jianpin_mode_triggered = false;
-bool g_y_mode_triggered = false;
-bool g_r_mode_triggered = false;
-std::shared_ptr<IInputSession> g_r_mode_original_session;
-std::shared_ptr<IInputSession> g_language_cycle_parked_session;
 bool g_english_input_mode = false;
 std::atomic_bool g_output_language_english{OutputLanguagePolicy::InitialOutputLanguageIsEnglish()};
 } // namespace event_listener_detail
@@ -85,8 +61,6 @@ std::string g_candidate_translation_signature;
 // 数字键像选普通候选一样选一条上屏。输入串一个字都没动，所以退出这个子模式时把原来的
 // items / 页码 / 高亮位原样放回去就行，不需要重新查词。
 bool g_translation_candidates_active = false;
-bool g_date_time_page_active = false;
-std::string g_date_time_page_keyword;
 std::vector<WordItem> g_translation_saved_items;
 int g_translation_saved_page_index = 0;
 int g_translation_saved_selected_index = 0;
@@ -94,13 +68,13 @@ bool g_translation_saved_selection_started = false;
 
 std::string TranslationIdentity(const EnglishIme::TranslationQuery &query)
 {
-    return GetConfiguredTencentTmt().target_language + ":" +
+    return GetConfiguredTranslation()->target_language + ":" +
            (query.direction == EnglishIme::TranslationDirection::EnglishToChinese ? "e:" : "z:") + query.key;
 }
 
 bool IsCandidateSubPageActive()
 {
-    return g_translation_candidates_active || g_date_time_page_active;
+    return g_translation_candidates_active;
 }
 
 void LatchCandidateUiInteraction()
@@ -238,133 +212,15 @@ void HideCandidateWindowAndDropItems()
 }
 } // namespace event_listener_detail
 
-namespace event_listener_detail
-{
-bool IsQuickPhraseCompositionActive(const std::string &raw)
-{
-    return g_quick_phrase_triggered && !raw.empty() && raw.front() == 'K';
-}
-
-// U 模式：Shift+U 唤醒后整段组合都归它，和 K 模式一样只看唤醒标记与首字符。串里混进的撇号、
-// 大写字母等照常进 raw（TSF 的按键缓冲同样收下它们，两侧才不会错位），只是查不出候选；
-// 判据若要求其余全是 a-z，这种串就会掉回普通拼音路径。
-bool IsRadicalCompositionActive(const std::string &raw)
-{
-    return g_radical_mode_triggered && !raw.empty() && raw.front() == 'U';
-}
-
-// T 后面是小写唤醒词，或者以数字开头的指定日期时间（形状见 engine/contracts/date_time_input.h）。后者
-// 不再看其余字符：字母键照常进输入串，T2024a 仍算 T 模式，只是没有候选。
-bool IsDateTimeCompositionActive(const std::string &raw)
-{
-    if (!g_date_time_mode_triggered || raw.empty() || raw.front() != 'T')
-        return false;
-    return FanyImeDateTimeInput::IsSpecificBody(raw.data() + 1, raw.size() - 1) ||
-           std::all_of(raw.begin() + 1, raw.end(), [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; });
-}
-
-bool IsEmojiCompositionActive(const std::string &raw)
-{
-    return g_emoji_mode_triggered && !raw.empty() && raw.front() == 'E' &&
-           std::all_of(raw.begin() + 1, raw.end(), [](unsigned char ch) {
-               return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '\'';
-           });
-}
-
-bool IsKaomojiCompositionActive(const std::string &raw)
-{
-    return g_kaomoji_mode_triggered && !raw.empty() && raw.front() == 'M' &&
-           std::all_of(raw.begin() + 1, raw.end(), [](unsigned char ch) {
-               return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '\'';
-           });
-}
-
-// S 模式：符号编码只有字母（万象分组码与 codex 符号名），大写按小写查。
-bool IsSymbolCompositionActive(const std::string &raw)
-{
-    return g_symbol_mode_triggered && !raw.empty() && raw.front() == 'S' &&
-           std::all_of(raw.begin() + 1, raw.end(),
-                       [](unsigned char ch) { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'); });
-}
-
-bool IsJianpinCompositionActive(const std::string &raw)
-{
-    return g_jianpin_mode_triggered && !raw.empty() && raw.front() == 'J';
-}
-
-bool IsYModeCompositionActive(const std::string &raw)
-{
-    return g_y_mode_triggered && !raw.empty() && raw.front() == 'Y' &&
-           std::all_of(raw.begin() + 1, raw.end(),
-                       [](unsigned char ch) { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'); });
-}
-
-bool IsYModeInput(const std::string &raw)
-{
-    return IsYModeCompositionActive(raw) && raw.size() > 1;
-}
-
-FanyImeVModeInput::Trigger CurrentVModeTrigger()
-{
-    return FanyImeVModeInput::TriggerFromPayload(FormatVModeWorkerPayload().front());
-}
-
-// V 模式没有单独的触发标记：V（全拼还有 v）后面紧跟数字或左括号就是，和 TSF 用同一条规则
-// （engine/contracts/v_mode_input.h），所以小写 v 开头的 vip 仍是普通输入。
-bool IsVModeCompositionActive(const std::string &raw)
-{
-    return FanyImeVModeInput::IsComposition(raw.data(), raw.size(), CurrentVModeTrigger());
-}
-
-void ClearSpecialModeTriggers()
-{
-    g_quick_phrase_triggered = false;
-    g_radical_mode_triggered = false;
-    g_date_time_mode_triggered = false;
-    g_emoji_mode_triggered = false;
-    g_kaomoji_mode_triggered = false;
-    g_symbol_mode_triggered = false;
-    g_jianpin_mode_triggered = false;
-    g_y_mode_triggered = false;
-    g_r_mode_triggered = false;
-}
-
-// True whenever a K/U/T/E/M/S/J/Y special-mode composition is in progress, even when the
-// typed text is not yet a complete keyword/letter sequence. Such input must never
-// be interpreted as normal pinyin.
-bool IsSpecialModeCompositionActive(const std::string &raw)
-{
-    return IsQuickPhraseCompositionActive(raw) || IsRadicalCompositionActive(raw) || IsDateTimeCompositionActive(raw) ||
-           IsEmojiCompositionActive(raw) || IsKaomojiCompositionActive(raw) || IsSymbolCompositionActive(raw) ||
-           IsJianpinCompositionActive(raw) || IsYModeCompositionActive(raw) || IsVModeCompositionActive(raw);
-}
-
-bool IsWubiLiteralComposition(const std::string &raw)
-{
-    // T 模式按触发标记认，不按 IsDateTimeCompositionActive 的形状认：模式里敲了主体不收的键
-    // （TdatE），组合只是不再出日期，里面的字母仍然不是要上屏的五笔码（tdat）。
-    return (g_date_time_mode_triggered && !raw.empty() && raw.front() == 'T') || IsVModeCompositionActive(raw);
-}
-} // namespace event_listener_detail
-
 namespace
 {
 std::mutex g_async_request_mutex;
-uint64_t g_cloud_generation = 0;
 uint64_t g_english_generation = 0;
 uint64_t g_mixed_generation = 0;
-uint64_t g_ai_generation = 0;
-AsyncRequestOrigin g_cloud_request_origin;
 AsyncRequestOrigin g_english_request_origin;
 AsyncRequestOrigin g_mixed_request_origin;
-AsyncRequestOrigin g_ai_request_origin;
-std::string g_ai_context;
-// g_ai_context 属于哪一次焦点会话。换了宿主进程（client_id）或焦点会话重新激活（activation_epoch）
-// 就清空，免得在一个应用里打的字被带进另一个应用的 AI 请求。
-uint64_t g_ai_context_client_id = 0;
-uint64_t g_ai_context_activation_epoch = 0;
-// 当前按键来自密码 / PIN 输入框（TSF 按 InputScope 判定）：不发 AI 请求，上屏也不进上下文。
-bool g_ai_sensitive_field = false;
+// 当前按键来自密码 / PIN 输入框（TSF 按 InputScope 判定）：不启用整句翻译。
+bool g_sensitive_input_field = false;
 std::mutex g_status_snapshot_mutex;
 int g_latest_status_snapshot = -1;
 bool g_latest_english_input_mode = false;
@@ -458,8 +314,6 @@ void SetEnglishInputMode(bool enabled)
     }
     g_english_input_mode = enabled;
     PublishEnglishInputModeValue(enabled);
-    BroadcastToTsfWorkerThreadViaNamedpipe(FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged,
-                                           FanyNamedPipe::TemporaryJapanesePolicyPayload());
 }
 
 bool IsEnglishOutputEnabled()
@@ -469,7 +323,12 @@ bool IsEnglishOutputEnabled()
 
 bool IsSensitiveInputField()
 {
-    return g_ai_sensitive_field;
+    return g_sensitive_input_field;
+}
+
+void SetSensitiveInputField(bool sensitive_field)
+{
+    g_sensitive_input_field = sensitive_field;
 }
 
 void SendOutputLanguageState(uint64_t client_id, uint64_t activation_epoch)
@@ -546,20 +405,6 @@ void PostOutputLanguageBadge(bool english, int anchor_x, int anchor_y)
         delete request;
 }
 
-void UpdateCloudInput(const std::string &input, uint64_t client_id, uint64_t activation_epoch)
-{
-    std::lock_guard lock(g_async_request_mutex);
-    const std::string effective_input = GetConfiguredCloudCandidatesEnabled() ? input : std::string{};
-    const bool japanese = g_inputSession && g_inputSession->current_scheme_type() == SchemeType::JapaneseRomaji;
-    CloudIme::OnInputChanged(effective_input, japanese);
-    ++g_cloud_generation;
-    g_cloud_request_origin = effective_input.empty()
-                                 ? AsyncRequestOrigin{}
-                                 : AsyncRequestOrigin{client_id, activation_epoch, g_cloud_generation, effective_input};
-    if (!effective_input.empty() && g_inputSession)
-        g_cloud_request_origin.engine_query = g_inputSession->online_query();
-}
-
 void UpdateEnglishInput(const std::string &input, uint64_t client_id, uint64_t activation_epoch, bool dedicated_mode)
 {
     std::lock_guard lock(g_async_request_mutex);
@@ -580,60 +425,6 @@ void UpdateMixedInput(MixedCandidates::Request request, uint64_t client_id, uint
     ++g_mixed_generation;
     g_mixed_request_origin = input.empty() ? AsyncRequestOrigin{}
                                            : AsyncRequestOrigin{client_id, activation_epoch, g_mixed_generation, input};
-}
-} // namespace event_listener_detail
-
-namespace
-{
-std::vector<std::string> SplitPinyin(const std::string &segmentation)
-{
-    std::vector<std::string> result;
-    boost::split(result, segmentation, boost::is_any_of("' "), boost::token_compress_on);
-    result.erase(std::remove_if(result.begin(), result.end(), [](const std::string &item) { return item.empty(); }),
-                 result.end());
-    return result;
-}
-} // namespace
-
-namespace event_listener_detail
-{
-void UpdateAiInput(const std::string &identity, uint64_t client_id, uint64_t activation_epoch)
-{
-    ClearJevSelection();
-    std::lock_guard lock(g_async_request_mutex);
-    const AiAssistantConfig config = GetConfiguredAiAssistant();
-    const bool usable = config.enabled && g_inputSession &&
-                        (g_inputSession->current_scheme_type() == SchemeType::Quanpin ||
-                         g_inputSession->current_scheme_type() == SchemeType::Shuangpin) &&
-                        g_inputSession->is_all_complete_pure_pinyin() && !g_inputSession->has_active_helpcode() &&
-                        !identity.empty() && !g_ai_sensitive_field;
-    (void)0;
-    AiAssistant::Request request;
-    if (usable)
-    {
-        request.pinyin_segments = SplitPinyin(g_inputSession->get_pinyin_segmentation());
-        request.context = FanyImeIpc::StripCredentialLikeText(g_ai_context);
-        request.identity = identity;
-        request.config = config;
-        if (config.provider == "jev")
-            request.candidates = Jev::CandidatePool(g_inputSession->get_candidates(), request.pinyin_segments.size());
-    }
-    AiAssistant::OnInputChanged(std::move(request));
-    ++g_ai_generation;
-    g_ai_request_origin =
-        usable ? AsyncRequestOrigin{client_id, activation_epoch, g_ai_generation, identity} : AsyncRequestOrigin{};
-    if (usable)
-        g_ai_request_origin.engine_query = g_inputSession->online_query();
-}
-
-AsyncRequestOrigin FindCloudRequestOrigin(const std::string &input, uint64_t generation)
-{
-    std::lock_guard lock(g_async_request_mutex);
-    if (g_cloud_request_origin.matches(input, generation))
-    {
-        return g_cloud_request_origin;
-    }
-    return {};
 }
 
 AsyncRequestOrigin FindEnglishRequestOrigin(const std::string &input, uint64_t generation)
@@ -656,53 +447,9 @@ AsyncRequestOrigin FindMixedRequestOrigin(const std::string &input, uint64_t gen
     return {};
 }
 
-AsyncRequestOrigin FindAiRequestOrigin(const std::string &input, uint64_t generation)
-{
-    std::lock_guard lock(g_async_request_mutex);
-    if (g_ai_request_origin.matches(input, generation))
-        return g_ai_request_origin;
-    return {};
-}
-
 std::string CandidateTextForOutput(const std::string &text)
 {
-    if (g_inputSession && g_inputSession->current_scheme_type() == SchemeType::JapaneseRomaji)
-        return text;
-    return GetConfiguredCharacterSet() == "traditional" ? ChineseConverter::ToTraditional(text) : text;
-}
-
-void NoteAiContextKeySource(uint64_t client_id, uint64_t activation_epoch, bool sensitive_field)
-{
-    g_ai_sensitive_field = sensitive_field;
-    if (client_id == g_ai_context_client_id && activation_epoch == g_ai_context_activation_epoch)
-        return;
-    g_ai_context_client_id = client_id;
-    g_ai_context_activation_epoch = activation_epoch;
-    if (g_ai_context.empty())
-        return;
-    g_ai_context.clear();
-    if (g_inputSession)
-        g_inputSession->set_rescoring_context(g_ai_context);
-}
-
-// 每次提交都把上屏文本追加进 AI 联想的上下文，并按 UTF-8 边界裁剪到 1024 字节。
-// 造词过程中每选中一段都会各自调用一次，因此这里只追加本次提交的那一段。
-void AppendAiContext(const std::string &committed_word)
-{
-    if (g_ai_sensitive_field)
-        return;
-    g_ai_context += CandidateTextForOutput(committed_word);
-    if (g_ai_context.size() > 1024)
-    {
-        size_t cut = g_ai_context.size() - 1024;
-        while (cut < g_ai_context.size() && (static_cast<unsigned char>(g_ai_context[cut]) & 0xC0) == 0x80)
-            ++cut;
-        g_ai_context.erase(0, cut);
-    }
-    // 同一份上屏历史也是神经整句重排的前文（青简那边叫 InputHistory）：下一次查询会随
-    // QueryRequest 下发到词典层。词典层自己按 RerankOptions::context_chars 取末尾若干字。
-    if (g_inputSession)
-        g_inputSession->set_rescoring_context(g_ai_context);
+    return text;
 }
 
 void SyncShuangpinPreeditForms()
@@ -711,10 +458,9 @@ void SyncShuangpinPreeditForms()
     composition.shuangpin_raw_segmentation.clear();
     composition.shuangpin_quanpin_segmentation.clear();
     composition.shuangpin_forms_source.clear();
-    // 只有 segmented_pinyin 就是双拼会话自己的切分时才换成全拼：特殊模式、英文模式和 R 模式都会把它
+    // 只有 segmented_pinyin 就是双拼会话自己的切分时才换成全拼：英文模式会把它
     // 改写成按键原串，那些组合里的字母不是双拼编码。
     if (!g_inputSession || g_inputSession->current_scheme_type() != SchemeType::Shuangpin || g_english_input_mode ||
-        g_r_mode_triggered || IsSpecialModeCompositionActive(composition.raw_input_with_cases) ||
         composition.segmented_pinyin != g_inputSession->get_pinyin_segmentation_with_cases())
     {
         return;
@@ -762,28 +508,6 @@ void NoteCandidateUiInteraction(uint64_t page_generation)
 {
     if (page_generation != 0)
         g_candidate_ui_interaction_generation.store(page_generation, std::memory_order_release);
-}
-
-FanyImeTemporaryJapanese::Policy TemporaryJapanesePolicy()
-{
-    // Keep the underlying Chinese scheme available to TSF's queued language-cycle projection.
-    const auto scheme = GetConfiguredInputScheme();
-    const bool allowed =
-        GetConfiguredRModeEnabled() && (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
-    std::lock_guard lock(g_status_snapshot_mutex);
-    return static_cast<FanyImeTemporaryJapanese::Policy>(
-        (allowed ? FanyImeTemporaryJapanese::Allowed : 0) |
-        (g_latest_english_input_mode ? FanyImeTemporaryJapanese::EnglishCandidates : 0));
-}
-
-std::wstring TemporaryJapanesePolicyPayload()
-{
-    return std::wstring(1, FanyImeTemporaryJapanese::ToPayload(TemporaryJapanesePolicy()));
-}
-
-void CancelCloudCandidateRequest()
-{
-    UpdateCloudInput("");
 }
 
 void RegisterStatusSnapshotWindow(HWND toolbar_window)
@@ -872,18 +596,13 @@ void ClearState()
 {
     CancelSentenceConfirmation();
     SentenceTranslation::Cancel();
-    const auto r_mode_original_session = g_r_mode_original_session;
-    ClearSpecialModeTriggers();
     ClearCandidateUiOwner();
-    UpdateCloudInput("");
     UpdateEnglishInput("");
     g_dedicated_english_answer_pending = false;
     // The gloss cache survives the composition: the next one starts from the
     // same common words, and its first frame should already carry them.
     g_candidate_translation_signature.clear();
     g_translation_candidates_active = false;
-    g_date_time_page_active = false;
-    g_date_time_page_keyword.clear();
     g_translation_saved_items.clear();
     g_translation_saved_page_index = 0;
     g_translation_saved_selected_index = 0;
@@ -891,14 +610,8 @@ void ClearState()
     EnglishIme::ClearTranslations();
     CloudTranslation::Clear();
     UpdateMixedInput({});
-    UpdateAiInput("");
     /* Clear dict engine state */
     g_inputSession->reset_state();
-    if (r_mode_original_session)
-    {
-        g_inputSession = r_mode_original_session;
-        g_r_mode_original_session.reset();
-    }
     /* 造词的状态也要清理 */
     GlobalIme::composition.clear();
     HideCandidateWindowAndDropItems();

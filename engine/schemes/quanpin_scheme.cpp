@@ -1,5 +1,4 @@
 #include "quanpin_scheme.h"
-#include "../common/helpcode_utils.h"
 #include "../quanpin/quanpin_query.h"
 #include "../quanpin/quanpin_utils.h"
 #include "../shuangpin/shuangpin_query.h"
@@ -93,12 +92,8 @@ QueryRequest QuanpinScheme::build_request() const
     }
     request.key_strokes = key_strokes_;
 
-    const size_t helpcode_length =
-        quanpin::detect_active_helpcode_length(request.raw_input, request.raw_input_with_cases);
-    std::string normalized_source = quanpin::strip_active_helpcodes(request.raw_input, request.raw_input_with_cases);
-
-    request.normalized_input.reserve(normalized_source.size());
-    for (const char ch : normalized_source)
+    request.normalized_input.reserve(request.raw_input.size());
+    for (const char ch : request.raw_input)
     {
         if (ch != '\'')
         {
@@ -110,7 +105,7 @@ QueryRequest QuanpinScheme::build_request() const
         try
         {
             const auto segments =
-                quanpin::cut_pinyin_by_mode(normalized_source, "correction", include_correction_aliases_);
+                quanpin::cut_pinyin_by_mode(request.raw_input, "correction", include_correction_aliases_);
             if (!segments.empty())
             {
                 request.normalized_segmentation = quanpin::join_segments(segments.front());
@@ -123,26 +118,15 @@ QueryRequest QuanpinScheme::build_request() const
 
     if (request.normalized_segmentation.empty())
     {
-        request.normalized_segmentation = normalized_source;
+        request.normalized_segmentation = request.raw_input;
     }
 
-    std::string cased_source = request.raw_input_with_cases;
-    if (helpcode_length > 0 && cased_source.size() >= helpcode_length)
-    {
-        cased_source = cased_source.substr(0, cased_source.size() - helpcode_length);
-    }
-
-    request.raw_segmentation = shuangpin::apply_segmentation_cases(request.normalized_segmentation, cased_source);
-    if (!cased_source.empty() && cased_source.back() == '\'' &&
+    request.raw_segmentation =
+        shuangpin::apply_segmentation_cases(request.normalized_segmentation, request.raw_input_with_cases);
+    if (!request.raw_input_with_cases.empty() && request.raw_input_with_cases.back() == '\'' &&
         (request.raw_segmentation.empty() || request.raw_segmentation.back() != '\''))
     {
         request.raw_segmentation.push_back('\'');
-    }
-    if (helpcode_length > 0)
-    {
-        request.raw_segmentation += "'";
-        request.raw_segmentation +=
-            request.raw_input_with_cases.substr(request.raw_input_with_cases.size() - helpcode_length, helpcode_length);
     }
     request.segmentation = request.normalized_segmentation;
 

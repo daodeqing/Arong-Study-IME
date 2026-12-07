@@ -2,7 +2,7 @@
 #include "src/session/engine_input_session.h"
 #include "src/config/ime_config.h"
 #include "src/config/ime_config_internal.h"
-#include "engine/common/helpcode_utils.h"
+#include "engine/common/string_utils.h"
 #include "engine/quanpin/quanpin_query.h"
 #include "engine/shuangpin/shuangpin_dictionary.h"
 #include "src/ipc/candidate_selection_policy.h"
@@ -82,33 +82,6 @@ class ScopedConfigRoot
     std::filesystem::path root_;
 };
 
-// 测辅助码行为的用例自己把开关打开：开关的默认值跟出厂模板走，模板改成新用户默认关闭后，
-// 依赖默认值的用例就会在辅助码关着的情况下运行。只改内存里的开关、不写配置文件，开发机上跑
-// 也不会动用户配置；结束时还原。会话在构造时读取开关，所以要先于会话构造。
-class ScopedHelpcodesEnabled
-{
-  public:
-    ScopedHelpcodesEnabled()
-        : shuangpin_(ime_config_detail::g_shuangpin_helpcode_enabled),
-          quanpin_(ime_config_detail::g_quanpin_helpcode_enabled)
-    {
-        ime_config_detail::g_shuangpin_helpcode_enabled = true;
-        ime_config_detail::g_quanpin_helpcode_enabled = true;
-    }
-    ~ScopedHelpcodesEnabled()
-    {
-        ime_config_detail::g_shuangpin_helpcode_enabled = shuangpin_;
-        ime_config_detail::g_quanpin_helpcode_enabled = quanpin_;
-    }
-
-    ScopedHelpcodesEnabled(const ScopedHelpcodesEnabled &) = delete;
-    ScopedHelpcodesEnabled &operator=(const ScopedHelpcodesEnabled &) = delete;
-
-  private:
-    bool shuangpin_;
-    bool quanpin_;
-};
-
 bool HasCandidateWithCanonicalPrefix(const EngineInputSession &session, const char *prefix)
 {
     for (const auto &item : session.get_candidates())
@@ -119,28 +92,6 @@ bool HasCandidateWithCanonicalPrefix(const EngineInputSession &session, const ch
     return false;
 }
 } // namespace
-
-TEST_CASE(EngineSessionRejectsOnlineResponsesFromOtherSessionsAndPriorCompositions)
-{
-    EngineInputSession first(SchemeType::Quanpin), second(SchemeType::Quanpin);
-    InputLetters(first, "nihao");
-    InputLetters(second, "nihao");
-    const auto query = first.online_query();
-    REQUIRE(query.has_value());
-    REQUIRE(!second.apply_online_candidate(*query, "跨会话测试候选", CandidateSource::CloudSuggestion));
-    first.reset_state();
-    InputLetters(first, "nihao");
-    REQUIRE(!first.apply_online_candidate(*query, "旧组合测试候选", CandidateSource::CloudSuggestion));
-    const auto current = first.online_query();
-    REQUIRE(current.has_value());
-    REQUIRE(first.apply_online_candidate(*current, "本次测试候选", CandidateSource::CloudSuggestion));
-    const auto &candidates = first.get_candidates();
-    const auto accepted = std::find_if(candidates.begin(), candidates.end(), [](const auto &item) {
-        return item.word == "本次测试候选" && item.source == CandidateSource::CloudSuggestion;
-    });
-    REQUIRE(accepted != candidates.end());
-    REQUIRE(!first.apply_online_candidate(*current, "本次测试候选", CandidateSource::CloudSuggestion));
-}
 
 TEST_CASE(EngineShuangpinSessionYoFindsDictionaryCandidate)
 {
@@ -249,24 +200,14 @@ TEST_CASE(EngineSessionAppliesFuzzyPinyinRulesForQuanpinAndShuangpin)
     REQUIRE(!GetConfiguredFuzzyPinyinEnabled());
 }
 
-TEST_CASE(CloudCandidateNeverEntersCreatingWordMode)
-{
-    REQUIRE(!FanyImeIpc::ShouldEnterCreatingWord(CandidateSource::CloudSuggestion, true));
-    REQUIRE(!FanyImeIpc::ShouldEnterCreatingWord(CandidateSource::CloudSuggestion, false));
-    REQUIRE(FanyImeIpc::ShouldEnterCreatingWord(CandidateSource::Database, true));
-    REQUIRE(!FanyImeIpc::ShouldEnterCreatingWord(CandidateSource::Database, false));
-}
-
 TEST_CASE(OnlyGeneratedSentencesWithBothCanonicalHalvesStoreAtTheEarlyReturn)
 {
     // Generated is the only special source that can end a creating-word session
-    // with a real reading; the other early-return sources are self-contained.
+    // with a real reading; database and english candidates take normal paths.
     REQUIRE(FanyImeIpc::ShouldStoreEarlyReturnPhrase(CandidateSource::Generated, true, "xi", "ni'hao'zhong'guo"));
-    REQUIRE(!FanyImeIpc::ShouldStoreEarlyReturnPhrase(CandidateSource::Emoji, true, "xi", "ni'hao'zhong'guo"));
-    REQUIRE(!FanyImeIpc::ShouldStoreEarlyReturnPhrase(CandidateSource::QuickPhrase, true, "xi", "ni'hao'zhong'guo"));
-    // Fallback whole-sentence candidates take the normal path, where the
-    // creating-word completion block persists them.
-    REQUIRE(!FanyImeIpc::ShouldStoreEarlyReturnPhrase(CandidateSource::Fallback, true, "xi", "ni'hao'zhong'guo"));
+    REQUIRE(!FanyImeIpc::ShouldStoreEarlyReturnPhrase(CandidateSource::Database, true, "xi", "ni'hao'zhong'guo"));
+    REQUIRE(
+        !FanyImeIpc::ShouldStoreEarlyReturnPhrase(CandidateSource::EnglishDictionary, true, "xi", "ni'hao'zhong'guo"));
     // 没有造词前缀的整句也要落库：它自己就是完整的一条，而词库里没有它那一行，
     // 调频改不到它。前缀为空时不看前缀读音。
     REQUIRE(FanyImeIpc::ShouldStoreEarlyReturnPhrase(CandidateSource::Generated, false, "", "ni'hao'zhong'guo"));
@@ -279,46 +220,18 @@ TEST_CASE(OnlyGeneratedSentencesWithBothCanonicalHalvesStoreAtTheEarlyReturn)
 
 TEST_CASE(StandaloneWholeSentenceCandidatesAreLearnedWithinThePhraseLengthCap)
 {
-    // 两条整句来源都要落库：词格走提前返回，Google 解码器走普通路径，同一条规则。
     REQUIRE(FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Generated, "na'yi'tiao"));
-    REQUIRE(FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Fallback, "na'yi'tiao"));
     REQUIRE(FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Generated, "na"));
     // 词库里本来就有的候选不用落库，调频改得到它自己那一行。
     REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Database, "na'yi'tiao"));
     REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::UserDatabase, "na'yi'tiao"));
-    REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::CloudSuggestion, "na'yi'tiao"));
+    REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::EnglishDictionary, "na'yi'tiao"));
     // 没有读音就拼不出词条。
     REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Generated, ""));
     // 长度上限：7 音节落库，8 音节不落。
     REQUIRE(FanyImeIpc::CountCanonicalSyllables("a'a'a'a'a'a'a") == 7);
     REQUIRE(FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Generated, "a'a'a'a'a'a'a"));
     REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Generated, "a'a'a'a'a'a'a'a"));
-}
-
-TEST_CASE(MixedAsyncCandidatesKeepReservedSlotsForEveryArrivalOrder)
-{
-    const auto local = [](std::string word) { return WordItem("ni", std::move(word), 100); };
-    const auto english = [] { return WordItem("ni", "nice", 1, CandidateSource::EnglishDictionary); };
-    const auto emoji = [] { return WordItem("ni", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
-    const auto cloud = [] { return WordItem("ni", "云候选", 1, CandidateSource::CloudSuggestion); };
-    const auto ai = [] { return WordItem("ni", "AI联想", 1, CandidateSource::AiSuggestion); };
-
-    std::vector<WordItem> items = {local("你"), english(), local("呢"), ai(), cloud()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("你"));
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
-
-    items = {local("你"), ai(), local("呢"), english()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
-
-    items = {local("你"), cloud(), local("呢"), english()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[2].source, CandidateSource::EnglishDictionary);
 }
 
 TEST_CASE(EnglishWeightNeverOutranksChineseAcrossDictionaries)
@@ -338,11 +251,11 @@ TEST_CASE(EnglishWeightNeverOutranksChineseAcrossDictionaries)
 TEST_CASE(LearnedEnglishSlotCanMakeEnglishTheFirstMixedCandidate)
 {
     const auto local = [](std::string word) { return WordItem("github", std::move(word), 100); };
-    const auto cloud = [] { return WordItem("github", "云候选", 1, CandidateSource::CloudSuggestion); };
-    const auto ai = [] { return WordItem("github", "AI联想", 1, CandidateSource::AiSuggestion); };
 
     std::vector<WordItem> items = {
-        local("个"), cloud(), ai(), WordItem("github", "GitHub", 1, CandidateSource::EnglishDictionary), local("给"),
+        local("个"),
+        WordItem("github", "GitHub", 1, CandidateSource::EnglishDictionary),
+        local("给"),
     };
     FanyImeIpc::EnglishPlacement placement;
     placement.slot = 0;
@@ -351,8 +264,7 @@ TEST_CASE(LearnedEnglishSlotCanMakeEnglishTheFirstMixedCandidate)
 
     REQUIRE_EQ(items[0].word, std::string("GitHub"));
     REQUIRE_EQ(items[1].word, std::string("个"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::AiSuggestion);
+    REQUIRE_EQ(items[2].word, std::string("给"));
     REQUIRE_EQ(*FanyImeIpc::SlottedEnglishIndex(items), size_t{0});
 }
 
@@ -360,20 +272,18 @@ TEST_CASE(LearnedEnglishSlotMovesEnglishBehindItsDefaultPosition)
 {
     const auto local = [](std::string word) { return WordItem("ni", std::move(word), 100); };
     const auto english = [] { return WordItem("ni", "nice", 1, CandidateSource::EnglishDictionary); };
-    const auto emoji = [] { return WordItem("ni", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
 
-    std::vector<WordItem> items = {local("你"), local("呢"), local("泥"), local("尼"), english(), emoji()};
+    std::vector<WordItem> items = {local("你"), local("呢"), local("泥"), local("尼"), english()};
     FanyImeIpc::EnglishPlacement placement;
     placement.slot = 3;
     placement.input = "ni";
     FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    // 槽位是列表下标：英文挪到下标 3；emoji 排在候选列表末尾，不挤占中文候选。
+    // 槽位是列表下标：英文挪到下标 3。
     REQUIRE_EQ(items[0].word, std::string("你"));
     REQUIRE_EQ(items[1].word, std::string("呢"));
     REQUIRE_EQ(items[2].word, std::string("泥"));
     REQUIRE_EQ(items[3].word, std::string("nice"));
     REQUIRE_EQ(items[4].word, std::string("尼"));
-    REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
     REQUIRE_EQ(*FanyImeIpc::SlottedEnglishIndex(items), size_t{3});
 }
 
@@ -434,353 +344,17 @@ TEST_CASE(PinyinInputPrefersExactEnglishAndParksCompletionsOnTheFirstPage)
 TEST_CASE(FixedEnglishCandidateKeepsItsMixedCandidatePosition)
 {
     const auto local = [](std::string word) { return WordItem("github", std::move(word), 100); };
-    const auto cloud = [] { return WordItem("github", "云候选", 1, CandidateSource::CloudSuggestion); };
-    const auto ai = [] { return WordItem("github", "AI联想", 1, CandidateSource::AiSuggestion); };
     WordItem english("github", "GitHub", 1100, CandidateSource::EnglishDictionary);
     english.fixed_position = 1;
 
-    std::vector<WordItem> items = {local("个"), english, local("给")};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("GitHub"));
-
-    items.push_back(cloud());
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("GitHub"));
-
-    items.push_back(ai());
+    std::vector<WordItem> items = {local("个"), english, local("的"), local("给")};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[0].word, std::string("GitHub"));
 
     english.fixed_position = 3;
-    items = {local("个"), english, ai(), cloud(), local("给")};
+    items = {local("个"), english, local("的"), local("给")};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[2].word, std::string("GitHub"));
-}
-
-TEST_CASE(EmojiMixedCandidatesStayAtTheEndWithCloudAndAi)
-{
-    const auto local = [](std::string word) { return WordItem("ni", std::move(word), 100); };
-    const auto english = [] { return WordItem("ni", "nice", 1, CandidateSource::EnglishDictionary); };
-    const auto emoji = [] { return WordItem("ni", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
-    const auto cloud = [] { return WordItem("ni", "云候选", 1, CandidateSource::CloudSuggestion); };
-    const auto ai = [] { return WordItem("ni", "AI联想", 1, CandidateSource::AiSuggestion); };
-
-    // 基础情况：英文在第 2 位，中文候选正常排列，emoji 始终追加在末尾。
-    std::vector<WordItem> items = {local("你"), emoji(), local("呢"), english()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("你"));
-    REQUIRE_EQ(items[1].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[2].word, std::string("呢"));
-    REQUIRE_EQ(items[3].source, CandidateSource::Emoji);
-
-    // 纯中文候选 + emoji：emoji 追加在末尾，不挤占任何中文候选。
-    items = {local("你"), local("呢"), local("泥"), emoji()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("你"));
-    REQUIRE_EQ(items[1].word, std::string("呢"));
-    REQUIRE_EQ(items[2].word, std::string("泥"));
-    REQUIRE_EQ(items[3].source, CandidateSource::Emoji);
-
-    // 云候选 + AI 联想占第 2/3 位，英文占第 4 位，emoji 落在末尾。
-    items = {local("你"), emoji(), english(), ai(), cloud()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
-
-    // 仅云候选：云占第 2 位，英文占第 3 位，后续中文候选不被挤占，emoji 落在末尾。
-    items = {local("你"), emoji(), local("呢"), english(), cloud()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[2].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[3].word, std::string("呢"));
-    REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
-}
-
-TEST_CASE(BestEmojiMixedCandidateTakesTheLastSlotOfTheFirstPage)
-{
-    const auto local = [](std::string word) { return WordItem("zai", std::move(word), 100); };
-    const auto emoji = [](std::string word) { return WordItem("zai", std::move(word), 1, CandidateSource::Emoji); };
-    const auto kaomoji = [] { return WordItem("zai", "(^_^)", 1, CandidateSource::Kaomoji); };
-    FanyImeIpc::EnglishPlacement placement;
-    placement.page_size = 5;
-
-    // 最匹配的 emoji（查询结果里的第一个）在首页末位（下标 4），其余 emoji 排在所有候选末尾，颜文字仍紧随其后。
-    std::vector<WordItem> items = {local("在"),
-                                   emoji("\xF0\x9F\x91\x8B"),
-                                   emoji("\xF0\x9F\x98\x80"),
-                                   local("再"),
-                                   local("载"),
-                                   local("灾"),
-                                   local("宰"),
-                                   local("崽"),
-                                   kaomoji()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items.size(), size_t{9});
-    REQUIRE_EQ(items[0].word, std::string("在"));
-    REQUIRE_EQ(items[3].word, std::string("灾"));
-    REQUIRE_EQ(items[4].word, std::string("\xF0\x9F\x91\x8B"));
-    REQUIRE_EQ(items[5].word, std::string("宰"));
-    REQUIRE_EQ(items[6].word, std::string("崽"));
-    REQUIRE_EQ(items[7].word, std::string("\xF0\x9F\x98\x80"));
-    REQUIRE_EQ(items[8].source, CandidateSource::Kaomoji);
-
-    // 不满一页时首个 emoji 就落在末尾。
-    items = {local("在"), emoji("\xF0\x9F\x91\x8B"), local("再")};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items[2].word, std::string("\xF0\x9F\x91\x8B"));
-
-    // 补全词默认也想占首页末位：emoji 占末位，补全词让到倒数第二位，两者都在首页。
-    placement.require_exact = true;
-    placement.input = "zai";
-    items = {local("在"),
-             WordItem("zaire", "zaire", 1, CandidateSource::EnglishDictionary),
-             local("再"),
-             local("载"),
-             local("灾"),
-             local("宰"),
-             emoji("\xF0\x9F\x91\x8B")};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items[3].word, std::string("zaire"));
-    REQUIRE_EQ(items[4].word, std::string("\xF0\x9F\x91\x8B"));
-    REQUIRE_EQ(*FanyImeIpc::SlottedEnglishIndex(items), size_t{3});
-
-    // 学到的槽位在首页末位时同样让到倒数第二位。
-    placement.slot = 4;
-    items = {local("在"),
-             WordItem("zaire", "zaire", 1, CandidateSource::EnglishDictionary),
-             local("再"),
-             local("载"),
-             local("灾"),
-             local("宰"),
-             emoji("\xF0\x9F\x91\x8B")};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items[3].word, std::string("zaire"));
-    REQUIRE_EQ(items[4].word, std::string("\xF0\x9F\x91\x8B"));
-}
-
-TEST_CASE(KaomojiMixedCandidatesFollowEmojiAtTheEnd)
-{
-    const auto local = [](std::string word) { return WordItem("ni", std::move(word), 100); };
-    const auto english = [] { return WordItem("ni", "nice", 1, CandidateSource::EnglishDictionary); };
-    const auto emoji = [] { return WordItem("ni", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
-    const auto kaomoji = [] { return WordItem("ni", "(^_^)", 1, CandidateSource::Kaomoji); };
-    const auto cloud = [] { return WordItem("ni", "云候选", 1, CandidateSource::CloudSuggestion); };
-    const auto ai = [] { return WordItem("ni", "AI联想", 1, CandidateSource::AiSuggestion); };
-
-    // 基础情况：英文在第 2 位，中文候选正常排列，emoji 和颜文字追加在末尾且颜文字紧随 emoji。
-    std::vector<WordItem> items = {local("你"), kaomoji(), emoji(), local("呢"), english()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[2].word, std::string("呢"));
-    REQUIRE_EQ(items[3].source, CandidateSource::Emoji);
-    REQUIRE_EQ(items[4].source, CandidateSource::Kaomoji);
-
-    // 云候选 + AI 联想占第 2/3 位，英文占第 4 位，emoji 和颜文字排在末尾。
-    items = {local("你"), kaomoji(), emoji(), english(), ai(), cloud()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
-    REQUIRE_EQ(items[5].source, CandidateSource::Kaomoji);
-}
-
-TEST_CASE(FirstSymbolMixedCandidateFollowsTheFirstCandidate)
-{
-    const auto local = [](std::string word) { return WordItem("yi", std::move(word), 100); };
-    const auto emoji = [] { return WordItem("yi", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
-    const auto kaomoji = [] { return WordItem("yi", "(^_^)", 1, CandidateSource::Kaomoji); };
-    const auto symbol = [](std::string word) { return WordItem("yi", std::move(word), 1, CandidateSource::Symbol); };
-    const auto cloud = [] { return WordItem("yi", "云候选", 1, CandidateSource::CloudSuggestion); };
-    FanyImeIpc::EnglishPlacement placement;
-    placement.page_size = 5;
-
-    // 首个符号紧跟首个中文候选，其余符号排在最后。
-    std::vector<WordItem> items = {local("一"), symbol("①"), symbol("⑴"), local("以"),
-                                   local("已"), local("意"), local("义"), local("亿")};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items.size(), size_t{8});
-    REQUIRE_EQ(items[0].word, std::string("一"));
-    REQUIRE_EQ(items[1].word, std::string("①"));
-    REQUIRE_EQ(items[2].word, std::string("以"));
-    REQUIRE_EQ(items.back().word, std::string("⑴"));
-
-    // 有 emoji 和云候选时：符号仍在第二位、云候选之前；首页末位归 emoji；其余符号排在颜文字之后。
-    items = {local("一"), symbol("①"), symbol("⑴"), kaomoji(), emoji(), cloud(), local("以"), local("已"), local("意")};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items[1].word, std::string("①"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
-    REQUIRE_EQ(items[items.size() - 2].source, CandidateSource::Kaomoji);
-    REQUIRE_EQ(items.back().word, std::string("⑴"));
-
-    // 再归一化一次位置不变（异步结果回来、翻页扩展都会重排）。
-    const auto before = items;
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    for (size_t index = 0; index < items.size(); ++index)
-        REQUIRE_EQ(items[index].word, before[index].word);
-}
-
-TEST_CASE(DateTimeMixedCandidateLeadsAsyncCandidates)
-{
-    const auto local = [](std::string word) { return WordItem("rq", std::move(word), 100); };
-    const auto date = [](std::string word) { return WordItem("", std::move(word), 1, CandidateSource::DateTime); };
-    const auto english = [] { return WordItem("rq", "rq", 1, CandidateSource::EnglishDictionary); };
-    const auto emoji = [] { return WordItem("rq", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
-    const auto cloud = [] { return WordItem("rq", "云候选", 1, CandidateSource::CloudSuggestion); };
-
-    // 日期紧跟首个中文候选，排在云、英文前面；中文候选不被 emoji 挤占；emoji 与其余日期格式在末尾。
-    std::vector<WordItem> items = {local("人群"), emoji(),       english(),         date("2026年10月2日"),
-                                   cloud(),       local("日期"), date("2026-10-02")};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("人群"));
-    REQUIRE_EQ(items[1].word, std::string("2026年10月2日"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[4].word, std::string("日期"));
-    REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
-    REQUIRE_EQ(items.back().word, std::string("2026-10-02"));
-
-    // 快捷短语组仍排在日期前面，不被拆开。
-    items = {local("人群"), date("2026年10月2日"), WordItem("rq", "如期而至", 100000, CandidateSource::QuickPhrase)};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::QuickPhrase);
-    REQUIRE_EQ(items[2].source, CandidateSource::DateTime);
-
-    // 展开全部格式的入口紧跟日期，落在第三位，云、英文在它后面。
-    const WordItem menu = metasequoia::local_modes::date_time_menu_item("rq");
-    REQUIRE(metasequoia::local_modes::is_date_time_menu_item(menu));
-    REQUIRE_EQ(metasequoia::local_modes::date_time_menu_keyword(menu), std::string("rq"));
-    REQUIRE(!metasequoia::local_modes::is_date_time_menu_item(date("2026年10月2日")));
-    items = {local("日期"), english(), cloud(), date("2026年10月2日"), date("2026-10-02"), menu, local("日起")};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("日期"));
-    REQUIRE_EQ(items[1].word, std::string("2026年10月2日"));
-    REQUIRE(metasequoia::local_modes::is_date_time_menu_item(items[2]));
-    REQUIRE_EQ(items[3].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[4].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[5].word, std::string("日起"));
-    REQUIRE_EQ(items.back().word, std::string("2026-10-02"));
-}
-
-TEST_CASE(QuickPhraseGroupStaysWholeAndAheadOfAsyncCandidates)
-{
-    const auto local = [](std::string word) { return WordItem("ni", std::move(word), 100); };
-    const auto phrase = [](std::string word) {
-        return WordItem("ni", std::move(word), 100000, CandidateSource::QuickPhrase);
-    };
-    const auto english = [](int weight) { return WordItem("ni", "nice", weight, CandidateSource::EnglishDictionary); };
-    const auto cloud = [] { return WordItem("ni", "云候选", 1, CandidateSource::CloudSuggestion); };
-
-    // 组在首位：异步候选排在第一个普通候选之后，不插进组里。
-    std::vector<WordItem> items = {phrase("快捷一"), phrase("快捷二"), local("你"), local("呢"), cloud()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("快捷一"));
-    REQUIRE_EQ(items[1].word, std::string("快捷二"));
-    REQUIRE_EQ(items[2].word, std::string("你"));
-    REQUIRE_EQ(items[3].source, CandidateSource::CloudSuggestion);
-
-    // 组退到第一个普通候选之后：同一位置上组在异步候选前面。
-    items = {local("你"), phrase("快捷一"), local("呢"), cloud()};
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].word, std::string("快捷一"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
-
-    // 槽位学到最前的英文也排在首位的组后面。
-    items = {phrase("快捷一"), local("你"), english(1)};
-    FanyImeIpc::EnglishPlacement placement;
-    placement.slot = 0;
-    placement.input = "ni";
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items[0].word, std::string("快捷一"));
-    REQUIRE_EQ(items[1].word, std::string("nice"));
-    REQUIRE_EQ(items[2].word, std::string("你"));
-}
-
-TEST_CASE(JapaneseSingleKanaPairStaysAheadOfCloudCandidate)
-{
-    std::vector<WordItem> items = {
-        WordItem("Ka", "か", 1000000, CandidateSource::Generated),
-        WordItem("Ka", "カ", 999999, CandidateSource::Generated),
-        WordItem("ka", "蚊", 1, CandidateSource::CloudSuggestion),
-        WordItem("ka", "科", 100, CandidateSource::Database),
-    };
-
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 2);
-    REQUIRE_EQ(items[0].word, std::string("か"));
-    REQUIRE_EQ(items[1].word, std::string("カ"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
-}
-
-TEST_CASE(EngineShuangpinAiCandidateConsumesFullRawInput)
-{
-    EngineInputSession session(SchemeType::Shuangpin);
-    InputLetters(session, "geziaa");
-
-    const auto transition = session.advance_composition_after_selection("geziaa", "鸽子啊", "ge'zi'a");
-    REQUIRE(!transition.continues_composition);
-    REQUIRE_EQ(session.get_pinyin_sequence(), std::string("geziaa"));
-}
-
-TEST_CASE(EngineShuangpinSessionContinuesCompositionWithSingleHelpcode)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Shuangpin);
-    InputLetters(session, "xitelea");
-
-    const auto transition = session.advance_composition_after_selection("xi", "西", "xi");
-    REQUIRE(transition.continues_composition);
-    // The active helpcode is not part of what the selection consumed.
-    REQUIRE_EQ(transition.consumed_raw_input_with_cases, std::string("xi"));
-    REQUIRE_EQ(session.get_pinyin_sequence(), std::string("tele"));
-}
-
-TEST_CASE(EngineShuangpinUppercaseSingleHelpcodePrefersSecondCodeMatches)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    REQUIRE(HelpcodeUtils::select_helpcode_schema("lantian"));
-    EngineInputSession session(SchemeType::Shuangpin);
-    InputLetters(session, "nid");
-    session.reset_state();
-    InputLetters(session, "niD");
-
-    const auto &candidates = session.get_candidates();
-    const auto index_of = [&](const std::string &word) {
-        const auto found = std::find_if(candidates.begin(), candidates.end(),
-                                        [&](const IInputSession::WordItem &item) { return item.word == word; });
-        return static_cast<size_t>(std::distance(candidates.begin(), found));
-    };
-
-    const size_t ni = index_of("泥");
-    const size_t ni_second_code = index_of("溺");
-    const size_t ni_other_second_code = index_of("腻");
-    REQUIRE(ni < candidates.size());
-    REQUIRE(ni_second_code < candidates.size());
-    REQUIRE(ni_other_second_code < candidates.size());
-    REQUIRE(ni_second_code < ni);
-    REQUIRE(ni_other_second_code < ni);
-}
-
-TEST_CASE(EngineShuangpinSessionContinuesCompositionWithDoubleHelpcode)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Shuangpin);
-    InputLetters(session, "xiteleaA");
-
-    const auto transition = session.advance_composition_after_selection("xi", "西", "xi");
-    REQUIRE(transition.continues_composition);
-    REQUIRE_EQ(session.get_pinyin_sequence(), std::string("tele"));
-}
-
-TEST_CASE(EngineShuangpinDoubleHelpcodesAreDisplayedAsOneSegment)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Shuangpin);
-    InputLetters(session, "yakP");
-
-    REQUIRE_EQ(session.get_pinyin_segmentation_with_cases(), std::string("ya'kP"));
 }
 
 TEST_CASE(EngineShuangpinSessionExposesBothPreeditForms)
@@ -798,108 +372,14 @@ TEST_CASE(EngineShuangpinSessionExposesBothPreeditForms)
     REQUIRE(quanpin.get_shuangpin_preedit_forms().quanpin.empty());
 }
 
-TEST_CASE(EngineShuangpinSessionCloudQueryMatchesLegacyTiming)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Shuangpin);
-
-    InputLetters(session, "xi");
-    auto state = session.get_cloud_query_state();
-    REQUIRE(state.should_query);
-
-    session.reset_state();
-    InputLetters(session, "xia");
-    state = session.get_cloud_query_state();
-    REQUIRE(!state.should_query);
-
-    session.reset_state();
-    InputLetters(session, "xiA");
-    state = session.get_cloud_query_state();
-    REQUIRE(!state.should_query);
-    REQUIRE_EQ(state.cache_key, std::string("xi"));
-
-    session.reset_state();
-    InputLetters(session, "xI");
-    state = session.get_cloud_query_state();
-    REQUIRE(!state.should_query);
-}
-
-TEST_CASE(EngineShuangpinSessionCloudQueryDoesNotTriggerWhenHelpcodesApply)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Shuangpin);
-
-    InputLetters(session, "xitelea");
-    auto state = session.get_cloud_query_state();
-    REQUIRE(!state.should_query);
-    REQUIRE_EQ(state.cache_key, std::string("xitele"));
-
-    session.reset_state();
-    InputLetters(session, "xiteleaA");
-    state = session.get_cloud_query_state();
-    REQUIRE(!state.should_query);
-    REQUIRE_EQ(state.cache_key, std::string("xitele"));
-}
-
-TEST_CASE(EngineShuangpinSessionCloudCommitUsesRawShuangpinSequence)
-{
-    EngineInputSession session(SchemeType::Shuangpin);
-
-    InputLetters(session, "vh");
-    const auto state = session.get_cloud_query_state();
-
-    REQUIRE(state.should_query);
-    REQUIRE_EQ(state.query_text, std::string("zhang"));
-    REQUIRE_EQ(state.cache_key, std::string("vh"));
-    REQUIRE_EQ(state.committed_pinyin, std::string("vh"));
-}
-
-TEST_CASE(EngineShuangpinSessionCloudQueryUsesGoogleSpellingForU)
-{
-    EngineInputSession session(SchemeType::Shuangpin);
-
-    // 小鹤的 nt 转成词库那侧的 canonical 写法是 nve，但云输入和本地 Google 解码器
-    // 的音节表里只有 nue：nve'dai'dong'wu 会被它们拆成 nv + e，「虐待动物」变成
-    // 「女蛾黛动物」。送出去的那一份必须是 nue'dai'dong'wu，撇号照旧带上。
-    InputLetters(session, "ntdddswu");
-    const auto state = session.get_cloud_query_state();
-
-    REQUIRE(state.should_query);
-    REQUIRE_EQ(state.query_text, std::string("nue'dai'dong'wu"));
-    REQUIRE_EQ(state.cache_key, std::string("ntdddswu"));
-}
-
 TEST_CASE(EngineShuangpinSessionStoresMultiSyllableDynamicPhrase)
 {
     EngineInputSession session(SchemeType::Shuangpin);
 
-    // Cloud and AI candidates are committed with their raw shuangpin sequence.
     // "vsgo" must retain the converted boundary "zhong'guo" before entering
     // the strict canonical-pinyin storage path. "中国" already exists in the
     // shipped dictionary, so this verifies the route without mutating user data.
     REQUIRE_EQ(session.store_user_phrase("vsgo", "中国"), 0);
-}
-
-TEST_CASE(EngineQuanpinSessionCloudQueryDoesNotTriggerWhenHelpcodesApply)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Quanpin);
-
-    InputLetters(session, "xiteleA");
-    auto state = session.get_cloud_query_state();
-    REQUIRE(!state.should_query);
-    REQUIRE_EQ(state.cache_key, std::string("xitele"));
-
-    session.reset_state();
-    InputLetters(session, "xiteleAA");
-    state = session.get_cloud_query_state();
-    REQUIRE(!state.should_query);
-    REQUIRE_EQ(state.cache_key, std::string("xitele"));
-
-    session.reset_state();
-    InputLetters(session, "xitelR");
-    state = session.get_cloud_query_state();
-    REQUIRE(state.should_query);
 }
 
 TEST_CASE(EngineQuanpinSessionContinuesCompositionForCreatingWord)
@@ -973,7 +453,7 @@ TEST_CASE(EngineQuanpinAbbreviationCandidatesRetainDatabaseCanonicalPinyin)
     REQUIRE(candidate != candidates.end());
     REQUIRE(!candidate->canonical_pinyin.empty());
     REQUIRE_EQ(quanpin::split_segments(candidate->canonical_pinyin).size(),
-               HelpcodeUtils::count_han_chars(candidate->word));
+               CommonUtils::count_han_chars(candidate->word));
 }
 
 TEST_CASE(EngineQuanpinSelectionPreservesManualSeparatorsInRemainingInput)
@@ -1086,20 +566,18 @@ TEST_CASE(EngineShuangpinWholeSentenceCandidateWithoutCanonicalPinyinCannotBeSto
 
 TEST_CASE(WholeSentenceCandidatesAlwaysCarryAStoreableCanonicalPinyin)
 {
-    // 整句候选（lattice 的 Generated、Google 整句的 Fallback）是造词最后一段
-    // 最常选中的东西，必须带上完整的 canonical quanpin，否则 update_creating_word_progress
-    // 拼不出读音，前缀 + 整句只上屏、学不到词库里。
-    // 整句是否产出取决于装了哪套词库/模型，所以这里只校验产出的那些；
+    // 整句候选（lattice 的 Generated）是造词最后一段最常选中的东西，必须带上完整的
+    // canonical quanpin，否则 update_creating_word_progress 拼不出读音，前缀 + 整句只上屏、
+    // 学不到词库里。整句是否产出取决于装了哪套词库/模型，所以这里只校验产出的那些；
     // 「双拼编码能转出完整 quanpin 读音」这一前提则无条件断言，
     // 那正是修复里挂到整句候选上的那个字符串。
     const auto check = [](EngineInputSession &session) {
         for (const auto &item : session.get_candidates())
         {
-            if (item.source != CandidateSource::Generated && item.source != CandidateSource::Fallback)
+            if (item.source != CandidateSource::Generated)
                 continue;
             REQUIRE(!item.canonical_pinyin.empty());
-            REQUIRE_EQ(quanpin::split_segments(item.canonical_pinyin).size(),
-                       HelpcodeUtils::count_han_chars(item.word));
+            REQUIRE_EQ(quanpin::split_segments(item.canonical_pinyin).size(), CommonUtils::count_han_chars(item.word));
         }
     };
 
@@ -1111,46 +589,6 @@ TEST_CASE(WholeSentenceCandidatesAlwaysCarryAStoreableCanonicalPinyin)
     EngineInputSession quanpin(SchemeType::Quanpin);
     InputSequence(quanpin, "ni'hao'zhong'guo");
     check(quanpin);
-}
-
-TEST_CASE(QuanpinGoogleSentenceIsNotRepeatedForShorterPrefixes)
-{
-    // 前缀查不到词时曾各补一条 Google 整句，长句后面于是缀上「输入长据的是 / 输入长据的 /
-    // 输入长据」这样一串越来越短的〔Unigram〕子串。整句联想只对完整输入出一句。
-    EngineInputSession session(SchemeType::Quanpin);
-    InputSequence(session, "shuruchangjudeshihou");
-
-    size_t google_sentences = 0;
-    for (const auto &item : session.get_candidates())
-    {
-        if (item.source != CandidateSource::Fallback || !item.sentence_association)
-            continue;
-        ++google_sentences;
-        REQUIRE_EQ(HelpcodeUtils::count_han_chars(item.word), static_cast<size_t>(7));
-    }
-    REQUIRE(google_sentences <= 1);
-}
-
-TEST_CASE(EngineQuanpinIncompleteUppercaseSuffixIsNotConsumedAsHelpcode)
-{
-    EngineInputSession session(SchemeType::Quanpin);
-    InputSequence(session, "zgR");
-
-    const auto transition = session.advance_composition_after_selection("z", "中", "zhong");
-    REQUIRE(transition.continues_composition);
-    REQUIRE_EQ(session.get_pinyin_sequence(), std::string("gr"));
-    REQUIRE_EQ(session.get_pinyin_sequence_with_cases(), std::string("gR"));
-}
-
-TEST_CASE(EngineQuanpinCompleteHelpcodeIsDiscardedButManualRemainderIsPreserved)
-{
-    EngineInputSession session(SchemeType::Quanpin);
-    InputSequence(session, "ni'shuo'neNV");
-
-    const auto transition = session.advance_composition_after_selection("ni'shuo", "你说", "ni'shuo");
-    REQUIRE(transition.continues_composition);
-    REQUIRE_EQ(session.get_pinyin_sequence(), std::string("ne"));
-    REQUIRE_EQ(session.get_pinyin_sequence_with_cases(), std::string("ne"));
 }
 
 TEST_CASE(EngineCreatingWordDoesNotStoreWhenAnySelectedPartLacksCanonicalPinyin)
@@ -1187,142 +625,12 @@ TEST_CASE(EngineQuanpinSessionContinuesCompositionAfterMultiSyllableSelection)
     REQUIRE_EQ(progress.preedit, std::string("正向hua'fen"));
 }
 
-TEST_CASE(EngineQuanpinSessionContinuesCompositionWithoutRetainingHelpcodes)
-{
-    EngineInputSession session(SchemeType::Quanpin);
-    InputLetters(session, "nishuoneNV");
-
-    const auto transition = session.advance_composition_after_selection("ni'shuo", "你说", "ni'shuo");
-    REQUIRE(transition.continues_composition);
-    REQUIRE_EQ(session.get_pinyin_sequence(), std::string("ne"));
-    REQUIRE_EQ(session.get_pinyin_sequence_with_cases(), std::string("ne"));
-    REQUIRE_EQ(session.get_pinyin_segmentation_with_cases(), std::string("ne"));
-
-    const auto progress = session.update_creating_word_progress("", "", "你说", transition);
-    REQUIRE_EQ(progress.pinyin, std::string("ni'shuo"));
-    REQUIRE_EQ(progress.word, std::string("你说"));
-    REQUIRE_EQ(progress.preedit, std::string("你说ne"));
-}
-
-TEST_CASE(EngineShuangpinSessionDynamicCloudCandidateParticipatesInHelpcodesQuery)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Shuangpin);
-    InputLetters(session, "xitele");
-
-    const auto state = session.get_cloud_query_state();
-    REQUIRE(state.should_query);
-
-    session.cache_dynamic_candidate(state.cache_key, "云词", CandidateSource::CloudSuggestion);
-    InputLetters(session, "a");
-
-    const auto &candidates = session.get_candidates();
-    const auto found = std::find_if(candidates.begin(), candidates.end(),
-                                    [](const IInputSession::WordItem &item) { return item.word == "云词"; });
-    REQUIRE(found != candidates.end());
-    REQUIRE(found->source == CandidateSource::CloudSuggestion);
-}
-
-TEST_CASE(EngineShuangpinSessionDynamicCandidateCacheDedupesRepeatedInserts)
-{
-    EngineInputSession session(SchemeType::Shuangpin);
-    InputLetters(session, "xitele");
-
-    const auto state = session.get_cloud_query_state();
-    REQUIRE(state.should_query);
-
-    session.cache_dynamic_candidate(state.cache_key, "云词", CandidateSource::CloudSuggestion);
-    session.cache_dynamic_candidate(state.cache_key, "云词", CandidateSource::CloudSuggestion);
-    session.cache_dynamic_candidate(state.cache_key, "AI词", CandidateSource::AiSuggestion);
-    session.cache_dynamic_candidate(state.cache_key, "AI词", CandidateSource::AiSuggestion);
-    session.cache_dynamic_candidate(state.cache_key, "AI词2", CandidateSource::AiSuggestion);
-
-    // Force a fresh query so candidates are rebuilt from the series cache.
-    session.handle_key(VK_BACK, 0, 0);
-    InputLetters(session, "e");
-
-    const auto &candidates = session.get_candidates();
-    const auto cloud_count =
-        std::count_if(candidates.begin(), candidates.end(), [](const IInputSession::WordItem &item) {
-            return item.source == CandidateSource::CloudSuggestion && item.word == "云词";
-        });
-    const auto ai_count = std::count_if(candidates.begin(), candidates.end(), [](const IInputSession::WordItem &item) {
-        return item.source == CandidateSource::AiSuggestion;
-    });
-    const auto ai_latest = std::count_if(candidates.begin(), candidates.end(), [](const IInputSession::WordItem &item) {
-        return item.source == CandidateSource::AiSuggestion && item.word == "AI词2";
-    });
-    const auto ai_stale = std::count_if(candidates.begin(), candidates.end(), [](const IInputSession::WordItem &item) {
-        return item.source == CandidateSource::AiSuggestion && item.word == "AI词";
-    });
-
-    REQUIRE_EQ(cloud_count, 1);
-    REQUIRE_EQ(ai_count, 1);
-    REQUIRE_EQ(ai_latest, 1);
-    REQUIRE_EQ(ai_stale, 0);
-}
-
-TEST_CASE(EngineQuanpinSessionDynamicCloudCandidateParticipatesInHelpcodesQuery)
-{
-    EngineInputSession session(SchemeType::Quanpin);
-    InputLetters(session, "xitele");
-
-    const auto state = session.get_cloud_query_state();
-    REQUIRE(state.should_query);
-
-    session.cache_dynamic_candidate(state.cache_key, "云词", CandidateSource::CloudSuggestion);
-    InputLetters(session, "A");
-
-    const auto &candidates = session.get_candidates();
-    const auto found = std::find_if(candidates.begin(), candidates.end(),
-                                    [](const IInputSession::WordItem &item) { return item.word == "云词"; });
-    REQUIRE(found != candidates.end());
-    REQUIRE(found->source == CandidateSource::CloudSuggestion);
-}
-
-TEST_CASE(EngineShuangpinSessionHasActiveHelpcodeTracksCloudQueryGate)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Shuangpin);
-    InputLetters(session, "xitele");
-
-    REQUIRE(session.is_all_complete_pure_pinyin());
-    REQUIRE(!session.has_active_helpcode());
-    REQUIRE(session.get_cloud_query_state().should_query);
-
-    InputLetters(session, "a");
-
-    REQUIRE(session.is_all_complete_pure_pinyin());
-    REQUIRE(session.has_active_helpcode());
-    REQUIRE(!session.get_cloud_query_state().should_query);
-}
-
-TEST_CASE(EngineQuanpinSessionHasActiveHelpcodeTracksCloudQueryGate)
-{
-    ScopedHelpcodesEnabled helpcodes;
-    EngineInputSession session(SchemeType::Quanpin);
-    InputLetters(session, "xitele");
-
-    REQUIRE(session.is_all_complete_pure_pinyin());
-    REQUIRE(!session.has_active_helpcode());
-    REQUIRE(session.get_cloud_query_state().should_query);
-
-    InputLetters(session, "A");
-
-    REQUIRE(session.is_all_complete_pure_pinyin());
-    REQUIRE(session.has_active_helpcode());
-    REQUIRE(!session.get_cloud_query_state().should_query);
-}
-
 TEST_CASE(EngineShuangpinSessionUsesZiranmaProfileEndToEnd)
 {
     EngineInputSession session(SchemeType::Shuangpin, GetZiranmaShuangpinProfile());
 
     InputLetters(session, "xd");
-    const auto state = session.get_cloud_query_state();
-
-    REQUIRE(state.should_query);
-    REQUIRE_EQ(state.query_text, std::string("xiang"));
+    REQUIRE(!session.get_candidates().empty());
     REQUIRE_EQ(session.get_quanpin(), std::string("xiang"));
 }
 
@@ -1440,58 +748,6 @@ TEST_CASE(EngineShuangpinSegmentedInitialCandidatesExpandInPlace)
     REQUIRE_EQ(count_other_candidates(expanded_candidates), other_count);
 }
 
-TEST_CASE(EngineSessionsKeepHelpcodeFilteringAndAnnotationsTogether)
-{
-    // The integration runner supplies an isolated config and the locked release dictionaries.
-    InitImeConfig();
-    struct RestoreConfiguration
-    {
-        std::string quanpin = GetConfiguredQuanpinHelpcodeSchema();
-        std::string shuangpin = GetConfiguredShuangpinHelpcodeSchema();
-        bool quanpin_enabled = GetConfiguredQuanpinHelpcodeEnabled();
-        bool shuangpin_enabled = GetConfiguredShuangpinHelpcodeEnabled();
-        ~RestoreConfiguration()
-        {
-            SetConfiguredQuanpinHelpcodeSchema(quanpin);
-            SetConfiguredShuangpinHelpcodeSchema(shuangpin);
-            SetConfiguredQuanpinHelpcodeEnabled(quanpin_enabled);
-            SetConfiguredShuangpinHelpcodeEnabled(shuangpin_enabled);
-        }
-    } restore;
-    REQUIRE(SetConfiguredQuanpinHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredQuanpinHelpcodeSchema("lantian"));
-    REQUIRE(SetConfiguredShuangpinHelpcodeSchema("ziranma"));
-
-    EngineInputSession quanpin(SchemeType::Quanpin);
-    EngineInputSession shuangpin(SchemeType::Shuangpin);
-    REQUIRE_EQ(quanpin.get_helpcode_annotation("你", true), std::string("(RX)"));
-    REQUIRE_EQ(shuangpin.get_helpcode_annotation("你", false), std::string("(rE)"));
-
-    InputLetters(quanpin, "niRX");
-    REQUIRE(!quanpin.get_candidates().empty());
-    REQUIRE(std::any_of(quanpin.get_candidates().begin(), quanpin.get_candidates().end(),
-                        [](const auto &item) { return item.word == "你"; }));
-    InputLetters(shuangpin, "ni");
-    shuangpin.recompute_candidates();
-    quanpin.recompute_candidates();
-    REQUIRE_EQ(quanpin.get_helpcode_annotation("你", true), std::string("(RX)"));
-    REQUIRE_EQ(shuangpin.get_helpcode_annotation("你", false), std::string("(rE)"));
-    REQUIRE(std::any_of(quanpin.get_candidates().begin(), quanpin.get_candidates().end(),
-                        [](const auto &item) { return item.word == "你"; }));
-
-    // A settings change is adopted by the next refresh, including candidate annotations.
-    REQUIRE(SetConfiguredQuanpinHelpcodeSchema("ziranma"));
-    quanpin.reset_state();
-    InputLetters(quanpin, "niRE");
-    REQUIRE_EQ(quanpin.get_helpcode_annotation("你", true), std::string("(RE)"));
-    REQUIRE(std::any_of(quanpin.get_candidates().begin(), quanpin.get_candidates().end(),
-                        [](const auto &item) { return item.word == "你"; }));
-    REQUIRE_EQ(shuangpin.get_helpcode_annotation("你", false), std::string("(rE)"));
-    quanpin.switch_scheme(SchemeType::Shuangpin);
-    REQUIRE_EQ(quanpin.get_helpcode_annotation("你", false), std::string("(rE)"));
-}
-
 TEST_CASE(SegmentBoundariesFollowTheDisplayedQuanpinSyllables)
 {
     EngineInputSession session(SchemeType::Quanpin);
@@ -1558,18 +814,7 @@ TEST_CASE(SegmentBoundariesFollowShuangpinSyllableSegmentation)
     REQUIRE_EQ(microsoft_greedy.segment_raw_boundaries(), std::vector<std::size_t>({0, 2, 3, 5, 6}));
 }
 
-TEST_CASE(UnitlessSchemesReportNoSegmentBoundaries)
-{
-    EngineInputSession wubi(SchemeType::Wubi);
-    InputLetters(wubi, "nihao");
-    REQUIRE(wubi.segment_raw_boundaries().empty());
-
-    EngineInputSession japanese(SchemeType::JapaneseRomaji);
-    InputLetters(japanese, "nihao");
-    REQUIRE(japanese.segment_raw_boundaries().empty());
-}
-
-TEST_CASE(SegmentBoundariesKeepHelpcodeAndJianpinTailAsTheirOwnUnits)
+TEST_CASE(SegmentBoundariesKeepJianpinTailAsTheirOwnUnits)
 {
     // The deletion follows the preedit, so the correction switches decide what
     // the preedit looks like. Keep them off here so the test pins the plain
@@ -1582,393 +827,9 @@ TEST_CASE(SegmentBoundariesKeepHelpcodeAndJianpinTailAsTheirOwnUnits)
     REQUIRE(!GetConfiguredQuanpinAutocorrectTransposition());
     REQUIRE(!GetConfiguredQuanpinAutocorrectNeighbor());
 
-    // A single trailing helpcode is one editable unit of its own, exactly as the
-    // preedit draws the separator before it.
-    EngineInputSession helpcode(SchemeType::Quanpin);
-    InputLetters(helpcode, "nihao");
-    InputLetters(helpcode, "V");
-    REQUIRE_EQ(helpcode.segment_raw_boundaries(), std::vector<std::size_t>({0, 2, 5, 6}));
-
     // A jianpin tail after a complete syllable stays a unit of its own so only
     // the tail is deleted.
     EngineInputSession jianpin(SchemeType::Quanpin);
     InputLetters(jianpin, "zheg");
     REQUIRE_EQ(jianpin.segment_raw_boundaries(), std::vector<std::size_t>({0, 3, 4}));
-}
-
-TEST_CASE(SegmentBoundariesKeepShuangpinHelpcodeBlocksAsTheirOwnUnits)
-{
-    // Ctrl+Backspace / Ctrl+方向在辅助码串上也按单元走：每个音节和挂在它后面的辅码段各算一个单元。
-    struct ReloadConfigOnExit
-    {
-        ~ReloadConfigOnExit()
-        {
-            InitImeConfig();
-        }
-    } reload;
-    ScopedConfigRoot config_root;
-    InitImeConfig();
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinHelpcodeSchema("ziranma"));
-
-    const auto apply = [](EngineInputSession &session, const std::string &raw) {
-        session.set_pinyin_sequence(raw);
-        session.set_pinyin_sequence_with_cases(raw);
-        session.recompute_candidates();
-    };
-
-    // 句中辅助码：ba`f | wo | kj | ui`d | le。
-    EngineInputSession mid_sentence(SchemeType::Shuangpin, GetXiaoheShuangpinProfile());
-    apply(mid_sentence, "ba`fwokjui`dle");
-    REQUIRE_EQ(mid_sentence.segment_raw_boundaries(), std::vector<std::size_t>({0, 2, 4, 6, 8, 10, 12, 14}));
-
-    // 手动分隔符跟在辅码段后面：边界落在下一个音节的首字母上，删掉前一段后不会留下空段。
-    EngineInputSession delimited(SchemeType::Shuangpin, GetXiaoheShuangpinProfile());
-    apply(delimited, "ba`f'wo");
-    REQUIRE_EQ(delimited.segment_raw_boundaries(), std::vector<std::size_t>({0, 2, 5, 7}));
-
-    // 直接辅助码：三码 uiX 拆成 ui | X 两个单元（石狮 = uiX uiY）。
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeEnabled(true));
-    EngineInputSession direct(SchemeType::Shuangpin, GetXiaoheShuangpinProfile());
-    const auto first_code = [&direct](const std::string &hanzi) {
-        const std::string annotation = direct.get_helpcode_annotation(hanzi, false);
-        return annotation.size() > 1 ? static_cast<char>(std::tolower(static_cast<unsigned char>(annotation[1])))
-                                     : '\0';
-    };
-    const char stone = first_code("石");
-    const char lion = first_code("狮");
-    REQUIRE(stone != '\0' && lion != '\0');
-    apply(direct, std::string("ui") + stone + "ui" + lion);
-    REQUIRE_EQ(direct.segment_raw_boundaries(), std::vector<std::size_t>({0, 2, 3, 5, 6}));
-}
-
-TEST_CASE(EngineShuangpinDirectHelpcodeDecodesWithoutGuideKey)
-{
-    // 直接辅助码（万象式）走 Server 的真实路径：整串写回会话再重算，真实词库、词格与 Google 整句都开着。
-    struct ReloadConfigOnExit
-    {
-        ~ReloadConfigOnExit()
-        {
-            InitImeConfig();
-        }
-    } reload;
-    ScopedConfigRoot config_root;
-    InitImeConfig();
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinHelpcodeSchema("ziranma"));
-    REQUIRE(SetConfiguredAssocSentenceWordLattice(true));
-    REQUIRE(SetConfiguredAssocSentenceGoogle(true));
-    const bool shuangpin_active = GetConfiguredInputScheme() == SchemeType::Shuangpin;
-    REQUIRE_EQ(FormatDirectHelpcodeWorkerPayload(), std::wstring(shuangpin_active ? L"1" : L"0"));
-    // 直接辅助码接管辅码：句中辅助码的触发键跟着失效，TSF 收到的载荷也是 "0"。
-    REQUIRE(!IsConfiguredMidSentenceHelpcodeTrigger(L'`'));
-    REQUIRE_EQ(FormatMidSentenceHelpcodeWorkerPayload(), std::wstring(L"0"));
-
-    EngineInputSession session(SchemeType::Shuangpin, GetXiaoheShuangpinProfile());
-    const auto first_code = [&session](const std::string &hanzi) {
-        const std::string annotation = session.get_helpcode_annotation(hanzi, false);
-        return annotation.size() > 1 ? static_cast<char>(std::tolower(static_cast<unsigned char>(annotation[1])))
-                                     : '\0';
-    };
-    const auto apply = [&session](const std::string &raw) {
-        session.set_pinyin_sequence(raw);
-        session.set_pinyin_sequence_with_cases(raw);
-        session.recompute_candidates();
-    };
-    const char stone = first_code("石");
-    const char lion = first_code("狮");
-    REQUIRE(stone != '\0' && lion != '\0');
-
-    // 小鹤 shi = ui：三码不要引导键，uiX uiY 直接解成 石狮。
-    const std::string typed = std::string("ui") + stone + "ui" + lion;
-    apply(typed);
-    const auto &candidates = session.get_candidates();
-    REQUIRE(std::any_of(candidates.begin(), candidates.end(), [](const auto &item) { return item.word == "石狮"; }));
-    REQUIRE(!candidates.empty() && first_code(HelpcodeUtils::get_first_han_char(candidates.front().word)) == stone);
-    REQUIRE_EQ(session.get_pinyin_sequence_with_cases(), typed);
-
-    // 四码后的 / 只在「两键 + 两码」之后收。
-    apply("uiab");
-    REQUIRE(session.accepts_direct_helpcode_slash(4));
-    REQUIRE(!session.accepts_direct_helpcode_slash(3));
-    // 四码标记至少留一个；只留大写时 / 不再收，TSF 收到 "2"。
-    REQUIRE(!SetConfiguredShuangpinDirectHelpcodeSlash(false));
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeUppercase(true));
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeSlash(false));
-    REQUIRE(!session.accepts_direct_helpcode_slash(4));
-    REQUIRE_EQ(FormatDirectHelpcodeWorkerPayload(), std::wstring(shuangpin_active ? L"2" : L"0"));
-    REQUIRE(!SetConfiguredShuangpinDirectHelpcodeUppercase(false));
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeSlash(true));
-    REQUIRE(session.accepts_direct_helpcode_slash(4));
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeEnabled(false));
-    REQUIRE(!session.accepts_direct_helpcode_slash(4));
-    REQUIRE_EQ(FormatDirectHelpcodeWorkerPayload(), std::wstring(L"0"));
-}
-
-TEST_CASE(EngineShuangpinMidSentenceHelpcodeConstrainsSentenceSources)
-{
-    // 句中辅助码走 Server 的真实路径：整串写回会话再重算。词格和 Google 整句都打开，约束要在
-    // 解码时生效——所有覆盖到第一个音节的汉字候选，首字都得满足那一码。
-    struct ReloadConfigOnExit
-    {
-        ~ReloadConfigOnExit()
-        {
-            InitImeConfig();
-        }
-    } reload;
-    ScopedConfigRoot config_root;
-    InitImeConfig();
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinHelpcodeSchema("ziranma"));
-    REQUIRE(SetConfiguredAssocSentenceWordLattice(true));
-    REQUIRE(SetConfiguredAssocSentenceGoogle(true));
-    const bool shuangpin_active = GetConfiguredInputScheme() == SchemeType::Shuangpin;
-    const std::wstring on = shuangpin_active ? L"1" : L"0";
-    // 触发键可多选，反引号和分号各走一个 opcode，载荷都只能是单个 "0"/"1"——TSF 会丢掉更长的帧。
-    REQUIRE_EQ(FormatMidSentenceHelpcodeWorkerPayload(), on);
-    REQUIRE_EQ(FormatMidSentenceHelpcodeSemicolonWorkerPayload(), std::wstring(L"0"));
-    REQUIRE(IsConfiguredMidSentenceHelpcodeTrigger(L'`'));
-    REQUIRE(!IsConfiguredMidSentenceHelpcodeTrigger(L';'));
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeSemicolon(true));
-    REQUIRE(IsConfiguredMidSentenceHelpcodeTrigger(L';'));
-    REQUIRE_EQ(FormatMidSentenceHelpcodeWorkerPayload(), on);
-    REQUIRE_EQ(FormatMidSentenceHelpcodeSemicolonWorkerPayload(), on);
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeBacktick(false));
-    REQUIRE(!IsConfiguredMidSentenceHelpcodeTrigger(L'`'));
-    REQUIRE_EQ(FormatMidSentenceHelpcodeWorkerPayload(), std::wstring(L"0"));
-    REQUIRE_EQ(FormatMidSentenceHelpcodeSemicolonWorkerPayload(), on);
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(false));
-    REQUIRE_EQ(FormatMidSentenceHelpcodeSemicolonWorkerPayload(), std::wstring(L"0"));
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeSemicolon(false));
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeBacktick(true));
-
-    EngineInputSession session(SchemeType::Shuangpin);
-    const auto first_code = [&session](const std::string &hanzi) {
-        const std::string annotation = session.get_helpcode_annotation(hanzi, false);
-        return annotation.size() > 1 ? static_cast<char>(std::tolower(static_cast<unsigned char>(annotation[1])))
-                                     : '\0';
-    };
-    const char code = first_code("泥");
-    REQUIRE(code != '\0');
-
-    const auto apply = [&session](const std::string &raw) {
-        session.set_pinyin_sequence(raw);
-        session.set_pinyin_sequence_with_cases(raw);
-        session.recompute_candidates();
-    };
-    apply("ni");
-    REQUIRE(session.accepts_mid_sentence_helpcode_marker(2));
-    apply("n");
-    REQUIRE(!session.accepts_mid_sentence_helpcode_marker(1));
-    // 光标移回句中：只看光标前的部分，落在音节中间不收。
-    apply("nihc");
-    REQUIRE(session.accepts_mid_sentence_helpcode_marker(2));
-    REQUIRE(!session.accepts_mid_sentence_helpcode_marker(3));
-    REQUIRE(session.accepts_mid_sentence_helpcode_marker(4));
-    REQUIRE(!session.has_mid_sentence_helpcode());
-
-    const std::string raw = std::string("ni`") + code + "hc";
-    apply(raw);
-    REQUIRE_EQ(session.get_pinyin_sequence_with_cases(), raw);
-    REQUIRE(!session.get_candidates().empty());
-    REQUIRE(session.has_mid_sentence_helpcode());
-    REQUIRE(!session.accepts_mid_sentence_helpcode_marker(2));
-    // 调频的参照是去掉约束后的候选：里面要有首字不满足这一码的词，且组合本身不动。
-    const auto unconstrained = session.candidates_without_mid_sentence_helpcode();
-    REQUIRE(std::any_of(unconstrained.begin(), unconstrained.end(), [&](const auto &item) {
-        return item.source == CandidateSource::Database && HelpcodeUtils::count_han_chars(item.word) > 0 &&
-               first_code(HelpcodeUtils::get_first_han_char(item.word)) != code;
-    }));
-    REQUIRE_EQ(session.get_pinyin_sequence_with_cases(), raw);
-    bool has_sentence = false;
-    for (const auto &item : session.get_candidates())
-    {
-        if (item.source != CandidateSource::Database && item.source != CandidateSource::UserDatabase &&
-            item.source != CandidateSource::Generated && item.source != CandidateSource::Fallback)
-            continue;
-        if (HelpcodeUtils::count_han_chars(item.word) == 0 ||
-            HelpcodeUtils::count_han_chars(item.word) != HelpcodeUtils::count_utf8_chars(item.word))
-            continue;
-        has_sentence = has_sentence || item.sentence_association;
-        REQUIRE_EQ(first_code(HelpcodeUtils::get_first_han_char(item.word)), code);
-    }
-    REQUIRE(has_sentence);
-}
-
-TEST_CASE(ShuangpinDirectAndMidSentenceHelpcodeAreMutuallyExclusive)
-{
-    struct ReloadConfigOnExit
-    {
-        ~ReloadConfigOnExit()
-        {
-            InitImeConfig();
-        }
-    } reload;
-    ScopedConfigRoot config_root;
-    InitImeConfig();
-
-    // 开一个就关另一个，两个方向都是。
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeEnabled(true));
-    REQUIRE(GetConfiguredShuangpinDirectHelpcodeEnabled());
-    REQUIRE(!GetConfiguredShuangpinMidSentenceHelpcodeEnabled());
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(true));
-    REQUIRE(GetConfiguredShuangpinMidSentenceHelpcodeEnabled());
-    REQUIRE(!GetConfiguredShuangpinDirectHelpcodeEnabled());
-    // 关掉一个不会把另一个打开。
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(false));
-    REQUIRE(!GetConfiguredShuangpinMidSentenceHelpcodeEnabled());
-    REQUIRE(!GetConfiguredShuangpinDirectHelpcodeEnabled());
-    // 互斥是落盘的：重新加载配置后还是同一个状态。
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeEnabled(true));
-    InitImeConfig();
-    REQUIRE(GetConfiguredShuangpinDirectHelpcodeEnabled());
-    REQUIRE(!GetConfiguredShuangpinMidSentenceHelpcodeEnabled());
-
-    // 互斥之前存下的配置可能两个都是 true：加载时按直接辅助码生效，句中辅助码显示为关。
-    wchar_t config_dir[32768];
-    const DWORD length = GetEnvironmentVariableW(L"ARONG_STUDY_IME_CONFIG_DIR", config_dir, 32768);
-    REQUIRE(length > 0);
-    const std::filesystem::path config_path = std::filesystem::path(std::wstring(config_dir, length)) / L"config.toml";
-    std::string text;
-    {
-        std::ifstream in(config_path, std::ios::binary);
-        REQUIRE(static_cast<bool>(in));
-        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    }
-    const std::string off = "shuangpin_mid_sentence_helpcode = false";
-    const auto at = text.find(off);
-    REQUIRE(at != std::string::npos);
-    text.replace(at, off.size(), "shuangpin_mid_sentence_helpcode = true");
-    {
-        std::ofstream out(config_path, std::ios::binary | std::ios::trunc);
-        out << text;
-    }
-    InitImeConfig();
-    REQUIRE(GetConfiguredShuangpinDirectHelpcodeEnabled());
-    REQUIRE(!GetConfiguredShuangpinMidSentenceHelpcodeEnabled());
-}
-
-TEST_CASE(ShuangpinEndAndMidSentenceHelpcodeTriggersAreExclusive)
-{
-    struct ReloadConfigOnExit
-    {
-        ~ReloadConfigOnExit()
-        {
-            InitImeConfig();
-        }
-    } reload;
-    ScopedConfigRoot config_root;
-    InitImeConfig();
-
-    // 出厂：末尾辅助码直接触发，间接触发键是分号；句中辅助码的触发键是反引号。
-    REQUIRE(GetConfiguredShuangpinHelpcodeDirect());
-    REQUIRE(GetConfiguredShuangpinHelpcodeTriggerSemicolon());
-    REQUIRE(!GetConfiguredShuangpinHelpcodeTriggerBacktick() && !GetConfiguredShuangpinHelpcodeTriggerUppercase());
-    REQUIRE(GetConfiguredShuangpinMidSentenceHelpcodeBacktick());
-    REQUIRE(!GetConfiguredShuangpinMidSentenceHelpcodeSemicolon());
-    // 直接触发时引导键不生效。
-    REQUIRE(!IsConfiguredEndHelpcodeTrigger(L';'));
-
-    // 末尾一侧至少留一个。
-    REQUIRE(!SetConfiguredShuangpinHelpcodeTriggerSemicolon(false));
-    REQUIRE(GetConfiguredShuangpinHelpcodeTriggerSemicolon());
-
-    // 勾上一边的键就把另一边的同一个键取消。
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeUppercase(true));
-    REQUIRE(SetConfiguredShuangpinHelpcodeTriggerBacktick(true));
-    REQUIRE(GetConfiguredShuangpinHelpcodeTriggerBacktick());
-    REQUIRE(!GetConfiguredShuangpinMidSentenceHelpcodeBacktick());
-    REQUIRE(GetConfiguredShuangpinMidSentenceHelpcodeUppercase());
-
-    // 反过来同理：句中一侧勾上分号，末尾一侧的分号随之取消。
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeSemicolon(true));
-    REQUIRE(GetConfiguredShuangpinMidSentenceHelpcodeSemicolon());
-    REQUIRE(!GetConfiguredShuangpinHelpcodeTriggerSemicolon());
-    REQUIRE(GetConfiguredShuangpinHelpcodeTriggerBacktick());
-
-    // 拿走的是另一边最后一个键也照收：另一边一个都不剩，引导键不生效。
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeBacktick(true));
-    REQUIRE(!GetConfiguredShuangpinHelpcodeTriggerBacktick() && !GetConfiguredShuangpinHelpcodeTriggerSemicolon() &&
-            !GetConfiguredShuangpinHelpcodeTriggerUppercase());
-
-    // 落盘：重新加载后还是同一个状态，全关的一侧不补默认键。
-    InitImeConfig();
-    REQUIRE(!GetConfiguredShuangpinHelpcodeTriggerBacktick() && !GetConfiguredShuangpinHelpcodeTriggerSemicolon() &&
-            !GetConfiguredShuangpinHelpcodeTriggerUppercase());
-    REQUIRE(GetConfiguredShuangpinMidSentenceHelpcodeSemicolon() &&
-            GetConfiguredShuangpinMidSentenceHelpcodeBacktick());
-    REQUIRE(SetConfiguredShuangpinHelpcodeTriggerBacktick(true));
-    REQUIRE(GetConfiguredShuangpinHelpcodeTriggerBacktick() && !GetConfiguredShuangpinMidSentenceHelpcodeBacktick());
-
-    // 关掉直接触发后引导键生效；直接辅助码（万象式）接管辅码时又一律不生效。
-    REQUIRE(SetConfiguredShuangpinHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinHelpcodeDirect(false));
-    REQUIRE(IsConfiguredEndHelpcodeTrigger(L'`') && !IsConfiguredEndHelpcodeTrigger(L';'));
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeEnabled(true));
-    REQUIRE(!IsConfiguredEndHelpcodeTrigger(L'`'));
-}
-
-TEST_CASE(EngineShuangpinMidSentenceUppercaseTriggerActsAsBacktick)
-{
-    // 大写触发：完整音节后的大写字母 ≡ 反引号 + 这个字母。走 Server 的真实路径与真实词库。
-    struct ReloadConfigOnExit
-    {
-        ~ReloadConfigOnExit()
-        {
-            InitImeConfig();
-        }
-    } reload;
-    ScopedConfigRoot config_root;
-    InitImeConfig();
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(true));
-    REQUIRE(SetConfiguredShuangpinHelpcodeSchema("ziranma"));
-    REQUIRE(SetConfiguredAssocSentenceWordLattice(true));
-    REQUIRE(!IsConfiguredMidSentenceHelpcodeUppercaseTrigger());
-    REQUIRE_EQ(FormatMidSentenceHelpcodeUppercaseWorkerPayload(), std::wstring(L"0"));
-    REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeUppercase(true));
-    REQUIRE(IsConfiguredMidSentenceHelpcodeUppercaseTrigger());
-    const bool shuangpin_active = GetConfiguredInputScheme() == SchemeType::Shuangpin;
-    REQUIRE_EQ(FormatMidSentenceHelpcodeUppercaseWorkerPayload(), std::wstring(shuangpin_active ? L"1" : L"0"));
-
-    EngineInputSession session(SchemeType::Shuangpin, GetXiaoheShuangpinProfile());
-    const auto first_code = [&session](const std::string &hanzi) {
-        const std::string annotation = session.get_helpcode_annotation(hanzi, false);
-        return annotation.size() > 1 ? static_cast<char>(std::tolower(static_cast<unsigned char>(annotation[1])))
-                                     : '\0';
-    };
-    const auto apply = [&session](const std::string &raw) {
-        session.set_pinyin_sequence(raw);
-        session.set_pinyin_sequence_with_cases(raw);
-        session.recompute_candidates();
-    };
-    const char code = first_code("泥");
-    REQUIRE(code != '\0');
-
-    const std::string raw =
-        std::string("ni") + static_cast<char>(std::toupper(static_cast<unsigned char>(code))) + "hc";
-    apply(raw);
-    REQUIRE_EQ(session.get_pinyin_sequence_with_cases(), raw);
-    REQUIRE_EQ(session.get_pinyin_sequence(), std::string("ni'hc"));
-    REQUIRE(session.has_mid_sentence_helpcode());
-    bool has_hanzi = false;
-    for (const auto &item : session.get_candidates())
-    {
-        if (item.source != CandidateSource::Database && item.source != CandidateSource::UserDatabase &&
-            item.source != CandidateSource::Generated && item.source != CandidateSource::Fallback)
-            continue;
-        if (HelpcodeUtils::count_han_chars(item.word) == 0 ||
-            HelpcodeUtils::count_han_chars(item.word) != HelpcodeUtils::count_utf8_chars(item.word))
-            continue;
-        has_hanzi = true;
-        REQUIRE_EQ(first_code(HelpcodeUtils::get_first_han_char(item.word)), code);
-    }
-    REQUIRE(has_hanzi);
-
-    // 直接辅助码接管辅码时大写触发不生效，TSF 收到的载荷也是 "0"。
-    REQUIRE(SetConfiguredShuangpinDirectHelpcodeEnabled(true));
-    REQUIRE(!IsConfiguredMidSentenceHelpcodeUppercaseTrigger());
-    REQUIRE_EQ(FormatMidSentenceHelpcodeUppercaseWorkerPayload(), std::wstring(L"0"));
 }

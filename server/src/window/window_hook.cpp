@@ -101,16 +101,6 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
         bool shift = IsKeyPressed(VK_SHIFT);
         bool win = IsKeyPressed(VK_LWIN) || IsKeyPressed(VK_RWIN);
 
-        // Ctrl + Shift + Win + K opens the standalone screen keyboard. Consume the
-        // shortcut so the foreground application does not receive a stray K.
-        // Never invoke ShellExecuteW synchronously inside WH_KEYBOARD_LL; post to UI loop.
-        if (ctrl && shift && win && !alt && p->vkCode == 'K')
-        {
-            if (::global_hwnd && IsWindow(::global_hwnd))
-                PostMessageW(::global_hwnd, WM_APP_OPEN_KEYBOARD_PANEL, 0, 0);
-            return 1;
-        }
-
         //
         // Ctrl + Shift + Alt + T to terminate gracefully on the UI message loop.
         //

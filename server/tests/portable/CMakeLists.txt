@@ -25,6 +25,7 @@ add_executable(portable_tests
     "${SERVER_ROOT}/tests/src/test_openai_compatible_url.cpp"
     "${SERVER_ROOT}/tests/src/test_bearer_auth_header.cpp"
     "${SERVER_ROOT}/tests/src/test_ai_reasoning_strip.cpp"
+    "${SERVER_ROOT}/tests/src/test_provider_utils.cpp"
 )
 
 target_include_directories(portable_tests PRIVATE "${SERVER_ROOT}" "${SERVER_ROOT}/src" "${SERVER_ROOT}/..")

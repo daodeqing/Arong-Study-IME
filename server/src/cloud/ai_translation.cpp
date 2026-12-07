@@ -174,7 +174,9 @@ Config FromConfiguredTranslation(const TranslationConfig &config)
             CloudTranslation::TrimSecret(config.ai.token),
             CloudTranslation::TrimSecret(config.ai.model),
             config.ai.prompt_id,
-            config.ai.prompt};
+            config.ai.prompt,
+            config.ai.connect_timeout_ms,
+            config.ai.request_timeout_ms};
 }
 
 bool IsUsableConfig(const Config &config)
@@ -182,7 +184,7 @@ bool IsUsableConfig(const Config &config)
     if (config.provider == "local")
         return OpenAiCompatibleUrl::IsLoopbackUrl(config.endpoint) && !config.model.empty() &&
                (config.token.empty() || CloudTranslation::IsUsableSecret(config.token));
-    return config.provider != "jev" && CloudTranslation::IsUsableSecret(config.token) && !config.model.empty() &&
+    return CloudTranslation::IsUsableSecret(config.token) && !config.model.empty() &&
            (config.endpoint.rfind("https://", 0) == 0 || config.endpoint.rfind("http://", 0) == 0);
 }
 

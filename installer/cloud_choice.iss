@@ -1,4 +1,4 @@
-﻿{ 升级换目录时，旧配置会迁移到新目录。任一目录已有配置，就跳过安装选项。}
+{ 升级换目录时，旧配置会迁移到新目录。任一目录已有配置，就跳过安装选项。}
 function UserConfigExistsBeforeInstall: Boolean;
 begin
   Result := FileExists(UserConfigPath);
@@ -99,48 +99,4 @@ begin
     Result :=
       '无法完整迁移服务商配置、用户词典或剪贴板历史。请关闭占用文件的程序后重试。' + #13#10 +
       '尚未迁移的文件仍留在 ' + OldDir + '，本次安装不会清理该目录。';
-end;
-
-{ 只改本次安装新生成的 config.toml。写入失败不中止安装：此时文件已经落盘，
-  中止只会留下一个缺登录任务和目录权限的半成品。改为提示用户到设置页手动关闭。}
-procedure ApplyNetworkChoiceToUserConfig;
-var
-  Lines: TArrayOfString;
-  Index: Integer;
-  Trimmed: String;
-  InGeneral: Boolean;
-  Problem: String;
-begin
-  if UserConfigExistedBeforeInstall or (NetworkPage = nil) then
-    Exit;
-  if NetworkPage.Values[CloudCandidatesIndex] then
-    Exit;
-
-  Problem := '缺少 cloud_candidates';
-  if not LoadStringsFromFile(UserConfigPath, Lines) then
-    Problem := '无法读取'
-  else
-  begin
-    InGeneral := False;
-    for Index := 0 to GetArrayLength(Lines) - 1 do
-    begin
-      Trimmed := Trim(Lines[Index]);
-      if (Length(Trimmed) > 0) and (Trimmed[1] = '[') then
-        InGeneral := (Trimmed = '[general]')
-      else if InGeneral and (Pos('cloud_candidates', Trimmed) = 1) then
-      begin
-        Lines[Index] := 'cloud_candidates = false';
-        if SaveStringsToUTF8FileWithoutBOM(UserConfigPath, Lines, False) then
-          Exit;
-        Problem := '无法保存';
-        Break;
-      end;
-    end;
-  end;
-
-  Log('Cannot apply cloud candidates choice to ' + UserConfigPath + ': ' + Problem);
-  SuppressibleMsgBox(
-    '无法把「不启用云候选」写入 ' + UserConfigPath + '（' + Problem + '）。' + #13#10 +
-    '云候选目前仍是开启状态，请在安装完成后到「设置 → 输入」里关闭它。',
-    mbError, MB_OK, IDOK);
 end;

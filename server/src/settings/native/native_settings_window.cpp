@@ -1002,15 +1002,13 @@ class ModalLayer : public msimeui::Visual
 };
 
 // ---------------------------------------------------------------------------------
-// Splash: the Settings app's launch screen, a large gear in the middle of the window,
-// shown until the first configSnapshot has filled in the controls (otherwise their
-// defaults show for a frame, e.g. 全拼 before the configured 双拼), then faded out.
+// Splash: brief plain background cover until the first configSnapshot has filled in
+// the controls (otherwise their defaults flash for a frame), dismissed immediately
+// with zero gear/fade animation (D5).
 // ---------------------------------------------------------------------------------
 class SplashView : public msimeui::Visual
 {
   public:
-    // Covers the page (the title bar stays usable) until Dismiss; fully covered, nothing
-    // under it needs drawing.
     bool Covers() const
     {
         return !dismissed_;
@@ -1021,25 +1019,15 @@ class SplashView : public msimeui::Visual
         return !finished_;
     }
 
-    // Off: a brief plain cover in the window color, no gear and no fade.
-    void SetAnimated(bool animated)
-    {
-        animated_ = animated;
-        if (window_)
-            window_->Invalidate();
-    }
-
     void Dismiss()
     {
         if (dismissed_)
             return;
         dismissed_ = true;
-        dismissedMs_ = msimeui::NowMs();
-        if (animated_ && !SystemAnimationsEnabled())
-            finished_ = true;
+        finished_ = true;
         if (window_)
         {
-            window_->RequestAnimationFrame();
+            window_->RefreshHover();
             window_->Invalidate();
         }
     }
@@ -1058,53 +1046,7 @@ class SplashView : public msimeui::Visual
     {
         if (finished_)
             return;
-        const double now = window_ ? window_->GetFrameTime() : msimeui::NowMs();
-        if (shownMs_ <= 0.0)
-            shownMs_ = now;
-        float t = 0.0f;
-        if (dismissed_)
-        {
-            // The cover stays at least its minimum even when the config is there at once,
-            // so it reads as a launch screen rather than a flicker; the plain one then
-            // goes in one step.
-            const double fadeStart = std::max(dismissedMs_, shownMs_ + (animated_ ? kMinimumMs : kPlainMs));
-            t = animated_ ? static_cast<float>(std::clamp((now - fadeStart) / kFadeMs, 0.0, 1.0))
-                          : (now >= fadeStart ? 1.0f : 0.0f);
-            if (t >= 1.0f)
-            {
-                finished_ = true;
-                if (window_)
-                    window_->RefreshHover();
-                return;
-            }
-            if (window_)
-                window_->RequestAnimationFrame();
-        }
-        const Palette &p = CurrentPalette();
-        if (!animated_)
-        {
-            FillRect(dr, bounds_, p.chromeBg);
-            return;
-        }
-        const float eased = msimeui::Easing::EaseOut()(t);
-        const float opacity = 1.0f - eased;
-        FillRect(dr, bounds_, WithAlpha(p.chromeBg, opacity));
-
-        // U+E713 Settings; the gear grows a little as it fades, like the system's launch.
-        TextStyle style;
-        style.family = IconFontFamily();
-        style.size = kGlyphSize;
-        style.lineHeight = 1.0f;
-        const float scale = 1.0f + 0.12f * eased;
-        const PointF center = {bounds_.x + bounds_.width * 0.5f, bounds_.y + bounds_.height * 0.5f};
-        ID2D1RenderTarget *target = dr.GetRenderTarget();
-        D2D1_MATRIX_3X2_F previous;
-        target->GetTransform(&previous);
-        target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale, D2D1::Point2F(center.x, center.y)) * previous);
-        const float box = kGlyphSize * 2.0f;
-        DrawTextInRect(dr, L"\xE713", style, {center.x - box * 0.5f, center.y - box * 0.5f, box, box},
-                       WithAlpha(p.text, opacity), true);
-        target->SetTransform(previous);
+        FillRect(dr, bounds_, CurrentPalette().chromeBg);
     }
 
     msimeui::Visual *FindVisualAt(const PointF &point) override
@@ -1128,14 +1070,6 @@ class SplashView : public msimeui::Visual
     }
 
   private:
-    static constexpr float kGlyphSize = 64.0f;
-    static constexpr double kMinimumMs = 200.0;
-    static constexpr double kPlainMs = 80.0;
-    static constexpr double kFadeMs = 140.0;
-
-    double shownMs_ = 0.0;
-    double dismissedMs_ = 0.0;
-    bool animated_ = true;
     bool dismissed_ = false;
     bool finished_ = false;
 };
@@ -1326,7 +1260,7 @@ class SettingsWindowImpl : public HostServices
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         model_.Post("configRequest");
-        ShowPage(initialPage.empty() ? std::string("input") : initialPage);
+        ShowPage(initialPage.empty() ? std::string("ai-settings") : initialPage);
         if (model_.HasConfig())
             splash_->Dismiss();
         else
@@ -1511,11 +1445,6 @@ class SettingsWindowImpl : public HostServices
         sidebarScroll_->SetAppearance(WebKitScrollbar(0.0f));
         contentScroll_->SetAppearance(WebKitScrollbar(kScrollbarWidth));
         window_->Invalidate();
-    }
-
-    void SetLaunchAnimation(bool enabled)
-    {
-        splash_->SetAnimated(enabled);
     }
 
     void ResetTransientState()
@@ -1860,11 +1789,6 @@ void SettingsWindow::OnHostMessage(const std::wstring &message)
 void SettingsWindow::SetLightTheme(bool light)
 {
     impl_->SetLightTheme(light);
-}
-
-void SettingsWindow::SetLaunchAnimation(bool enabled)
-{
-    impl_->SetLaunchAnimation(enabled);
 }
 
 void SettingsWindow::ShowPage(const std::string &pageId)

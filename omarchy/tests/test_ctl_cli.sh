@@ -87,20 +87,24 @@ resolve_ctl_bin() {
 # ---------------------------------------------------------------------------
 # 1. Validate manifest.json Omarchy 4 schema & QML invariants
 # ---------------------------------------------------------------------------
-python3 - "$PLUGIN_DIR" <<'PY'
+python3 - "$PLUGIN_DIR" "${OMARCHY_DIR}/.." <<'PY'
 import json
 import pathlib
 import re
 import sys
 
 plugin_dir = pathlib.Path(sys.argv[1])
+repo_root = pathlib.Path(sys.argv[2])
 manifest_path = plugin_dir / "manifest.json"
 data = json.loads(manifest_path.read_text(encoding="utf-8"))
+version_txt = (repo_root / "version.txt").read_text(encoding="utf-8").strip()
 
 assert data["schemaVersion"] == 1, "schemaVersion must be 1"
 assert data["id"] == "community.arong-study-ime", f"unexpected id: {data['id']}"
 assert isinstance(data["name"], str) and data["name"], "name missing"
-assert isinstance(data["version"], str) and data["version"], "version missing"
+assert isinstance(data["version"], str) and data["version"] == version_txt, (
+    f"version mismatch: manifest={data.get('version')!r}, version.txt={version_txt!r}"
+)
 assert isinstance(data["author"], str) and data["author"], "author missing"
 assert isinstance(data["license"], str) and data["license"], "license missing"
 assert isinstance(data["description"], str) and data["description"], "description missing"
@@ -121,6 +125,8 @@ assert 'command: [root.controlPath, "watch"]' in bar_qml, "BarWidget.qml must ru
 assert "repeat: true" not in bar_qml, "BarWidget.qml must not contain a repeating polling Timer"
 
 panel_qml = (plugin_dir / "Panel.qml").read_text(encoding="utf-8")
+assert "advancedExpanded: false" in panel_qml, "Panel.qml must default advanced section collapsed"
+assert '"--test-api"' in panel_qml and '"--json"' in panel_qml, "Panel.qml must wire inline --test-api --json"
 m_count = re.search(r"readonly property int controlCount:\s*(\d+)", panel_qml)
 assert m_count, "Panel.qml must define controlCount"
 control_count = int(m_count.group(1))
@@ -129,7 +135,7 @@ assert indices == list(range(control_count)), (
     f"Panel.qml focusIndex mismatch: controlCount={control_count}, indices={indices}"
 )
 PY
-pass "manifest.json schema and QML zero-polling/focus invariants verified"
+pass "manifest.json schema, version parity, and QML zero-polling/focus/disclosure invariants verified"
 
 # ---------------------------------------------------------------------------
 # 2. Validate plugin/scripts/setup --help and SHA-256 tamper rejection
@@ -236,6 +242,10 @@ for key in (
     "translation_state",
     "prompt_preset",
     "cet_gloss",
+    "schema",
+    "shuangpin_schema",
+    "fuzzy_pinyin",
+    "api_configured",
     "startupLanguage",
     "label",
     "tooltip",
@@ -244,6 +254,8 @@ for key in (
     assert key in obj, f"status JSON missing key: {key}"
 assert obj["ready"] is False, "offline status must report ready=false"
 assert obj["label"] == "--", f"offline label must be '--', got {obj['label']!r}"
+assert obj["schema"] == "quanpin"
+assert obj["fuzzy_pinyin"] is False
 PY
 pass "arong-studyctl --status emits valid fallback JSON without D-Bus"
 
@@ -337,7 +349,9 @@ pass "arong-studyctl --dry-run prevents mutations across set-startup/set-prompt/
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'prompt_id = "academic"' "--set-prompt failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_vocabulary = false' "--set-cet off failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'default_output_english = false' "--toggle-output failed"
-assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = true' "--toggle-sentence failed"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = false' "--toggle-sentence first toggle failed"
+"$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = true' "--toggle-sentence second toggle failed"
 assert_file_contains "${cfg_root}/fcitx5/config" 'ActiveByDefault=True' "--set-startup cn failed"
 pass "arong-studyctl --set-prompt, --set-cet, --set-startup, --toggle-output, and --toggle-sentence persist cleanly"
 
@@ -393,6 +407,8 @@ if [[ "$(id -u)" -ne 0 ]]; then
   chmod 000 "$locked_cfg"
   if "$CTL_BIN" --set-prompt creative --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
      "$CTL_BIN" --set-cet on --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
+     "$CTL_BIN" --set-schema shuangpin --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
+     "$CTL_BIN" --set-fuzzy on --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
      "$CTL_BIN" --toggle-output --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
      "$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1; then
     chmod 600 "$locked_cfg"
@@ -402,5 +418,203 @@ if [[ "$(id -u)" -ne 0 ]]; then
   assert_file_contains "$locked_cfg" 'prompt_id = "academic"' "unreadable config.toml was overwritten"
   pass "arong-studyctl refuses to overwrite an unreadable config.toml"
 fi
+
+# ---------------------------------------------------------------------------
+# 4. Stage 3: schema/fuzzy toggles, theme sync, --test-api --json, strict --doctor, helpers
+# ---------------------------------------------------------------------------
+libime_txt="${test_root}/arong_dev_spoken.libime.txt"
+python3 "${OMARCHY_DIR}/scripts/build_libime_dict.py" \
+  --input "${OMARCHY_DIR}/data/arong_dev_spoken.txt" \
+  --text-only "$libime_txt" >/dev/null
+python3 - "$libime_txt" <<'PY'
+import pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+assert len(lines) == 6770, f"expected 6770 entries, got {len(lines)}"
+assert not any(l.startswith("#") or not l.strip() for l in lines), "unexpected comment or blank line"
+assert "代码 dai'ma 0.0" in lines, "missing expected formatted entry"
+PY
+pass "build_libime_dict.py produces clean libime text format"
+
+remote_help="$(bash "${OMARCHY_DIR}/scripts/sync-and-test-remote.sh" --help)"
+assert_contains "$remote_help" "--host" "sync-and-test-remote.sh --help missing --host"
+assert_contains "$remote_help" "--remote-dir" "sync-and-test-remote.sh --help missing --remote-dir"
+pass "sync-and-test-remote.sh --help succeeds"
+
+# --set-schema and --set-fuzzy (--dry-run, persistence, invalid args)
+"$CTL_BIN" --dry-run --set-schema shuangpin:ziranma --config-root "$cfg_root" --state-root "$state_root" >/dev/null
+"$CTL_BIN" --dry-run --set-fuzzy on --config-root "$cfg_root" --state-root "$state_root" >/dev/null
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'schema = "quanpin"' "--dry-run --set-schema mutated config"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'fuzzy_pinyin = false' "--dry-run --set-fuzzy mutated config"
+
+"$CTL_BIN" --set-schema shuangpin:ziranma --config-root "$cfg_root" --state-root "$state_root"
+"$CTL_BIN" --set-fuzzy on --config-root "$cfg_root" --state-root "$state_root"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'schema = "shuangpin"' "--set-schema shuangpin failed"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'shuangpin_schema = "ziranma"' "--set-schema layout failed"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'fuzzy_pinyin = true' "--set-fuzzy on failed"
+
+"$CTL_BIN" --set-schema quanpin --config-root "$cfg_root" --state-root "$state_root"
+"$CTL_BIN" --set-fuzzy off --config-root "$cfg_root" --state-root "$state_root"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'schema = "quanpin"' "--set-schema quanpin failed"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'fuzzy_pinyin = false' "--set-fuzzy off failed"
+
+if "$CTL_BIN" --set-schema wubi --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
+   "$CTL_BIN" --set-schema shuangpin:invalidlayout --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1 ||
+   "$CTL_BIN" --set-fuzzy maybe --config-root "$cfg_root" --state-root "$state_root" >/dev/null 2>&1; then
+  fail "invalid --set-schema / --set-fuzzy argument should fail"
+fi
+pass "arong-studyctl --set-schema and --set-fuzzy validate, dry-run, and persist cleanly"
+
+# Theme sync via omarchy-theme-set-fcitx5 in --enable and --sync-theme
+theme_log="${test_root}/theme.log"
+: >"$theme_log"
+cat >"${mock_bin}/omarchy-theme-set-fcitx5" <<'MOCK'
+#!/usr/bin/env bash
+printf 'omarchy-theme-set-fcitx5 %s\n' "$*" >>"$THEME_LOG"
+MOCK
+chmod +x "${mock_bin}/omarchy-theme-set-fcitx5"
+
+theme_cfg="${test_root}/theme-cfg"
+theme_state="${test_root}/theme-state"
+mkdir -p "${theme_cfg}/fcitx5/conf" "$theme_state"
+cat >"${theme_cfg}/fcitx5/conf/classicui.conf" <<'EOF'
+Theme=default
+ScaleWithDPI=True
+EOF
+
+dry_theme_out="$(PATH="${mock_bin}:$PATH" THEME_LOG="$theme_log" "$CTL_BIN" --enable --dry-run --no-plugin \
+  --config-root "$theme_cfg" --state-root "$theme_state")"
+assert_contains "$dry_theme_out" "omarchy-theme-set-fcitx5 --activate" "--enable --dry-run did not mention theme sync"
+assert_eq "0" "$(wc -c <"$theme_log" | tr -d '[:space:]')" "--enable --dry-run invoked theme script"
+
+PATH="${mock_bin}:$PATH" THEME_LOG="$theme_log" "$CTL_BIN" --enable --no-plugin \
+  --config-root "$theme_cfg" --state-root "$theme_state" >/dev/null
+assert_eq "1" "$(grep -c '^omarchy-theme-set-fcitx5 --activate$' "$theme_log")" "--enable did not run theme sync"
+
+cat >"${theme_cfg}/fcitx5/conf/classicui.conf" <<'EOF'
+Theme=catppuccin-mocha
+ScaleWithDPI=True
+EOF
+PATH="${mock_bin}:$PATH" THEME_LOG="$theme_log" "$CTL_BIN" --enable --no-plugin \
+  --config-root "$theme_cfg" --state-root "$theme_state" >/dev/null
+assert_eq "1" "$(grep -c '^omarchy-theme-set-fcitx5 --activate$' "$theme_log")" "--enable overwrote custom third-party theme"
+
+PATH="${mock_bin}:$PATH" THEME_LOG="$theme_log" "$CTL_BIN" --sync-theme --dry-run >/dev/null
+assert_eq "1" "$(grep -c '^omarchy-theme-set-fcitx5 --activate$' "$theme_log")" "--sync-theme --dry-run ran theme script"
+PATH="${mock_bin}:$PATH" THEME_LOG="$theme_log" "$CTL_BIN" --sync-theme >/dev/null
+assert_eq "2" "$(grep -c '^omarchy-theme-set-fcitx5 --activate$' "$theme_log")" "--sync-theme did not run theme script"
+pass "arong-studyctl theme sync honors default vs custom classicui theme and --dry-run"
+
+# --test-api --json (unconfigured error JSON + live mock 127.0.0.1 OpenAI server JSON)
+unconf_json_rc=0
+unconf_json="$("$CTL_BIN" --test-api --json --config-root "$theme_cfg" --state-root "$theme_state" 2>/dev/null)" || unconf_json_rc=$?
+assert_eq "1" "$unconf_json_rc" "unconfigured --test-api --json must exit 1"
+python3 - "$unconf_json" <<'PY'
+import json, sys
+obj = json.loads(sys.argv[1])
+assert obj["ok"] is False
+assert isinstance(obj["error"], str) and len(obj["error"]) > 0
+PY
+
+python3 - "$CTL_BIN" "${test_root}/api-cfg" "${test_root}/api-state" <<'PY'
+import http.server
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+
+ctl_bin = sys.argv[1]
+cfg_root = pathlib.Path(sys.argv[2])
+state_root = pathlib.Path(sys.argv[3])
+(cfg_root / "arong-study-ime").mkdir(parents=True, exist_ok=True)
+state_root.mkdir(parents=True, exist_ok=True)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        payload = json.dumps({"choices": [{"message": {"content": "Hello, weather is nice today."}}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+t = threading.Thread(target=srv.serve_forever, daemon=True)
+t.start()
+try:
+    port = srv.server_address[1]
+    cfg_path = cfg_root / "arong-study-ime" / "config.toml"
+    cfg_path.write_text(
+        f'[ai_assistant]\nendpoint = "http://127.0.0.1:{port}/v1"\nmodel = "local-test"\n',
+        encoding="utf-8",
+    )
+    os.chmod(cfg_path, 0o600)
+    res = subprocess.run(
+        [ctl_bin, "--test-api", "--json", "--config-root", str(cfg_root), "--state-root", str(state_root)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    obj = json.loads(res.stdout)
+    assert obj["ok"] is True, obj
+    assert obj["http_code"] == 200, obj
+    assert obj["latency_ms"] >= 0, obj
+    assert obj["model"] == "local-test", obj
+    assert obj["sample"] == "Hello, weather is nice today.", obj
+finally:
+    srv.shutdown()
+    srv.server_close()
+PY
+pass "arong-studyctl --test-api --json reports structured errors and loopback latency/sample"
+
+# Strict --doctor checks: 0600 permissions fail, classicui/environment.d/dev_spoken/plugin validate
+doc_cfg="${test_root}/doc-cfg"
+doc_state="${test_root}/doc-state"
+mkdir -p "${doc_cfg}/arong-study-ime" "${doc_cfg}/fcitx5/conf" "${doc_cfg}/environment.d" \
+  "${doc_cfg}/omarchy/plugins/community.arong-study-ime/scripts" "$doc_state"
+cat >"${doc_cfg}/arong-study-ime/config.toml" <<'EOF'
+[general]
+sentence_translation = true
+EOF
+chmod 644 "${doc_cfg}/arong-study-ime/config.toml"
+
+doc_stub_dict="${test_root}/stub_dev_spoken.dict"
+printf 'stub' >"$doc_stub_dict"
+cat >"${doc_cfg}/fcitx5/conf/classicui.conf" <<'EOF'
+Theme=omarchy
+DarkTheme=omarchy
+ScaleWithDPI=True
+EOF
+cat >"${doc_cfg}/environment.d/10-omarchy-fcitx.conf" <<'EOF'
+XMODIFIERS=@im=fcitx
+EOF
+cp "${PLUGIN_DIR}/manifest.json" "${doc_cfg}/omarchy/plugins/community.arong-study-ime/"
+
+doc_rc=0
+doc_out="$(ARONG_DEV_SPOKEN_DICT_PATH="$doc_stub_dict" "$CTL_BIN" --doctor --config-root "$doc_cfg" --state-root "$doc_state")" || doc_rc=$?
+assert_eq "1" "$doc_rc" "--doctor must exit 1 when config.toml permissions are insecure"
+assert_contains "$doc_out" "[FAIL] Config perms" "--doctor did not report Config perms failure on 0644"
+assert_contains "$doc_out" "[OK]   Dev/spoken dict" "--doctor did not detect dev/spoken dict"
+assert_contains "$doc_out" "[OK]   ClassicUI theme" "--doctor did not report ClassicUI theme"
+assert_contains "$doc_out" "[OK]   environment.d" "--doctor did not report environment.d"
+
+chmod 600 "${doc_cfg}/arong-study-ime/config.toml"
+cat >"${mock_bin}/omarchy" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "plugin" && "${2:-}" == "validate" ]]; then
+  exit 1
+fi
+exit 0
+MOCK
+chmod +x "${mock_bin}/omarchy"
+doc_val_out="$(PATH="${mock_bin}:$PATH" ARONG_DEV_SPOKEN_DICT_PATH="$doc_stub_dict" \
+  "$CTL_BIN" --doctor --config-root "$doc_cfg" --state-root "$doc_state" || true)"
+assert_contains "$doc_val_out" "[FAIL] Omarchy plugin" "--doctor did not fail on failing omarchy plugin validate"
+pass "arong-studyctl --doctor enforces 0600 perms and validates theme, env.d, dicts, and plugin"
 
 printf '1..%d\n' "$tests_run"

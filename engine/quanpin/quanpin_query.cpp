@@ -418,8 +418,7 @@ class SqliteDb
             }
             throw std::runtime_error(message);
         }
-        // See QuanpinDictionary's constructor: a query must wait out a commit, not fail.
-        sqlite3_busy_timeout(db_, kDictionaryBusyTimeoutMs);
+        configure_dictionary_connection(db_);
     }
 
     ~SqliteDb()
@@ -438,101 +437,6 @@ class SqliteDb
   private:
     sqlite3 *db_ = nullptr;
 };
-
-std::vector<QueryItem> run_query(sqlite3 *db, const std::string &sql, const std::string &value, int limit)
-{
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
-    {
-        return {};
-    }
-
-    sqlite3_bind_text(stmt, 1, value.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 2, limit);
-
-    std::vector<QueryItem> rows;
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        const unsigned char *text = sqlite3_column_text(stmt, 0);
-        const std::int64_t weight = sqlite3_column_int64(stmt, 1);
-        rows.emplace_back(text == nullptr ? "" : reinterpret_cast<const char *>(text), weight);
-    }
-    sqlite3_finalize(stmt);
-    return rows;
-}
-
-std::vector<QueryItem> run_query(sqlite3 *db, StatementCache &statement_cache, const std::string &sql,
-                                 const std::string &value, int limit)
-{
-    sqlite3_stmt *stmt = statement_cache.get_or_prepare(db, sql);
-    if (stmt == nullptr)
-    {
-        return {};
-    }
-
-    sqlite3_bind_text(stmt, 1, value.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 2, limit);
-
-    std::vector<QueryItem> rows;
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        const unsigned char *text = sqlite3_column_text(stmt, 0);
-        const std::int64_t weight = sqlite3_column_int64(stmt, 1);
-        rows.emplace_back(text == nullptr ? "" : reinterpret_cast<const char *>(text), weight);
-    }
-    sqlite3_reset(stmt);
-    sqlite3_clear_bindings(stmt);
-    return rows;
-}
-
-std::vector<QueryItem> run_query(sqlite3 *db, const std::string &sql, const std::string &lower_bound,
-                                 const std::string &upper_bound, int limit)
-{
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
-    {
-        return {};
-    }
-
-    sqlite3_bind_text(stmt, 1, lower_bound.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, upper_bound.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 3, limit);
-
-    std::vector<QueryItem> rows;
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        const unsigned char *text = sqlite3_column_text(stmt, 0);
-        const std::int64_t weight = sqlite3_column_int64(stmt, 1);
-        rows.emplace_back(text == nullptr ? "" : reinterpret_cast<const char *>(text), weight);
-    }
-    sqlite3_finalize(stmt);
-    return rows;
-}
-
-std::vector<QueryItem> run_query(sqlite3 *db, StatementCache &statement_cache, const std::string &sql,
-                                 const std::string &lower_bound, const std::string &upper_bound, int limit)
-{
-    sqlite3_stmt *stmt = statement_cache.get_or_prepare(db, sql);
-    if (stmt == nullptr)
-    {
-        return {};
-    }
-
-    sqlite3_bind_text(stmt, 1, lower_bound.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, upper_bound.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 3, limit);
-
-    std::vector<QueryItem> rows;
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        const unsigned char *text = sqlite3_column_text(stmt, 0);
-        const std::int64_t weight = sqlite3_column_int64(stmt, 1);
-        rows.emplace_back(text == nullptr ? "" : reinterpret_cast<const char *>(text), weight);
-    }
-    sqlite3_reset(stmt);
-    sqlite3_clear_bindings(stmt);
-    return rows;
-}
 
 std::vector<KeyedQueryItem> run_keyed_query(sqlite3 *db, const std::string &sql, const std::string &value, int limit)
 {
@@ -971,6 +875,24 @@ std::string get_default_db_path()
     return metasequoia::path_to_utf8(shuangpin::get_data_file_path(metasequoia::assets::main_dictionary));
 }
 
+void configure_dictionary_connection(sqlite3 *db)
+{
+    if (db == nullptr)
+    {
+        return;
+    }
+
+    // A learning write (or the settings app) holds the write lock for a few
+    // milliseconds at commit; without a busy timeout a query landing in that
+    // window fails with SQLITE_BUSY and the page comes back empty.
+    sqlite3_busy_timeout(db, kDictionaryBusyTimeoutMs);
+    (void)sqlite3_exec(db,
+                       "PRAGMA temp_store=MEMORY;"
+                       "PRAGMA mmap_size=67108864;"
+                       "PRAGMA cache_size=-2048;",
+                       nullptr, nullptr, nullptr);
+}
+
 void warm_up(sqlite3 *db, StatementCache &statement_cache)
 {
     (void)intact_pinyin_set();
@@ -994,29 +916,45 @@ std::vector<KeyedQueryItem> query_initial(sqlite3 *db, const std::string &prefix
     }
 
     const std::string table = "tbl_1_" + std::string(1, prefix.front());
+    if (prefix.size() == 1)
+    {
+        const std::string jp_sql = "SELECT \"key\", \"value\", \"weight\" FROM \"" + table +
+                                   "\" WHERE \"jp\" = ?1 ORDER BY \"weight\" DESC LIMIT ?2";
+        auto rows = run_keyed_query(db, jp_sql, prefix, limit);
+        if (!rows.empty())
+        {
+            return rows;
+        }
+    }
+
     const std::string sql = "SELECT \"key\", \"value\", \"weight\" FROM \"" + table +
                             "\" WHERE \"key\" >= ?1 AND \"key\" < ?2 ORDER BY \"weight\" DESC LIMIT ?3";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    return run_keyed_query(db, sql, prefix, prefix + "{", limit);
+}
+
+std::vector<KeyedQueryItem> query_initial(sqlite3 *db, StatementCache &statement_cache, const std::string &prefix,
+                                          int limit)
+{
+    if (db == nullptr || prefix.empty() || prefix.front() < 'a' || prefix.front() > 'z' || limit <= 0)
     {
         return {};
     }
 
-    const std::string upper_bound = prefix + "{";
-    sqlite3_bind_text(stmt, 1, prefix.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, upper_bound.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 3, limit);
-
-    std::vector<KeyedQueryItem> rows;
-    while (sqlite3_step(stmt) == SQLITE_ROW)
+    const std::string table = "tbl_1_" + std::string(1, prefix.front());
+    if (prefix.size() == 1)
     {
-        const auto *key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-        rows.push_back(
-            KeyedQueryItem{key == nullptr ? "" : key, value == nullptr ? "" : value, sqlite3_column_int64(stmt, 2)});
+        const std::string jp_sql = "SELECT \"key\", \"value\", \"weight\" FROM \"" + table +
+                                   "\" WHERE \"jp\" = ?1 ORDER BY \"weight\" DESC LIMIT ?2";
+        auto rows = run_keyed_query(db, statement_cache, jp_sql, prefix, limit);
+        if (!rows.empty())
+        {
+            return rows;
+        }
     }
-    sqlite3_finalize(stmt);
-    return rows;
+
+    const std::string sql = "SELECT \"key\", \"value\", \"weight\" FROM \"" + table +
+                            "\" WHERE \"key\" >= ?1 AND \"key\" < ?2 ORDER BY \"weight\" DESC LIMIT ?3";
+    return run_keyed_query(db, statement_cache, sql, prefix, prefix + "{", limit);
 }
 
 QueryResult query_words(const std::string &pinyin, const std::string &db_path, const std::string &mode, int limit)

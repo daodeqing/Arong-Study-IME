@@ -1,6 +1,6 @@
 #pragma once
 
-#include "voice-input/voice_providers.h"
+#include "ai/provider_utils.h"
 
 #include <nlohmann/json.hpp>
 #include <string>
@@ -10,7 +10,7 @@ namespace ChatCompletions
 {
 inline bool IsOpenAiProvider(std::string_view provider)
 {
-    return VoiceInput::NormalizeProviderId(provider) == "openai";
+    return AiProviderUtils::NormalizeProviderId(provider) == "openai";
 }
 
 inline bool IsOpenAiReasoningModel(std::string_view model)

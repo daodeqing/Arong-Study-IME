@@ -30,10 +30,6 @@ std::string ResolveEffectiveBackend(std::string configured_backend, SchemeType s
             return "engine-shuangpin";
         case SchemeType::Quanpin:
             return "engine-quanpin";
-        case SchemeType::Wubi:
-            return "engine-wubi";
-        case SchemeType::JapaneseRomaji:
-            return "engine-japanese-romaji";
         default:
             throw std::runtime_error("Unknown input scheme.");
         }
@@ -47,8 +43,7 @@ std::shared_ptr<IInputSession> CreateInputSessionFromConfig()
 {
     // The dictionary writer commits learned weights into msime.db while this
     // session queries it on the key thread; in WAL mode those queries no longer
-    // wait for the commit. An installer upgrade ships a fresh rollback-mode file,
-    // so this runs at every session creation, not once.
+    // wait for the commit.
     (void)user_dictionary::enable_write_ahead_log(CommonUtils::get_ime_data_path() + "\\msime.db");
     const std::string backend = DescribeEffectiveInputSessionBackendFromConfig();
     const ShuangpinProfile &shuangpin_profile = GetShuangpinProfile(GetConfiguredShuangpinSchema());
@@ -60,21 +55,8 @@ std::shared_ptr<IInputSession> CreateInputSessionFromConfig()
     {
         return std::make_shared<EngineInputSession>(SchemeType::Quanpin);
     }
-    if (backend == "engine-wubi")
-    {
-        return std::make_shared<EngineInputSession>(SchemeType::Wubi);
-    }
-    if (backend == "engine-japanese-romaji")
-    {
-        return std::make_shared<EngineInputSession>(SchemeType::JapaneseRomaji);
-    }
 
     throw std::runtime_error("Unsupported effective input session backend: " + backend);
-}
-
-std::shared_ptr<IInputSession> CreateTemporaryJapaneseInputSession()
-{
-    return std::make_shared<EngineInputSession>(SchemeType::JapaneseRomaji);
 }
 
 std::string DescribeConfiguredInputSessionBackendFromConfig()

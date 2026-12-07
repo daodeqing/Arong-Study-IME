@@ -134,8 +134,6 @@ int main()
         insert_weighted("bian", "边", 800000);
         insert_weighted("ling'yi", "另一", 50000);
         sqlite3_close(db);
-        std::filesystem::create_directories(directory / "helpcodes");
-        std::ofstream(directory / "helpcodes" / "helpcode.txt") << "中=ab\n宗=cd\n国=ef\n";
         RuntimePaths paths{directory, directory, directory, directory};
         QuanpinDictionary dictionary({}, paths);
         for (std::size_t i = 0; i < pairs.size(); ++i)
@@ -200,7 +198,6 @@ int main()
                 "unbounded fuzzy beam");
         SessionOptions options;
         options.paths = paths;
-        options.helpcode = false;
         options.autocorrect_types = 0;
         options.learning = false;
         options.fuzzy_pinyin.rules = 1;
@@ -223,17 +220,7 @@ int main()
                     doublePinyin.snapshot().editing_text == "go",
                 "shuangpin fuzzy consumption");
         require(doublePinyin.finish().commit == "国", "shuangpin suffix failed");
-        options.helpcode = true;
-        Session helped(options);
-        type(helped, "zsaB");
-        require(helped.select(index(helped, "中")).commit == "中" && helped.snapshot().preedit.empty(),
-                "shuangpin helpcode fuzzy selection");
         options.scheme = SchemeType::Quanpin;
-        Session helpedFull(options);
-        type(helpedFull, "zongAB");
-        require(helpedFull.select(index(helpedFull, "中")).commit == "中" && helpedFull.snapshot().preedit.empty(),
-                "quanpin helpcode fuzzy selection");
-        options.helpcode = false;
         options.learning = true;
         Session learned(options);
         type(learned, "zongguo");

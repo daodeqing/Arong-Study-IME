@@ -1,6 +1,5 @@
 #pragma once
 #include "../core/runtime_paths.h"
-#include "../core/pinyin_decoder.h"
 #include "../core/data_path.h"
 #include "../contracts/assets/assets.h"
 
@@ -8,11 +7,8 @@
 #include "../core/key_event.h"
 #include "../core/word_item.h"
 #include "../core/sentence_association_options.h"
-#include "../neural/neural_decoder.h"
-#include "lattice_rerank.h"
 #include "quanpin_query.h"
 #include "engine/ngram/language_model.h"
-#include "engine/ngram/octagram/octagram_gram.h"
 #include "../core/fuzzy_pinyin_options.h"
 #include <sqlite3.h>
 #include <string>
@@ -83,24 +79,11 @@ class QuanpinDictionary
     int update_weight_by_word(std::string word);
     int update_weight_by_pinyin_and_word(std::string pinyin, std::string word);
     int delete_by_pinyin_and_word(std::string pinyin, std::string word);
-    int insert_word_to_series_cache(const std::string &pinyin, const std::string &word, CandidateSource source);
-    int insert_word_to_series_cache(const std::string &raw_input, const std::string &segmentation,
-                                    unsigned autocorrect_types, const std::string &word, CandidateSource source);
 
-    std::string search_sentence_from_ime_engine(const std::string &user_pinyin);
-
-    // 设置整句候选来源与去重补位选项。值发生变化时清一次缓存，避免旧候选被继续复用。
     void set_sentence_association(const SentenceAssociationOptions &options);
-
-    // 光标前已上屏的文本，作为神经重排给模型看的上下文。宿主能拿到应用里的前文就给它，
-    // 拿不到就不设——空上下文照样能排，只是模型只看句子本身、看不到上文。
-    // 神经重排生效时，变化会清一次缓存：同一串拼音在不同上文下的排序可以不同。
-    void set_rescoring_context(const std::string &context);
 
     void reset_state();
     void reset_cache();
-    // 只清装着整句排序的那层（series_cache_）。神经重排的结果与上文只影响词格整句的位置，
-    // 逐前缀的词库查询和切分都与之无关，全清会让接下来几键都变成冷查询。
     void reset_sentence_cache();
 
     const std::string &get_pinyin_sequence() const
@@ -133,8 +116,6 @@ class QuanpinDictionary
     quanpin::Segments get_or_compute_segments(const std::string &raw_input, bool include_correction_aliases);
     std::vector<WordItem> query_database(const quanpin::Segments &segments, const std::string &segmentation);
     std::vector<WordItem> query_initial(const std::string &code, int limit);
-    std::vector<WordItem> append_ime_fallback(const std::string &raw_input, const std::string &segmentation,
-                                              std::vector<WordItem> result);
     std::vector<WordItem> append_sparse_pinyin_fallbacks(const quanpin::Segments &segments,
                                                          std::vector<WordItem> result);
     std::vector<WordItem> merge_alternative_segmentations(
@@ -190,8 +171,6 @@ class QuanpinDictionary
     // hao'yong'a，这里若仍跑别名层会切成 hao'yong'ga，UPDATE 匹配不到任何行。
     std::vector<quanpin::Segments> cut_for_write(const std::string &pinyin) const;
     void reset_cache_if_database_changed();
-    int insert_word_to_series_cache_key(const std::string &cache_key, const std::string &pinyin,
-                                        const std::string &word, CandidateSource source);
 
   private:
     CandidateCache cache_;
@@ -212,30 +191,11 @@ class QuanpinDictionary
     sqlite3 *db_ = nullptr;
     sqlite3_int64 data_version_ = -1;
     metasequoia::RuntimePaths paths_;
-    metasequoia::PinyinDecoder decoder_;
-    // 词格整句的打分模型（kenlm 三元），按资源路径进程内共享、只读。缺模型时
-    // valid() 为假，word_lattice 退回旧的启发式打分：整句候选只是变差，不会消失。
+    // KenLM trigram language model shared by resource path (read-only). When absent, lattice uses heuristic scoring.
     const ngram::LanguageModel *language_model_ = nullptr;
-    // 万象语法模型（octagram .gram），随 set_sentence_association 的模型路径解析，
-    // 进程内按路径共享、mmap 只读。路径为空或无效时为空，词格退回无搭配打分。
-    // shared_ptr 持有：设置侧删除模型包 evict 缓存并清掉这里的引用后，映射即可
-    // 释放，被删的文件能被物理清扫。
-    std::shared_ptr<const gram::GramDb> collocation_db_ = nullptr;
-    // 神经整句模型（chinese-ime-lm），按路径进程内共享、只读。两档可同时参与打分；
-    // 缺文件时对应的整句候选不出，不影响其它候选。对应开关第一次生效时才载入，
-    // 关着的那档不占内存。快速档随安装包在资源目录；高精度档按需下载，路径由
-    // set_sentence_association 下发，未下载时为空。
-    neural::LazySentenceModel neural_desktop_model_;
-    neural::LazySentenceModel neural_keyboard_model_;
-    // 整句候选来源与去重补位选项，默认全关；由 set_sentence_association 随请求更新。
     SentenceAssociationOptions sentence_association_;
-    // 词格跨度查询带的模糊音规则，由 query 随请求更新，变化时清缓存（整句与裁决都按它算）。
     metasequoia::FuzzyPinyinOptions fuzzy_pinyin_;
-    // 手误别名层是否参与切分，由 query 按请求的纠错掩码更新，写回路径据此重切（见 cut_for_write）。
-    // 还没查询过时保持历史行为（开）。
     bool correction_aliases_enabled_ = true;
-    // 神经重排的上下文（光标前已上屏的文本）。宿主没给就是空串。
-    std::string rescoring_context_;
     quanpin::StatementCache statement_cache_;
     std::string db_path_;
 

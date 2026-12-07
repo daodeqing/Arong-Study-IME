@@ -110,7 +110,8 @@ std::optional<std::string> ParseContent(const std::string &response_body)
 
 std::optional<std::string> FetchContent(const std::string &endpoint, const std::string &token,
                                         const std::string &payload, long timeout_ms,
-                                        const std::function<bool()> &cancelled, Failure *failure)
+                                        const std::function<bool()> &cancelled, Failure *failure,
+                                        long connect_timeout_ms)
 {
     if (failure)
         *failure = Failure::Other;
@@ -143,7 +144,7 @@ std::optional<std::string> FetchContent(const std::string &endpoint, const std::
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(payload.size()));
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteResponse);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, kConnectTimeoutMs);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, std::clamp(connect_timeout_ms, 200L, 30000L));
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     if (cancelled)

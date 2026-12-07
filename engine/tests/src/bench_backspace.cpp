@@ -4,7 +4,6 @@
 #include "core/input_session.h"
 #include "core/sentence_association_options.h"
 #include "schemes/quanpin_scheme.h"
-#include "neural/rescore_worker.h"
 
 #include <algorithm>
 #include <chrono>
@@ -53,8 +52,6 @@ int main(int argc, char **argv)
     const int repeats = argc > 1 ? (std::max)(1, std::atoi(argv[1])) : 3;
     SentenceAssociationOptions options;
     options.word_lattice = true;
-    options.google = true;
-    options.neural_keyboard = argc > 2 && std::string(argv[2]) == "neural";
     metasequoia::InputSession session(SchemeType::Quanpin);
     session.set_sentence_association(options);
     QuanpinScheme scheme;
@@ -87,5 +84,4 @@ int main(int argc, char **argv)
                 sample(session, scheme, "backspace", raw, round, index);
             }
         }
-    neural::RescoreWorker::instance().shutdown();
 }

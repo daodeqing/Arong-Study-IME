@@ -165,21 +165,15 @@ std::optional<std::wstring> PickAndReadTextFile(HWND owner, bool allowYaml, bool
 bool SaveTextFile(HWND owner, const std::wstring &filename, const std::string &content);
 
 // Toolbar + hint + table + pagination of a `.dict-card`, with the dictionaryRequest client
-// behind it (modules/dict.ts and the quick-phrase half of modules/tools-settings.ts).
+// behind it (modules/dict.ts).
 class DictionaryPanel
 {
   public:
-    enum class Kind
-    {
-        Dictionary, // quanpin / wubi / english, requestId prefix "dict-"
-        Quick,      // quick phrases, requestId prefix "quick-"
-    };
-
-    DictionaryPanel(PageContext &context, Kind kind);
+    explicit DictionaryPanel(PageContext &context);
 
     // Adds toolbar, hint, header, table and pager to `column`.
     void AddTo(Column &column);
-    // dict.ts updateMode(): switches quanpin / wubi / english.
+    // dict.ts updateMode(): switches quanpin / english.
     void SetDictionary(const std::string &dictionary);
     const std::string &Dictionary() const
     {
@@ -218,9 +212,8 @@ class DictionaryPanel
     std::array<std::wstring, 4> HeaderLabels() const;
 
     PageContext &context_;
-    Kind kind_ = Kind::Dictionary;
-    std::string dictionary_;
-    std::string prefix_;
+    std::string dictionary_ = "quanpin";
+    std::string prefix_ = "dict-";
     uint64_t counter_ = 0;
     std::map<std::string, Pending> pending_;
     std::string latestQueryId_;

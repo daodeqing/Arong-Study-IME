@@ -257,7 +257,6 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "安装 pypinyin 依赖失败（$LASTEXITCODE）" }
         python (Join-Path $repoRoot 'scripts\build-dictionary.py') --if-stale
         if ($LASTEXITCODE -ne 0) { throw "从 msime-dictionary 构建词库失败（$LASTEXITCODE）" }
-        & (Join-Path $repoRoot 'scripts\download-neural-model.ps1')
     }
 
     & (Join-Path $PSScriptRoot 'Prepare-PackageFiles.ps1') `
@@ -267,8 +266,7 @@ try {
         -RepoRoot $repoRoot `
         -TsfDirectory windows `
         -ServerDirectory server `
-        -NoticesDirectory . `
-        -HelpCodeDirectory engine/helpcode
+        -NoticesDirectory .
 
     # 整包签名，而不只是 ArongStudyImeServer.exe。它是唯一一个「必须」签的——uiAccess=true
     # 没有可信签名就会被 Windows 忽略——但其余辅助进程和 DLL 不签名会被 Defender 拦截，

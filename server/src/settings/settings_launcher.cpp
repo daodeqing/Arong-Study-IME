@@ -8,9 +8,6 @@
 namespace
 {
 constexpr wchar_t kSettingsWindowClass[] = L"ArongStudyImeSettingsWindow";
-constexpr wchar_t kEmojiPanelWindowClass[] = L"msimeui.EmojiPanel";
-constexpr wchar_t kKeyboardPanelWindowClass[] = L"msimeui.KeyboardDemo";
-constexpr wchar_t kHandwritingPanelWindowClass[] = L"msimeui.HandwritingDemo";
 constexpr UINT kActivateSettings = WM_APP + 1;
 constexpr UINT kOpenSettingsAbout = WM_APP + 2;
 constexpr UINT kQuitSettings = WM_APP + 5;
@@ -38,12 +35,6 @@ bool OpenSiblingApplication(const wchar_t *executable_name, const wchar_t *windo
     const HINSTANCE result = ShellExecuteW(nullptr, L"open", application_path.c_str(), nullptr,
                                            application_path.parent_path().c_str(), SW_SHOWNORMAL);
     return reinterpret_cast<INT_PTR>(result) > 32;
-}
-
-bool CloseApplication(const wchar_t *window_class)
-{
-    const HWND application_window = FindWindowW(window_class, nullptr);
-    return !application_window || PostMessageW(application_window, WM_CLOSE, 0, 0) != FALSE;
 }
 
 // 设置窗口被关闭后只是隐藏，进程会再留一段时间。重新打开必须把消息投给它自己处理，
@@ -89,34 +80,4 @@ bool CloseSettingsApplication()
 {
     const HWND application_window = FindWindowW(kSettingsWindowClass, nullptr);
     return !application_window || PostMessageW(application_window, kQuitSettings, 0, 0) != FALSE;
-}
-
-bool OpenEmojiPanelApplication()
-{
-    return OpenSiblingApplication(L"ArongStudyImeEmojiPanel.exe", kEmojiPanelWindowClass);
-}
-
-bool CloseEmojiPanelApplication()
-{
-    return CloseApplication(kEmojiPanelWindowClass);
-}
-
-bool OpenKeyboardPanelApplication()
-{
-    return OpenSiblingApplication(L"ArongStudyImeKeyboardPanel.exe", kKeyboardPanelWindowClass);
-}
-
-bool CloseKeyboardPanelApplication()
-{
-    return CloseApplication(kKeyboardPanelWindowClass);
-}
-
-bool OpenHandwritingPanelApplication()
-{
-    return OpenSiblingApplication(L"ArongStudyImeHandwritingPanel.exe", kHandwritingPanelWindowClass);
-}
-
-bool CloseHandwritingPanelApplication()
-{
-    return CloseApplication(kHandwritingPanelWindowClass);
 }

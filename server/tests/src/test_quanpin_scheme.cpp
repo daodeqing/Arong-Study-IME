@@ -1,6 +1,5 @@
 #include "tests/includes/test_framework.h"
 #include "tests/includes/test_utf8_path.h"
-#include "engine/common/helpcode_utils.h"
 #include "engine/quanpin/autocorrect_table.h"
 #include "engine/quanpin/quanpin_dictionary.h"
 #include "engine/quanpin/quanpin_query.h"
@@ -115,25 +114,6 @@ TEST_CASE(QuanpinSchemeTrailingApostropheIsPreservedInPreeditSegmentation)
     REQUIRE_EQ(request.key_strokes.size(), static_cast<size_t>(5));
 }
 
-TEST_CASE(HelpcodeSchemaSelectionLoadsAllSupportedSchemas)
-{
-    const std::vector<std::pair<std::string, std::string>> schemas{
-        {"lantian", "(KK)"},     {"ziranma", "(KA)"}, {"shouyou2_0", "(KV)"},
-        {"shouyouplus", "(KE)"}, {"xiaohe", "(KK)"},  {"jiajia", "(KA)"},
-    };
-
-    for (const auto &[schema, expected] : schemas)
-    {
-        REQUIRE(HelpcodeUtils::is_supported_helpcode_schema(schema));
-        REQUIRE(HelpcodeUtils::select_helpcode_schema(schema));
-        REQUIRE_EQ(HelpcodeUtils::compute_helpcodes("啊", true), expected);
-    }
-
-    REQUIRE(!HelpcodeUtils::is_supported_helpcode_schema("unknown"));
-    REQUIRE(!HelpcodeUtils::select_helpcode_schema("unknown"));
-    REQUIRE(HelpcodeUtils::select_helpcode_schema("lantian"));
-}
-
 TEST_CASE(QuanpinSchemeResegmentsEachManualApostrophePart)
 {
     QuanpinScheme scheme;
@@ -146,27 +126,6 @@ TEST_CASE(QuanpinSchemeResegmentsEachManualApostrophePart)
     REQUIRE(request.valid);
     REQUIRE_EQ(request.normalized_segmentation, std::string("x's'h"));
     REQUIRE_EQ(request.raw_segmentation, std::string("x's'h"));
-}
-
-TEST_CASE(QuanpinCandidateCacheKeepsManualSegmentationBoundariesDistinct)
-{
-    QuanpinDictionary dictionary;
-    const std::string automatic_only_candidate = "__automatic_fan_gan__";
-    REQUIRE_EQ(
-        dictionary.insert_word_to_series_cache("fangan", automatic_only_candidate, CandidateSource::CloudSuggestion),
-        QuanpinDictionary::OK);
-
-    const auto automatic_candidates = dictionary.query("fangan", "fan'gan");
-    REQUIRE(std::any_of(automatic_candidates.begin(), automatic_candidates.end(),
-                        [&](const WordItem &item) { return item.word == automatic_only_candidate; }));
-
-    const auto manual_candidates = dictionary.query("fang'an", "fang'an");
-    REQUIRE(std::none_of(manual_candidates.begin(), manual_candidates.end(),
-                         [&](const WordItem &item) { return item.word == automatic_only_candidate; }));
-
-    const auto same_segmentation_manual_candidates = dictionary.query("fan'gan", "fan'gan");
-    REQUIRE(std::none_of(same_segmentation_manual_candidates.begin(), same_segmentation_manual_candidates.end(),
-                         [&](const WordItem &item) { return item.word == automatic_only_candidate; }));
 }
 
 TEST_CASE(QuanpinSyllableGraphKeepsEveryCompleteSegmentation)
@@ -205,7 +164,10 @@ TEST_CASE(QuanpinDictionaryUsesSyllableGraphAlternativeSegmentations)
                                             [](const WordItem &item) { return item.word == "西安"; });
     REQUIRE(xian_solution != xian_candidates.end());
     REQUIRE_EQ(xian_solution->canonical_pinyin, std::string("xi'an"));
-    REQUIRE(static_cast<size_t>(std::distance(xian_candidates.begin(), xian_solution)) <= static_cast<size_t>(1));
+    // Per QuanpinDictionaryLeavesAnAlternativeSegmentationAtItsEarnedRankOnTheFirstPage below,
+    // merge_alternative_segmentations keeps an alternative already on the first page (< 5) at its
+    // natural frequency rank rather than pinning it above higher-weight primary readings.
+    REQUIRE(static_cast<size_t>(std::distance(xian_candidates.begin(), xian_solution)) < static_cast<size_t>(5));
 }
 
 TEST_CASE(QuanpinDictionaryRequiresCompletePrimarySegmentsBeforeTryingAlternatives)
@@ -300,93 +262,12 @@ TEST_CASE(QuanpinCandidateCacheDetectsExternalDictionaryWrites)
     std::filesystem::remove(db_path);
 }
 
-TEST_CASE(QuanpinSchemePreservesUppercaseRawInputForHelpcodes)
-{
-    QuanpinScheme scheme;
-    InputKey(scheme, 'X', L'x');
-    InputKey(scheme, 'I', L'i');
-    InputKey(scheme, 'T', L't');
-    InputKey(scheme, 'E', L'e');
-    InputKey(scheme, 'L', L'l');
-    InputKey(scheme, 'E', L'e');
-    InputKey(scheme, 'A', L'A', 1);
-    InputKey(scheme, 'A', L'A', 1);
-
-    const QueryRequest request = scheme.build_request();
-    REQUIRE(request.valid);
-    REQUIRE_EQ(request.raw_input_with_cases, std::string("xiteleAA"));
-    REQUIRE_EQ(request.raw_input, std::string("xiteleaa"));
-    REQUIRE_EQ(request.normalized_input, std::string("xitele"));
-    REQUIRE_EQ(request.raw_segmentation, std::string("xi'te'le'AA"));
-}
-
-TEST_CASE(QuanpinDoubleHelpModeRecognizesTrailingUppercaseLetters)
-{
-    REQUIRE(HelpcodeUtils::is_quanpin_double_help_mode("xiteleAA"));
-    REQUIRE(!HelpcodeUtils::is_quanpin_double_help_mode("xiteleaA"));
-    REQUIRE(!HelpcodeUtils::is_quanpin_double_help_mode("xiteleaa"));
-}
-
-TEST_CASE(QuanpinSchemePreservesUppercaseRawInputForSingleHelpcode)
-{
-    QuanpinScheme scheme;
-    InputKey(scheme, 'X', L'x');
-    InputKey(scheme, 'I', L'i');
-    InputKey(scheme, 'T', L't');
-    InputKey(scheme, 'E', L'e');
-    InputKey(scheme, 'L', L'l');
-    InputKey(scheme, 'E', L'e');
-    InputKey(scheme, 'A', L'A', 1);
-
-    const QueryRequest request = scheme.build_request();
-    REQUIRE(request.valid);
-    REQUIRE_EQ(request.raw_input_with_cases, std::string("xiteleA"));
-    REQUIRE_EQ(request.raw_input, std::string("xitelea"));
-    REQUIRE_EQ(request.normalized_input, std::string("xitele"));
-    REQUIRE_EQ(request.raw_segmentation, std::string("xi'te'le'A"));
-}
-
-TEST_CASE(QuanpinSingleHelpModeRecognizesTrailingUppercaseLetter)
-{
-    REQUIRE(HelpcodeUtils::is_quanpin_single_help_mode("xiteleA"));
-    REQUIRE(!HelpcodeUtils::is_quanpin_single_help_mode("xiteleAA"));
-    REQUIRE(!HelpcodeUtils::is_quanpin_single_help_mode("xitelea"));
-}
-
-TEST_CASE(QuanpinHelpcodeRequiresCompleteBasePinyin)
-{
-    QuanpinScheme scheme;
-    InputKey(scheme, 'X', L'x');
-    InputKey(scheme, 'I', L'i');
-    InputKey(scheme, 'T', L't');
-    InputKey(scheme, 'E', L'e');
-    InputKey(scheme, 'L', L'l');
-    InputKey(scheme, 'A', L'A', 1);
-
-    const QueryRequest request = scheme.build_request();
-    REQUIRE(request.valid);
-    REQUIRE_EQ(request.raw_input_with_cases, std::string("xitelA"));
-    REQUIRE_EQ(request.raw_input, std::string("xitela"));
-    REQUIRE_EQ(request.normalized_input, std::string("xitela"));
-    REQUIRE_EQ(request.raw_segmentation, std::string("xi'te'lA"));
-}
-
-TEST_CASE(QuanpinCompletePinyinInputDetectionMatchesHelpcodesRequirement)
+TEST_CASE(QuanpinCompletePinyinInputDetection)
 {
     REQUIRE(quanpin::is_complete_pinyin_input("xitele"));
     REQUIRE(quanpin::is_complete_pinyin_input("xi'te'le"));
     REQUIRE(!quanpin::is_complete_pinyin_input("xitel"));
     REQUIRE(!quanpin::is_complete_pinyin_input("xi'tel"));
-}
-
-TEST_CASE(QuanpinHelpcodeDetectionUsesSharedUtilsRules)
-{
-    REQUIRE_EQ(quanpin::detect_active_helpcode_length("xitelea", "xiteleA"), static_cast<size_t>(1));
-    REQUIRE_EQ(quanpin::detect_active_helpcode_length("xiteleaa", "xiteleAA"), static_cast<size_t>(2));
-    REQUIRE_EQ(quanpin::detect_active_helpcode_length("xitelr", "xitelR"), static_cast<size_t>(0));
-    REQUIRE_EQ(quanpin::strip_active_helpcodes("xitelea", "xiteleA"), std::string("xitele"));
-    REQUIRE_EQ(quanpin::strip_active_helpcodes("xiteleaa", "xiteleAA"), std::string("xitele"));
-    REQUIRE_EQ(quanpin::strip_active_helpcodes("xitelr", "xitelR"), std::string("xitelr"));
 }
 
 TEST_CASE(QuanpinCorrectionPrefersFewerSegments)
@@ -495,7 +376,7 @@ TEST_CASE(QuanpinGreedyModeDoesNotApplyLetterCorrections)
     REQUIRE(cuts.empty());
 }
 
-TEST_CASE(QuanpinPreeditPreservesTypedCaseEvenWhenHelpcodesDoNotApply)
+TEST_CASE(QuanpinPreeditPreservesTypedCase)
 {
     QuanpinScheme scheme;
     InputKey(scheme, 'X', L'x');
@@ -1434,131 +1315,4 @@ TEST_CASE(QuanpinDictionaryUmlautAliasNormalisesQueryAndMarksNonStandardSpelling
         REQUIRE_EQ(NveRowWeight(db_path), 102);
     }
     std::filesystem::remove(db_path);
-}
-
-TEST_CASE(QuanpinGoogleSpellingRewritesUmlautForDecoders)
-{
-    // 词库那侧的 canonical 是 nve/lve，Google 的两个解码器（本地
-    // googlepinyinime-rev 与 inputtools 云输入）只认 nue/lue：送出去之前必须换过来，
-    // 否则 nve 会被它们拆成 nv + e。撇号是它们认的音节分隔符，要原样留住。
-    REQUIRE_EQ(quanpin::to_google_spelling("nve'dai'dong'wu"), std::string("nue'dai'dong'wu"));
-    REQUIRE_EQ(quanpin::to_google_spelling("wo'men'lve'de"), std::string("wo'men'lue'de"));
-    REQUIRE_EQ(quanpin::to_google_spelling("jve'qve'xve'yve"), std::string("jue'que'xue'yue"));
-    REQUIRE_EQ(quanpin::to_google_spelling("jv'qv'xv'yv"), std::string("ju'qu'xu'yu"));
-
-    // nv/lv 本身是解码器认的写法，不动；不成音节的块原样透传。
-    REQUIRE_EQ(quanpin::to_google_spelling("nv'er"), std::string("nv'er"));
-    REQUIRE_EQ(quanpin::to_google_spelling("lv'se"), std::string("lv'se"));
-    REQUIRE_EQ(quanpin::to_google_spelling("nvedaidongwu"), std::string("nvedaidongwu"));
-    REQUIRE_EQ(quanpin::to_google_spelling(""), std::string(""));
-}
-
-namespace
-{
-struct HelpcodeSample
-{
-    char help_code = 0;
-    std::string first_matched_a;
-    std::string first_matched_b;
-    std::string unmatched;
-};
-
-// Picks a helpcode letter that has at least two candidates matching on the
-// leading part plus one candidate that does not match at all, which is enough
-// to observe how the single-helpcode reordering treats the buckets.
-HelpcodeSample FindSplitBucketHelpcode()
-{
-    const auto &keymap = HelpcodeUtils::helpcode_keymap();
-    for (char letter = 'a'; letter <= 'z'; ++letter)
-    {
-        std::vector<std::string> firsts;
-        std::vector<std::string> unmatched;
-        for (const auto &entry : keymap)
-        {
-            if (entry.second.size() < 2 || HelpcodeUtils::count_han_chars(entry.first) != 1)
-            {
-                continue;
-            }
-            if (entry.second[0] == letter)
-            {
-                firsts.push_back(entry.first);
-            }
-            else if (entry.second[1] != letter)
-            {
-                unmatched.push_back(entry.first);
-            }
-        }
-        if (firsts.size() < 2 || unmatched.empty())
-        {
-            continue;
-        }
-        std::sort(firsts.begin(), firsts.end());
-        std::sort(unmatched.begin(), unmatched.end());
-        return {letter, firsts[0], firsts[1], unmatched[0]};
-    }
-    return {};
-}
-} // namespace
-
-// Mirrors typing a helpcode that filters out the candidates above the AI
-// suggestion: the suggestion has to move up with them instead of staying pinned
-// to its old slot.
-TEST_CASE(SingleHelpcodeReorderKeepsAiSuggestionAheadOfLaterCandidates)
-{
-    const HelpcodeSample sample = FindSplitBucketHelpcode();
-    REQUIRE(sample.help_code != 0);
-
-    const std::vector<WordItem> base{
-        WordItem("py", sample.unmatched, 10, CandidateSource::Database),
-        WordItem("py", sample.first_matched_a, 1, CandidateSource::AiSuggestion),
-        WordItem("py", sample.first_matched_b, 8, CandidateSource::Database),
-    };
-
-    const auto result = HelpcodeUtils::reorder_candidates_with_single_helpcode(base, std::string(1, sample.help_code));
-
-    REQUIRE_EQ(result.size(), base.size());
-    REQUIRE(result[0].source == CandidateSource::AiSuggestion);
-    REQUIRE_EQ(result[1].word, sample.first_matched_b);
-    REQUIRE_EQ(result[2].word, sample.unmatched);
-}
-
-TEST_CASE(DoubleHelpcodeFilterPreservesCloudAndAiRelativeOrder)
-{
-    const auto &keymap = HelpcodeUtils::helpcode_keymap();
-    std::unordered_map<std::string, std::vector<std::string>> words_by_helpcode;
-    for (const auto &entry : keymap)
-    {
-        if (entry.second.size() < 2 || HelpcodeUtils::count_han_chars(entry.first) != 1)
-        {
-            continue;
-        }
-        words_by_helpcode[entry.second].push_back(entry.first);
-    }
-
-    std::string help_codes;
-    std::vector<std::string> words;
-    for (const auto &entry : words_by_helpcode)
-    {
-        if (entry.second.size() >= 3 && (help_codes.empty() || entry.first < help_codes))
-        {
-            help_codes = entry.first;
-            words = entry.second;
-        }
-    }
-    REQUIRE(!help_codes.empty());
-    std::sort(words.begin(), words.end());
-    words.resize(3);
-
-    const std::vector<WordItem> base{
-        WordItem("py", words[0], 10, CandidateSource::Database),
-        WordItem("py", words[1], 1, CandidateSource::CloudSuggestion),
-        WordItem("py", words[2], 1, CandidateSource::AiSuggestion),
-    };
-
-    const auto result = HelpcodeUtils::filter_candidates_with_double_helpcodes(base, help_codes);
-
-    REQUIRE_EQ(result.size(), base.size());
-    REQUIRE_EQ(result[0].word, words[0]);
-    REQUIRE(result[1].source == CandidateSource::CloudSuggestion);
-    REQUIRE(result[2].source == CandidateSource::AiSuggestion);
 }

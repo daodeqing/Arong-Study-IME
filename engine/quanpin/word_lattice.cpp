@@ -42,30 +42,6 @@ size_t syllable_count_from_key(const std::string &key)
     return n;
 }
 
-// UTF-8 单字切分。词库值都是合法 UTF-8，不做容错。
-std::vector<std::string> split_utf8_chars(const std::string &text)
-{
-    std::vector<std::string> chars;
-    for (size_t i = 0; i < text.size();)
-    {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        const size_t len = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : 4;
-        chars.push_back(text.substr(i, len));
-        i += len;
-    }
-    return chars;
-}
-
-// 词的字数必须等于跨度的音节数，被钉住的那几个字都要被各自的约束认可。
-bool lexeme_satisfies(const std::string &value, size_t syllables,
-                      const std::vector<std::pair<size_t, const LatticeCharConstraint *>> &pins)
-{
-    const auto chars = split_utf8_chars(value);
-    if (chars.size() != syllables)
-        return false;
-    return std::all_of(pins.begin(), pins.end(), [&](const auto &pin) { return pin.second->accept(chars[pin.first]); });
-}
-
 struct LatticeEdge
 {
     size_t end = 0;
@@ -130,9 +106,6 @@ struct Hyp
     // Trailing n-gram context of this path. Unused (and left zeroed) when
     // decoding with the heuristic.
     ngram::State state;
-    // 路径已累计词文本的尾部（至多 kCollocationTailCodepoints 个码点），供字级
-    // 搭配打分用。关闭搭配项时保持为空，不为每个假设白付一次字符串拼接。
-    std::string collocation_tail;
 };
 
 void keep_beam(std::vector<Hyp> &column, int beam)
@@ -168,31 +141,10 @@ std::vector<std::vector<LatticeEdge>> build_graph(const Segments &syllables, con
             Segments span(syllables.begin() + static_cast<std::ptrdiff_t>(start),
                           syllables.begin() + static_cast<std::ptrdiff_t>(end));
             const std::string span_key = join_span(span);
-            std::vector<std::pair<size_t, const LatticeCharConstraint *>> pins;
-            for (const auto &constraint : options.char_constraints)
-            {
-                if (constraint.syllable >= start && constraint.syllable < end && constraint.accept)
-                    pins.emplace_back(constraint.syllable - start, &constraint);
-            }
-            std::vector<LatticeLexeme> constrained_rows;
-            if (!pins.empty())
-            {
-                // 受约束的跨度按位置筛，结果与起点有关，不进按拼音共享的 span_cache。
-                const auto &source = options.constrained_lookup ? options.constrained_lookup : lookup;
-                for (auto &row : source(span))
-                {
-                    if (lexeme_satisfies(row.value, span.size(), pins))
-                        constrained_rows.push_back(std::move(row));
-                }
-            }
-            auto cached = span_cache.end();
-            if (pins.empty())
-            {
-                cached = span_cache.find(span_key);
-                if (cached == span_cache.end())
-                    cached = span_cache.emplace(span_key, lookup(span)).first;
-            }
-            const auto &rows = pins.empty() ? cached->second : constrained_rows;
+            auto cached = span_cache.find(span_key);
+            if (cached == span_cache.end())
+                cached = span_cache.emplace(span_key, lookup(span)).first;
+            const auto &rows = cached->second;
             const size_t take = (std::min)(rows.size(), static_cast<size_t>(std::max(0, options.span_limit)));
             // 先验的分母：跨度内实际参与解码、读音相同的那些行。行数被 span_limit 截断，
             // 截掉的都是权重最低的尾巴，对和的影响可以忽略。按读音分开求和：模糊音把别的
@@ -237,28 +189,6 @@ size_t utf8_codepoints(const std::string &text)
             ++n;
     }
     return n;
-}
-
-// 搭配打分的上下文窗口：.gram 的查询键最多编入 8 个码点，尾窗留 8 个足够。
-constexpr size_t kCollocationTailCodepoints = 8;
-
-// 保留字符串末尾至多 n 个 UTF-8 码点。假设 text 是合法 UTF-8（词库行不保证，
-// 但搭配查询遇到乱码最多损失一次命中，不值得为它做完整校验）。
-std::string tail_codepoints(const std::string &text, size_t n)
-{
-    const size_t total = utf8_codepoints(text);
-    if (total <= n)
-        return text;
-    size_t skip = total - n;
-    size_t i = 0;
-    while (i < text.size() && skip > 0)
-    {
-        ++i;
-        --skip;
-        while (i < text.size() && (static_cast<unsigned char>(text[i]) & 0xC0) == 0x80)
-            ++i;
-    }
-    return text.substr(i);
 }
 
 bool covers_all_syllables(const WordItem &item, size_t n_syllables)
@@ -334,14 +264,6 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
                 next.score = hyp.score + edge.base_score;
                 if (model)
                     next.score += model->score(hyp.state, edge.index, next.state);
-                if (options.collocation_scorer && options.collocation_weight > 0.0)
-                {
-                    // 句尾词把 is_rear 置真：.gram 的「词+$」rear 项据此参与打分。
-                    next.score += options.collocation_weight *
-                                  options.collocation_scorer(hyp.collocation_tail, edge.word, edge.end == n);
-                    next.collocation_tail =
-                        tail_codepoints(hyp.collocation_tail + edge.word, kCollocationTailCodepoints);
-                }
                 next.prev_pos = static_cast<int>(pos);
                 next.prev_idx = hi;
                 next.word = edge.word;
@@ -394,185 +316,43 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
 
 void merge_lattice_candidates(std::vector<WordItem> &candidates, const Segments &syllables,
                               const WordLatticeLookup &lookup, const std::string &typed_pinyin,
-                              const WordLatticeOptions &options, const std::vector<SourcedLatticeReranker> &rerankers)
+                              const WordLatticeOptions &options)
 {
-    if (!lookup || syllables.size() < 2)
+    if (!lookup || syllables.size() < 2 || !options.include_lattice_best)
         return;
     if (!has_only_complete_pinyin_segments(syllables))
         return;
 
-    auto paths =
-        options.precomputed_paths.empty() ? decode_word_lattice(syllables, lookup, options) : options.precomputed_paths;
+    const auto paths = decode_word_lattice(syllables, lookup, options);
     if (paths.empty())
         return;
-
-    // n-best 是解码的中间产物，不是要给用户看的东西：整个 n-best 铺出来，候选区会被一批
-    // 只差一个字的整句占满。这里只留各来源的首选，n-best 的其余部分仅供重排挑选。
-    // 每个重排器都从相同的静态顺序开始，不能让前一个模型的结论变成后一个的输入。保留完整顺序，
-    // 这样首选与已有候选重复时可以从该来源自己的次选继续补位。
-    std::optional<std::vector<LatticePath>> desktop_paths;
-    std::optional<std::vector<LatticePath>> keyboard_paths;
-    std::vector<std::pair<std::vector<LatticePath>, CandidateSource>> other_ranked_sources;
-    bool keyboard_enabled = false;
-    for (const SourcedLatticeReranker &entry : rerankers)
-    {
-        if (entry.source == CandidateSource::NeuralKeyboard)
-            keyboard_enabled = true;
-
-        std::vector<LatticePath> reranked_paths = paths;
-        if (!entry.rerank || !entry.rerank(reranked_paths))
-            continue;
-
-        if (entry.source == CandidateSource::NeuralDesktop)
-            desktop_paths = std::move(reranked_paths);
-        else if (entry.source == CandidateSource::NeuralKeyboard)
-            keyboard_paths = std::move(reranked_paths);
-        else
-            other_ranked_sources.emplace_back(std::move(reranked_paths), entry.source);
-    }
-
-    const auto source_prefers = [](const std::optional<std::vector<LatticePath>> &ranked_paths,
-                                   const std::string &sentence) {
-        return ranked_paths && !ranked_paths->empty() && ranked_paths->front().sentence == sentence;
-    };
-    const auto unigram_position = std::find_if(candidates.begin(), candidates.end(), [](const WordItem &item) {
-        return item.source == CandidateSource::Fallback;
-    });
-    const bool unigram_consensus =
-        unigram_position != candidates.end() &&
-        ((options.include_lattice_best && paths.front().sentence == unigram_position->word) ||
-         source_prefers(keyboard_paths, unigram_position->word) ||
-         source_prefers(desktop_paths, unigram_position->word));
 
     std::unordered_set<std::string> already;
     for (const auto &item : candidates)
         already.insert(item.word);
 
-    const auto first_distinct = [&](const std::vector<LatticePath> &ranked_paths) -> const LatticePath * {
-        for (const LatticePath &path : ranked_paths)
+    const LatticePath *selected_path = nullptr;
+    for (const LatticePath &path : paths)
+    {
+        if (already.find(path.sentence) != already.end())
         {
-            if (already.find(path.sentence) != already.end())
-            {
-                if (options.show_next_on_duplicate)
-                    continue;
-                break;
-            }
-            return &path;
+            if (options.show_next_on_duplicate)
+                continue;
+            break;
         }
-        return nullptr;
-    };
-    const auto select_distinct = [&](const std::vector<LatticePath> &ranked_paths,
-                                     CandidateSource source) -> std::optional<WordItem> {
-        const LatticePath *path = first_distinct(ranked_paths);
-        if (path == nullptr)
-            return std::nullopt;
-        already.insert(path->sentence);
-        // Often negative (log-space). Ranking is insert order, not weight.
-        const auto weight = static_cast<std::int64_t>(path->log_prob * 1000.0);
-        WordItem item(typed_pinyin, path->sentence, weight, source, path->key);
-        item.sentence_association = true;
-        return item;
-    };
-
-    // Existing rows include Unigram, so the lattice row avoids it before the neural models choose
-    // their rows. The lattice's own best path is shown as Colocation when octagram is on (single
-    // injection: octagram only affects the decode, so paths.front() is its result), otherwise as
-    // Generated. Selecting Collocation first means the shared sentence keeps that label and the
-    // Generated row is deduplicated away.
-    std::optional<WordItem> lattice_item;
-    std::optional<WordItem> keyboard_item;
-    std::optional<WordItem> desktop_item;
-    if (options.include_collocation_best)
-        lattice_item = select_distinct(paths, CandidateSource::Collocation);
-    if (!lattice_item && options.include_lattice_best)
-        lattice_item = select_distinct(paths, CandidateSource::Generated);
-    const bool lattice_consensus = lattice_item && lattice_item->word == paths.front().sentence &&
-                                   (source_prefers(keyboard_paths, paths.front().sentence) ||
-                                    source_prefers(desktop_paths, paths.front().sentence));
-    bool keyboard_before_desktop = false;
-    if (keyboard_paths && desktop_paths)
-    {
-        // Compare each model's best row after excluding Unigram and Trigram, but before the neural
-        // models exclude each other. Keyboard owns a shared best; otherwise desktop keeps its own
-        // best and is displayed first.
-        const LatticePath *keyboard_best = first_distinct(*keyboard_paths);
-        const LatticePath *desktop_best = first_distinct(*desktop_paths);
-        keyboard_before_desktop =
-            keyboard_best != nullptr && desktop_best != nullptr && keyboard_best->sentence == desktop_best->sentence;
-        if (keyboard_before_desktop)
-        {
-            keyboard_item = select_distinct(*keyboard_paths, CandidateSource::NeuralKeyboard);
-            desktop_item = select_distinct(*desktop_paths, CandidateSource::NeuralDesktop);
-        }
-        else
-        {
-            desktop_item = select_distinct(*desktop_paths, CandidateSource::NeuralDesktop);
-            keyboard_item = select_distinct(*keyboard_paths, CandidateSource::NeuralKeyboard);
-        }
+        selected_path = &path;
+        break;
     }
-    else if (keyboard_paths)
-    {
-        keyboard_item = select_distinct(*keyboard_paths, CandidateSource::NeuralKeyboard);
-    }
-    // When both neural modes are enabled, desktop waits for keyboard to finish. Otherwise desktop
-    // could briefly claim keyboard's best distinct row and then visibly change on the next query.
-    else if (desktop_paths && !keyboard_enabled)
-        desktop_item = select_distinct(*desktop_paths, CandidateSource::NeuralDesktop);
-
-    std::vector<WordItem> other_items;
-    for (const auto &[ranked_paths, source] : other_ranked_sources)
-    {
-        if (auto item = select_distinct(ranked_paths, source))
-            other_items.push_back(std::move(*item));
-    }
-
-    std::optional<WordItem> promoted_unigram;
-    if (unigram_consensus)
-    {
-        promoted_unigram = std::move(*unigram_position);
-        candidates.erase(unigram_position);
-    }
-
-    // Consensus from another source promotes Unigram first and the lattice row ahead of neural rows.
-    // A shared neural best belongs to keyboard; when the neural best rows differ, desktop goes first.
-    std::vector<WordItem> extra;
-    if (promoted_unigram)
-        extra.push_back(std::move(*promoted_unigram));
-    if (lattice_consensus)
-        extra.push_back(std::move(*lattice_item));
-    if (keyboard_before_desktop)
-    {
-        if (keyboard_item)
-            extra.push_back(std::move(*keyboard_item));
-        if (desktop_item)
-            extra.push_back(std::move(*desktop_item));
-    }
-    else
-    {
-        if (desktop_item)
-            extra.push_back(std::move(*desktop_item));
-        if (keyboard_item)
-            extra.push_back(std::move(*keyboard_item));
-    }
-    extra.insert(extra.end(), std::make_move_iterator(other_items.begin()), std::make_move_iterator(other_items.end()));
-    if (lattice_item && !lattice_consensus)
-        extra.push_back(std::move(*lattice_item));
-    if (extra.empty())
+    if (selected_path == nullptr)
         return;
 
-    const size_t insert_at = generated_sentence_insert_position(candidates, syllables);
-    candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(insert_at), extra.begin(), extra.end());
-}
+    // Often negative (log-space). Ranking is insert order, not weight.
+    const auto weight = static_cast<std::int64_t>(selected_path->log_prob * 1000.0);
+    WordItem item(typed_pinyin, selected_path->sentence, weight, CandidateSource::Generated, selected_path->key);
+    item.sentence_association = true;
 
-void merge_lattice_candidates(std::vector<WordItem> &candidates, const Segments &syllables,
-                              const WordLatticeLookup &lookup, const std::string &typed_pinyin,
-                              const WordLatticeOptions &options, const LatticeReranker &rerank,
-                              CandidateSource rerank_source)
-{
-    std::vector<SourcedLatticeReranker> rerankers;
-    if (rerank)
-        rerankers.push_back({rerank, rerank_source});
-    merge_lattice_candidates(candidates, syllables, lookup, typed_pinyin, options, rerankers);
+    const size_t insert_at = generated_sentence_insert_position(candidates, syllables);
+    candidates.insert(candidates.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(item));
 }
 
 } // namespace quanpin

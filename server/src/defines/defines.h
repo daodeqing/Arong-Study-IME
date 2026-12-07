@@ -26,14 +26,12 @@ inline const UINT UPDATE_FTB_ENGLISH_INPUT_MODE = WM_USER + 115;
 inline const UINT WM_APPLY_IME_CONFIG = WM_USER + 116;
 inline const UINT UPDATE_FTB_CAPS_LOCK = WM_USER + 117;
 inline const UINT WM_APPLY_IME_INPUT_SCHEME = WM_USER + 118;
-inline const UINT WM_REFRESH_CHARACTER_SET = WM_USER + 119;
 inline const UINT WM_PAGE_CANDIDATE = WM_USER + 120;
 inline const UINT WM_SHOW_CARET_STATE = WM_USER + 121;
 inline const UINT WM_HIDE_CARET_STATE = WM_USER + 122;
 inline const UINT WM_MOVE_CARET_STATE = WM_USER + 123;
 // 候选框翻页箭头被点击。与 WM_PAGE_CANDIDATE 同参，但不受「鼠标滚轮翻页」开关约束。
 inline const UINT WM_PAGE_CANDIDATE_ARROW = WM_USER + 124;
-inline const UINT UPDATE_FTB_INPUT_MODE = WM_USER + 125;
 // 卷轴展开面板里点选了候选。wParam 是候选的绝对下标，lParam 是 new 出来的 std::wstring*（显示文字），
 // 由宿主窗口过程接管并释放。
 inline const UINT WM_COMMIT_CANDIDATE_AT = WM_USER + 126;

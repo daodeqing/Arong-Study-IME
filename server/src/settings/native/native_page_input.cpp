@@ -392,49 +392,6 @@ class OpacityBox : public msimeui::Container
     bool dimmed_ = false;
 };
 
-// `.input-mode-options`: grid 1fr auto 1fr, gap 12px (the divider in the auto track is empty).
-class TwoColumns : public msimeui::Panel
-{
-  public:
-    TwoColumns(VisualPtr left, VisualPtr right)
-    {
-        AddChild(std::move(left));
-        AddChild(std::move(right));
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        const float column = std::max((availableSize.width - 24.0f) * 0.5f, 0.0f);
-        float height = 0.0f;
-        for (const auto &child : children_)
-            height = std::max(height, child->MeasureInLayout({column, availableSize.height}).height);
-        height_ = height;
-        return {availableSize.width, height};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-        const float column = std::max((finalRect.width - 24.0f) * 0.5f, 0.0f);
-        for (size_t i = 0; i < children_.size(); ++i)
-        {
-            const SizeF size = children_[i]->MeasureInLayout({column, finalRect.height});
-            children_[i]->ArrangeInLayout({finalRect.x + static_cast<float>(i) * (column + 24.0f),
-                                           finalRect.y + (finalRect.height - size.height) * 0.5f, size.width,
-                                           size.height});
-        }
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        for (const auto &child : children_)
-            child->Render(dr);
-    }
-
-  private:
-    float height_ = 0.0f;
-};
-
 // Title (+ description) where the title is a sub item (`.section-item-row .section-title`).
 VisualPtr SubBlock(std::wstring title, std::wstring description, bool descriptionMargin = true)
 {
@@ -457,7 +414,7 @@ std::shared_ptr<Label> Description(std::wstring text, float marginTop = 4.0f)
     return label;
 }
 
-// `.helpcode-custom-button`: transparent, muted 12px text, 30px tall, 6px radius.
+// Ghost button (transparent, muted 12px text, 30px tall, 6px radius).
 class GhostButton : public msimeui::Visual
 {
   public:
@@ -631,76 +588,6 @@ class TestButton : public msimeui::Visual
     bool hovered_ = false;
     bool pressed_ = false;
     std::function<void()> onClick_;
-};
-
-// A label-less `<input type="radio">` in the model rows. Unlike `.radio-option` the page
-// does not restyle it, so it is Chrome's own 13px radio (margin 3px 3px 0 5px) in the
-// page's color scheme.
-class BareRadio : public msimeui::Visual
-{
-  public:
-    void SetOnSelected(std::function<void()> handler)
-    {
-        onSelected_ = std::move(handler);
-    }
-
-    void SetState(bool checked, bool disabled)
-    {
-        if (checked_ == checked && disabled_ == disabled)
-            return;
-        checked_ = checked;
-        disabled_ = disabled;
-        InvalidateVisual();
-    }
-
-    SizeF Measure(const SizeF &) override
-    {
-        return {5.0f + 13.0f + 3.0f, 3.0f + 13.0f};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        const bool light = CurrentPalette().light;
-        // Chrome's form-control palette: accent #0075ff (light) / #99c8ff (dark).
-        const D2D1_COLOR_F accent = light ? Hex(0x0075FF) : Hex(0x99C8FF);
-        const D2D1_COLOR_F ring = light ? Hex(0x767676) : Hex(0x858585);
-        const D2D1_COLOR_F fill = light ? Hex(0xFFFFFF) : Hex(0x3B3B3B);
-        if (disabled_)
-            PushOpacity(dr, 0.5f);
-        const RectF box = {bounds_.x + 5.0f, bounds_.y + (bounds_.height - 16.0f) * 0.5f + 3.0f, 13.0f, 13.0f};
-        FillRounded(dr, box, 6.5f, checked_ ? Over(WithAlpha(fill, 1.0f), CurrentPalette().chromeBg) : fill);
-        StrokeRounded(dr, box, 6.5f, checked_ ? accent : ring, checked_ ? 1.5f : 1.0f);
-        if (checked_)
-            FillRounded(dr, {box.x + 3.5f, box.y + 3.5f, 6.0f, 6.0f}, 3.0f, accent);
-        if (disabled_)
-            PopOpacity(dr);
-    }
-    bool OnMouseDown(const POINT &point, WPARAM) override
-    {
-        pressed_ = !disabled_ && HitSelf(window_, *this, point);
-        return pressed_;
-    }
-
-    bool OnMouseUp(const POINT &point, WPARAM) override
-    {
-        if (!pressed_)
-            return false;
-        pressed_ = false;
-        if (HitSelf(window_, *this, point) && !checked_ && onSelected_)
-            onSelected_();
-        return true;
-    }
-
-  private:
-    bool checked_ = false;
-    bool disabled_ = false;
-    bool pressed_ = false;
-    std::function<void()> onSelected_;
 };
 
 // ---------------------------------------------------------------------------------
@@ -1149,116 +1036,6 @@ class CredentialTest
 };
 
 // ---------------------------------------------------------------------------------
-// Model rows (shared.ts: seedCollocationRows / applyCollocationModelStatus /
-// applyNeuralModelStatus)
-// ---------------------------------------------------------------------------------
-bool IsBusy(const std::string &state)
-{
-    return state == "downloading" || state == "importing";
-}
-
-std::wstring StatusText(const Json *status)
-{
-    const std::string state = status && status->is_object() ? status->value("state", std::string("absent")) : "absent";
-    if (state == "ready")
-        return L"模型已就绪";
-    if (state == "downloading")
-    {
-        const int progress =
-            status->contains("progress") && (*status)["progress"].is_number() ? (*status)["progress"].get<int>() : 0;
-        return L"下载中 " + std::to_wstring(progress) + L"%";
-    }
-    if (state == "importing")
-        return L"导入并校验中…";
-    if (state == "error")
-    {
-        std::string error = status->value("error", std::string());
-        return L"下载失败：" + (error.empty() ? std::wstring(L"未知原因") : Widen(error));
-    }
-    return L"未下载";
-}
-
-std::string StateOf(const Json *status)
-{
-    return status && status->is_object() ? status->value("state", std::string("absent")) : "absent";
-}
-
-struct ModelRow
-{
-    std::string id;
-    std::string url;
-    std::shared_ptr<RichText> name;
-    std::shared_ptr<Label> status;
-    std::shared_ptr<BareRadio> radio;
-    std::shared_ptr<Button> download;
-    std::shared_ptr<Hideable> importBox;
-    std::shared_ptr<Button> import;
-    std::shared_ptr<Hideable> removeBox;
-    VisualPtr view;
-};
-
-std::vector<Span> NameSpans(const std::wstring &name, const std::wstring &meta, bool showLink,
-                            std::function<void()> onLink)
-{
-    std::vector<Span> spans;
-    spans.push_back({name, 13.0f, [] { return CurrentPalette().text; }});
-    if (!meta.empty())
-        spans.push_back({L" " + meta, kFontCaption, Muted()});
-    if (showLink)
-        spans.push_back({L" 浏览器下载",
-                         kFontCaption,
-                         [] { return CurrentPalette().accentStrong; },
-                         {},
-                         DWRITE_FONT_WEIGHT_NORMAL,
-                         std::move(onLink)});
-    return spans;
-}
-
-ModelRow MakeModelRow(PageContext &context, const std::string &id, const std::wstring &name, const std::wstring &meta,
-                      const std::string &url, bool withRadio, const char *downloadType, const char *importType,
-                      const char *deleteType)
-{
-    ModelRow row;
-    row.id = id;
-    row.url = url;
-    SettingsModel *model = &context.model;
-    row.name = std::make_shared<RichText>(13.0f, 0.0f, DWRITE_WORD_WRAPPING_WRAP);
-    const std::string link = url;
-    row.name->SetSpans(NameSpans(name, meta, !link.empty(), [model, link]() { model->Post("openExternalUrl", link); }));
-    auto info = std::make_shared<Column>(0.0f);
-    info->Add(row.name);
-    row.status = Description(L"未下载");
-    info->Add(row.status);
-
-    auto actions = std::make_shared<Row>(8.0f);
-    const bool hasId = !id.empty();
-    const Json data = hasId ? Json{{"modelId", id}} : Json(nullptr);
-    if (withRadio)
-    {
-        row.radio = std::make_shared<BareRadio>();
-        row.radio->SetOnSelected([model, id]() { model->Update("association.sentence_collocation_model", id); });
-        actions->Add(row.radio);
-    }
-    row.download = std::make_shared<Button>(L"下载", ButtonKind::Secondary);
-    row.download->SetOnClick([model, downloadType, data]() { model->Post(downloadType, data); });
-    actions->Add(row.download);
-    row.import = std::make_shared<Button>(L"导入", ButtonKind::Secondary);
-    row.import->SetOnClick([model, importType, data]() { model->Post(importType, data); });
-    row.importBox = std::make_shared<Hideable>(row.import, true);
-    actions->Add(row.importBox);
-    auto remove = std::make_shared<Button>(L"删除", ButtonKind::Secondary);
-    remove->SetOnClick([model, deleteType, data]() { model->Post(deleteType, data); });
-    row.removeBox = std::make_shared<Hideable>(remove, false);
-    actions->Add(row.removeBox);
-
-    auto line = std::make_shared<Row>(12.0f);
-    line->Add(info, 1.0f);
-    line->Add(actions);
-    row.view = line;
-    return row;
-}
-
-// ---------------------------------------------------------------------------------
 // Page state
 // ---------------------------------------------------------------------------------
 struct InputPage
@@ -1266,18 +1043,12 @@ struct InputPage
     ~InputPage()
     {
         PageTimers::Stop(shuangpinRefreshTimer);
-        PageTimers::Stop(neuralPoll);
-        PageTimers::Stop(collocationPoll);
     }
 
     PageContext *context = nullptr;
 
-    // Input mode
-    std::vector<std::shared_ptr<Hideable>> chineseSections;
-    std::shared_ptr<Hideable> japaneseSection;
-    std::shared_ptr<RadioGroup> modeGroup = std::make_shared<RadioGroup>();
+    // Input scheme
     std::shared_ptr<RadioGroup> schemeGroup = std::make_shared<RadioGroup>();
-    std::shared_ptr<RadioGroup> japaneseGroup = std::make_shared<RadioGroup>();
     std::shared_ptr<Dropdown> shuangpin;
     std::shared_ptr<Label> shuangpinDirectory;
     std::shared_ptr<Hideable> shuangpinDirectoryBox;
@@ -1297,29 +1068,15 @@ struct InputPage
     std::shared_ptr<Hideable> smartHint;
 
     // Translation
-    std::string provider = "tencent";
     std::shared_ptr<ToggleSwitch> translationsToggle;
     std::shared_ptr<OpacityBox> translationOptions;
     std::vector<std::shared_ptr<Dimmable>> translationInputs;
     std::shared_ptr<Dimmable> showPosBlock;
     std::shared_ptr<Dimmable> singleSenseBlock;
-    std::map<std::string, std::shared_ptr<Hideable>> providerFields;
-    std::map<std::string, std::shared_ptr<ApiField>> fields;
     std::shared_ptr<ApiField> aiSummary;
     std::shared_ptr<Label> warning;
     std::shared_ptr<Hideable> warningBox;
     std::unique_ptr<CredentialTest> credentialTest;
-
-    // Models
-    ModelRow neural;
-    std::shared_ptr<ToggleSwitch> neuralToggle;
-    UINT_PTR neuralPoll = 0;
-    bool neuralLinkShown = false;
-    std::string neuralUrl;
-    std::shared_ptr<Column> collocationList;
-    std::vector<ModelRow> collocationRows;
-    std::shared_ptr<ToggleSwitch> collocationToggle;
-    UINT_PTR collocationPoll = 0;
 
     std::map<std::string, std::string> AiState() const
     {
@@ -1349,65 +1106,18 @@ struct InputPage
             const std::string endpoint = OpenAiCompatibleUrl::ChatCompletionsEndpoint(rawEndpoint);
             return OpenAiCompatibleUrl::IsLoopbackUrl(endpoint) && !model.empty() && (t.empty() || !placeholder);
         }
-        return aiProvider != "jev" && !t.empty() && !placeholder && !model.empty() &&
+        return !t.empty() && !placeholder && !model.empty() &&
                (rawEndpoint.rfind("http://", 0) == 0 || rawEndpoint.rfind("https://", 0) == 0);
-    }
-
-    std::string Field(const char *key) const
-    {
-        auto it = fields.find(key);
-        if (it == fields.end())
-            return {};
-        std::wstring text = it->second->GetText();
-        const auto first = text.find_first_not_of(L" \t\r\n");
-        const auto last = text.find_last_not_of(L" \t\r\n");
-        return Narrow(first == std::wstring::npos ? std::wstring() : text.substr(first, last - first + 1));
-    }
-
-    ConfigMap TestConfig() const
-    {
-        if (provider == "ai")
-            return {};
-        if (provider == "niutrans")
-            return {{"appId", Field("niutransAppId")}, {"apiKey", Field("niutransApiKey")}};
-        if (provider == "custom")
-            return {{"endpoint", Field("customTranslationEndpoint")}, {"apiKey", Field("customTranslationApiKey")}};
-        return {{"secretId", Field("tencentTmtSecretId")}, {"secretKey", Field("tencentTmtSecretKey")}};
     }
 
     void SyncWarning()
     {
-        std::wstring text;
-        bool ok = false;
-        if (provider == "ai")
-        {
-            text = L"请先在「AI 与云联想」页面填写接口地址、Token 和模型";
-            ok = AiUsable();
-        }
-        else if (provider == "custom")
-        {
-            text = L"请填写以 http:// 或 https:// 开头的完整接口地址";
-            static const std::regex url(R"(^https?://\S+$)", std::regex::icase);
-            ok = std::regex_match(Field("customTranslationEndpoint"), url);
-        }
-        else if (provider == "niutrans")
-        {
-            text = L"请填写 APP ID 和 API Key 后使用小牛翻译";
-            ok = !Field("niutransAppId").empty() && !Field("niutransApiKey").empty();
-        }
-        else
-        {
-            text = L"请填写 SecretId 和 SecretKey 后使用云端翻译";
-            ok = !Field("tencentTmtSecretId").empty() && !Field("tencentTmtSecretKey").empty();
-        }
-        warning->SetText(text);
-        warningBox->SetVisible(!ok);
+        warning->SetText(L"请先在「整句翻译」页面填写接口地址、Token 和模型");
+        warningBox->SetVisible(!AiUsable());
     }
 
-    void SyncProviderView()
+    void SyncAiView()
     {
-        for (auto &[name, box] : providerFields)
-            box->SetVisible(name == provider);
         auto state = AiState();
         aiSummary->SetText(AiUsable() ? Widen(state["provider"] + " · " + state["model"]) : std::wstring());
         SyncWarning();
@@ -1423,25 +1133,7 @@ struct InputPage
         showPosBlock->SetDisabled(!enabled);
         singleSenseBlock->SetDisabled(!enabled);
     }
-
-    void SyncMode(const std::string &mode)
-    {
-        const bool japanese = mode == "japanese";
-        for (auto &section : chineseSections)
-            section->SetVisible(!japanese);
-        japaneseSection->SetVisible(japanese);
-    }
 };
-
-// Section card that can be hidden (`hidden` attribute) without leaving its margin behind.
-std::shared_ptr<Hideable> AddHideableSection(PageBuilder &page, VisualPtr content, bool visible = true)
-{
-    auto section = std::make_shared<Section>(std::move(content));
-    section->SetMargin({0.0f, 0.0f, 0.0f, 18.0f});
-    auto box = std::make_shared<Hideable>(section, visible);
-    page.AddRaw(box, 0.0f);
-    return box;
-}
 
 // `.content-page-option`: column, margin-top 8px, items separated by .input-option-divider.
 std::shared_ptr<Column> OptionList(const std::vector<VisualPtr> &items, float marginTop = 8.0f)
@@ -1531,12 +1223,6 @@ std::shared_ptr<ToggleSwitch> Toggle(PageContext &context, const char *path)
     return BindToggle(context, path);
 }
 
-VisualPtr WithMarginTop(VisualPtr visual, float top)
-{
-    visual->SetMargin({0.0f, top, 0.0f, 0.0f});
-    return visual;
-}
-
 std::vector<DropdownOption> BuiltinShuangpin()
 {
     return Options({{"xiaohe", L"小鹤双拼"},
@@ -1569,33 +1255,16 @@ VisualPtr BuildInputPage(PageContext &context)
     HostServices *host = &context.host;
     PageBuilder page(L"输入");
 
-    // ---- 输入模式 ----
-    {
-        auto chinese = s->modeGroup->Add(L"中文", "chinese");
-        auto japanese = s->modeGroup->Add(L"日文", "japanese");
-        s->modeGroup->SetValue("chinese");
-        s->modeGroup->SetOnChanged([s, model](const std::string &mode) {
-            s->SyncMode(mode);
-            model->Update("input.mode", mode);
-        });
-        auto grid = std::make_shared<TwoColumns>(chinese, japanese);
-        page.AddSection(Col({MakeTitleBlock(L"输入模式", L"切换中文或日文输入，并保留各模式上次选择的方案"),
-                             WithMarginTop(grid, 12.0f)}));
-    }
-
     // ---- 输入方案 ----
     {
         auto quanpin = s->schemeGroup->Add(L"全拼", "quanpin");
         auto shuangpin = s->schemeGroup->Add(L"双拼", "shuangpin");
-        auto wubi = s->schemeGroup->Add(L"五笔", "wubi");
         s->schemeGroup->SetValue("quanpin");
         s->schemeGroup->SetOnChanged([model](const std::string &value) { model->Update("input.schema", value); });
         // .input-option-content: margin-top 12px, gap 8px
-        auto options = Col({quanpin, std::make_shared<Divider>(Divider::Kind::Option), shuangpin,
-                            std::make_shared<Divider>(Divider::Kind::Option), wubi},
-                           8.0f);
+        auto options = Col({quanpin, std::make_shared<Divider>(Divider::Kind::Option), shuangpin}, 8.0f);
         options->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        s->chineseSections.push_back(AddHideableSection(page, Col({MakeTitle(L"输入方案"), options})));
+        page.AddSection(Col({MakeTitle(L"输入方案"), options}));
     }
 
     // ---- 双拼方案 ----
@@ -1605,7 +1274,7 @@ VisualPtr BuildInputPage(PageContext &context)
         settings.minWidth = 110.0f;
         settings.menuMinWidth = 110.0f;
         s->shuangpin = BindDropdown(context, "input.shuangpin_schema", BuiltinShuangpin(), settings);
-        s->chineseSections.push_back(AddHideableSection(page, MakeRow(L"双拼方案", L"", s->shuangpin)));
+        page.AddSection(MakeRow(L"双拼方案", L"", s->shuangpin));
     }
 
     // ---- 自定义双拼 ----
@@ -1654,60 +1323,11 @@ VisualPtr BuildInputPage(PageContext &context)
         actions->SetAlign(Row::Align::Start);
         actions->Add(open);
         actions->Add(refresh);
-        // .section-header:has(> .helpcode-custom-actions) { align-items: flex-start; gap: 16px }
         auto row = std::make_shared<Row>(16.0f);
         row->SetAlign(Row::Align::Start);
         row->Add(left, 1.0f);
         row->Add(actions);
-        s->chineseSections.push_back(AddHideableSection(page, row));
-    }
-
-    // ---- 五笔方案 ----
-    {
-        Dropdown::Options settings;
-        settings.paddingLeft = 9.0f;
-        settings.minWidth = 110.0f;
-        settings.menuMinWidth = 110.0f;
-        auto scheme = BindDropdown(context, "input.wubi_schema", Options({{"wubi86", L"86 五笔"}}), settings);
-        // z 键只剩通配两态，配置值仍是字符串 off | wildcard。
-        auto zMode = std::make_shared<ToggleSwitch>(false);
-        zMode->SetOnChanged([model](bool on) { model->Update("input.wubi_z_mode", on ? "wildcard" : "off"); });
-        std::weak_ptr<ToggleSwitch> weakZ = zMode;
-        context.OnConfig([weakZ, model]() {
-            if (auto toggle = weakZ.lock())
-                toggle->SetChecked(model->GetString("input.wubi_z_mode") == "wildcard");
-        });
-        s->chineseSections.push_back(AddHideableSection(
-            page,
-            Col({MakeRow(L"五笔方案", L"", scheme),
-                 ItemSetting(L"拼音混输", L"同一串字母同时给五笔码表和全拼，五笔候选在前",
-                             Toggle(context, "input.wubi_mixed_pinyin"), true, false),
-                 ItemSetting(L"z 键通配", L"开启后 z 可匹配码表中该位置的任意字母（含首位），常用于首码不确定时起头",
-                             zMode, false, false),
-                 ItemSetting(L"四码唯一时自动上屏",
-                             L"敲满四码且码表只给一个候选时第四键直接上屏，不必再按空格；关闭后候选窗停留，等你选",
-                             Toggle(context, "input.wubi_four_code_auto_commit"), false, false),
-                 ItemSetting(L"第五码将首选上屏",
-                             L"完整四码后再敲字母时上屏首选，并把该字母留作下一组合开头；关闭只在拼音混输开启时生效，"
-                             L"这个字母并入混输串；混输关闭时仍按顶字上屏，不会丢字",
-                             Toggle(context, "input.wubi_fifth_code_top_commit"), false, true)})));
-    }
-
-    // ---- 日语方案 ----
-    {
-        auto romaji = s->japaneseGroup->Add(L"罗马音", "romaji");
-        s->japaneseGroup->SetValue("romaji");
-        s->japaneseGroup->SetOnChanged([model](const std::string &value) {
-            if (value == "romaji")
-                model->Update("input.japanese_schema", value);
-        });
-        auto options = Col({romaji}, 8.0f);
-        options->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        s->japaneseSection =
-            AddHideableSection(page,
-                               Col({MakeTitle(L"日语方案"), options,
-                                    Description(L"直接输入罗马音，提供平假名、片假名及日语词库候选", 10.0f)}),
-                               false);
+        page.AddSection(row);
     }
 
     // ---- 输入纠错 ----
@@ -1761,15 +1381,7 @@ VisualPtr BuildInputPage(PageContext &context)
         Dropdown::Options language;
         language.minWidth = 140.0f;
         language.menuMinWidth = 140.0f;
-        auto provider = BindDropdown(
-            context, "translation.provider",
-            Options(
-                {{"tencent", L"腾讯云"}, {"niutrans", L"小牛翻译"}, {"custom", L"自定义 DeepLX"}, {"ai", L"AI 辅助"}}),
-            language, ValueKind::String, [s](const std::string &value) {
-                s->provider = value;
-                s->SyncProviderView();
-            });
-        auto target = BindDropdown(context, "tencent_tmt.target_language",
+        auto target = BindDropdown(context, "translation.target_language",
                                    Options({{"en", L"英语"},
                                             {"fr", L"法语"},
                                             {"ja", L"日语"},
@@ -1792,17 +1404,6 @@ VisualPtr BuildInputPage(PageContext &context)
             block->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
             return block;
         };
-        auto field = [s, model](const char *id, const char *path, std::wstring label, std::wstring placeholder,
-                                bool secret) {
-            auto f = std::make_shared<ApiField>(std::move(label), std::move(placeholder), secret, false);
-            const std::string configPath = path;
-            f->SetOnCommit([s, model, configPath](const std::wstring &text) {
-                model->Update(configPath, Narrow(text));
-                s->SyncWarning();
-            });
-            s->fields[id] = f;
-            return f;
-        };
         auto grid = [](std::vector<std::pair<VisualPtr, bool>> items) {
             auto g = std::make_shared<FieldGrid>();
             for (const auto &[item, wide] : items)
@@ -1811,41 +1412,20 @@ VisualPtr BuildInputPage(PageContext &context)
             return g;
         };
 
-        auto tencent =
-            Col({heading(L"腾讯云 API 凭据", L"用于在线机器翻译，凭据仅保存在本机配置文件中"),
-                 blockInput(grid(
-                     {{field("tencentTmtSecretId", "tencent_tmt.secret_id", L"SecretId", L"AKID...", false), false},
-                      {field("tencentTmtSecretKey", "tencent_tmt.secret_key", L"SecretKey", L"SecretKey", true),
-                       false}}))});
-        auto niutrans =
-            Col({heading(L"小牛翻译 API 凭据", L"在“控制台—>API应用”中查看，凭据仅保存在本机配置文件中"),
-                 blockInput(grid({{field("niutransAppId", "niutrans.app_id", L"APP ID", L"应用唯一标识", false), false},
-                                  {field("niutransApiKey", "niutrans.apikey", L"API Key", L"apikey", true), false}}))});
-        auto custom = Col({heading(L"自定义 DeepLX 服务", L"填写完整的 POST 接口地址；API Key 可留空"),
-                           blockInput(grid({{field("customTranslationEndpoint", "custom_translation.endpoint",
-                                                   L"接口地址", L"https://example.com/translate", false),
-                                             true},
-                                            {field("customTranslationApiKey", "custom_translation.api_key",
-                                                   L"API Key（可选，以 Bearer Token 发送）", L"留空表示不鉴权", true),
-                                             true}}))});
         s->aiSummary = std::make_shared<ApiField>(L"当前服务商与模型", L"未配置", false, true);
-        auto ai = Col(
-            {heading(L"复用 AI 辅助配置", L"使用「AI 与云联想」页当前服务商的接口地址、Token 与模型，无需在此重复填写"),
-             blockInput(grid({{s->aiSummary, true}}))});
-        s->providerFields["tencent"] = std::make_shared<Hideable>(tencent, true);
-        s->providerFields["niutrans"] = std::make_shared<Hideable>(niutrans, false);
-        s->providerFields["custom"] = std::make_shared<Hideable>(custom, false);
-        s->providerFields["ai"] = std::make_shared<Hideable>(ai, false);
+        auto ai =
+            Col({heading(L"复用 AI 配置", L"使用「整句翻译」页当前服务商的接口地址、Token 与模型，无需在此重复填写"),
+                 blockInput(grid({{s->aiSummary, true}}))});
 
         TextStyle warningStyle;
         warningStyle.size = kFontCaption;
-        s->warning = std::make_shared<Label>(L"请填写 SecretId 和 SecretKey 后使用云端翻译", warningStyle);
+        s->warning = std::make_shared<Label>(L"请先在「整句翻译」页面填写接口地址、Token 和模型", warningStyle);
         s->warning->SetColor(Hex(0xD7A64A));
         s->warning->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
         s->warningBox = std::make_shared<Hideable>(s->warning, true);
         s->credentialTest = std::make_unique<CredentialTest>(
-            context, [s]() { return "translation." + s->provider; }, [s]() { return s->TestConfig(); },
-            [s]() { return s->provider == "ai" ? s->AiState() : s->TestConfig(); });
+            context, []() { return std::string("translation.ai"); }, []() { return ConfigMap{}; },
+            [s]() { return s->AiState(); });
 
         auto options = Col(
             {std::make_shared<Divider>(Divider::Kind::Option),
@@ -1854,14 +1434,9 @@ VisualPtr BuildInputPage(PageContext &context)
              blockInput(LanguageRow(L"只显示单条释义", L"每个候选只显示第一条译文释义；Ctrl+Enter 仍可选择全部释义上屏",
                                     s->singleSenseBlock)),
              std::make_shared<Divider>(Divider::Kind::Option),
-             blockInput(LanguageRow(L"在线翻译服务",
-                                    L"可使用腾讯云、小牛翻译、自己部署的 DeepLX 兼容接口，或复用 AI 辅助的配置",
-                                    provider)),
-             std::make_shared<Divider>(Divider::Kind::Option),
-             blockInput(LanguageRow(L"目标语种", L"英语优先使用本地词库；本地未命中时使用所选在线服务", target)),
-             std::make_shared<Divider>(Divider::Kind::Option), s->providerFields["tencent"],
-             s->providerFields["niutrans"], s->providerFields["custom"], s->providerFields["ai"], s->warningBox,
-             s->credentialTest->View()});
+             blockInput(
+                 LanguageRow(L"目标语种", L"英语优先使用本地词库；本地未命中时使用已配置的 OpenAI 兼容接口", target)),
+             std::make_shared<Divider>(Divider::Kind::Option), ai, s->warningBox, s->credentialTest->View()});
         s->translationOptions = std::make_shared<OpacityBox>(options);
         s->translationOptions->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
         master->SetOnChanged([s, model](bool on) {
@@ -1896,6 +1471,26 @@ VisualPtr BuildInputPage(PageContext &context)
     page.AddSection(MakeRow(L"回车上屏英文时入库",
                             L"按回车上屏输入的英文时，把这个单词写入英文词库，之后可作为候选出现",
                             Toggle(context, "input.enter_learns_english_word")));
+
+    // ---- 中英混输 ----
+    {
+        Dropdown::Options mixed;
+        mixed.minWidth = 110.0f;
+        mixed.menuMinWidth = 110.0f;
+        auto minChars = BindDropdown(context, "general.cn_en_mixed_input_min_chars", NumberOptions(1, 8), mixed,
+                                     ValueKind::Integer);
+        auto triggerRow = MakeRow(L"英文触发字符数", L"预编辑字母达到该长度后才出现英文候选项", minChars);
+        auto triggerBlock = std::make_shared<Dimmable>(triggerRow);
+        std::weak_ptr<Dimmable> weakTrigger = triggerBlock;
+        context.OnConfig([weakTrigger, model]() {
+            if (auto block = weakTrigger.lock())
+                block->SetDisabled(!model->GetBool("general.cn_en_mixed_input"));
+        });
+        page.AddSection(
+            Col({MakeRow(L"中英混输", L"全拼 / 双拼输入中文时，在候选项中补充英文单词",
+                         Toggle(context, "general.cn_en_mixed_input")),
+                 std::make_shared<Divider>(Divider::Kind::Option), Padded(triggerBlock, {0.0f, 8.0f, 0.0f, 0.0f})}));
+    }
 
     // ---- 固定标点 ----
     {
@@ -1952,65 +1547,17 @@ VisualPtr BuildInputPage(PageContext &context)
     page.AddSection(MakeRow(
         L"中英文状态", L"",
         BindDropdown(context, "input.ime_mode_scope", Options({{"app", L"按应用记忆"}, {"global", L"全局统一"}}))));
-    page.AddSection(MakeRow(
-        L"简繁输入", L"",
-        BindDropdown(context, "input.character_set", Options({{"simplified", L"简体"}, {"traditional", L"繁体"}}))));
 
     // ---- 整句候选 ----
     {
-        s->neural = MakeModelRow(context, "", L"chinese-ime-lm 效果优先模型", L"约 25 MB · Apache-2.0", "", false,
-                                 "neuralModelDownload", "neuralModelImport", "neuralModelDelete");
-        auto neuralList = Col({s->neural.view}, 10.0f);
-        neuralList->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
-        auto neuralBlock = Col(
-            {MakeSubTitle(L"神经网络模型（效果优先，需先下载）"),
-             MakeDescription(L"效果优先模型不随安装包分发，下载后才能开启下面的整句开关，可随时删除。"
-                             L"应用内下载较慢时，可点「浏览器下载」用浏览器下好，再点「导入」选中该 .safetensors 文件；"
-                             L"也可以在「帮助」页设置网络代理"),
-             neuralList});
-        // The empty <div> on the right of the row still takes the 10px gap.
-        neuralBlock->SetMargin({0.0f, 0.0f, 10.0f, 0.0f});
-        s->neuralToggle = BindToggle(context, "association.sentence_neural_desktop");
-
-        s->collocationList = std::make_shared<Column>(10.0f);
-        s->collocationList->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
-        auto collocationBlock =
-            Col({MakeSubTitle(L"octagram 语法模型（八股文，需先下载）"),
-                 MakeDescription(
-                     L"内置目录里的模型包各自下载、状态独立，激活其中一个用于整句加成；默认未选择任何模型"
-                     L"（整句加成保持关闭），下载后单选激活，可随时切换或删除。应用内下载较慢时，可点「浏览器下载」"
-                     L"用浏览器下好，再点「导入」选中该 .gram 文件；也可以在「帮助」页设置网络代理"),
-                 s->collocationList});
-        collocationBlock->SetMargin({0.0f, 0.0f, 10.0f, 0.0f});
-        s->collocationToggle = BindToggle(context, "association.sentence_collocation_enabled");
-
         auto content =
             Col({FrequencyRow(SubBlock(L"Trigram 模型整句", L"使用三元语言模型生成整句候选"),
                               Toggle(context, "association.sentence_wordlattice")),
-                 FrequencyRow(SubBlock(L"Unigram 模型整句", L"使用一元语言模型生成整句候选"),
-                              Toggle(context, "association.sentence_google")),
-                 Padded(neuralBlock, {0.0f, 10.0f, 0.0f, 10.0f}),
-                 FrequencyRow(
-                     SubBlock(L"神经网络模型整句（效果优先）",
-                              L"下载模型后可用：结合已上屏的前文，从内部生成的最多 12 个备选句中选择，处理时间较长"),
-                     s->neuralToggle),
-                 FrequencyRow(SubBlock(L"神经网络模型整句（速度优先）",
-                                       L"使用轻量模型从最多 12 个备选句中选择；两种模式可同时独立给出结果"),
-                              Toggle(context, "association.sentence_neural_keyboard")),
                  FrequencyRow(
                      SubBlock(L"去重后补充次选", L"某个模型的首选与已有候选重复时，显示该模型排名最高的下一条不同结果"),
                      Toggle(context, "association.sentence_show_next_on_duplicate")),
-                 FrequencyRow(
-                     SubBlock(
-                         L"显示整句来源标签",
-                         L"在整句候选后显示〔Trigram〕〔Unigram〕〔神经D〕〔神经K〕〔万象〕〔八股〕〔墨奇〕等来源标签"),
-                     Toggle(context, "association.sentence_source_badge")),
-                 Padded(collocationBlock, {0.0f, 10.0f, 0.0f, 10.0f}),
-                 FrequencyRow(SubBlock(L"octagram 语法整句",
-                                       L"下载模型后可用：一并接入该模型的全部能力——解码时按字级搭配分选出更准的首选，"
-                                       L"并把搭配紧密的整句提到前面，以所选模型自己的来源行显示（万象〔万象〕、八股文〔"
-                                       L"八股〕、白霜〔墨奇〕）"),
-                              s->collocationToggle)});
+                 FrequencyRow(SubBlock(L"显示整句来源标签", L"在整句候选后显示〔Trigram〕等来源标签"),
+                              Toggle(context, "association.sentence_source_badge"))});
         content->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
         page.AddSection(Col({MakeTitleBlock(L"整句候选", L"输入多个拼音音节时，提供整句候选"), content}));
     }
@@ -2041,18 +1588,14 @@ VisualPtr BuildInputPage(PageContext &context)
 
     // ---- Snapshot -> page (config-sync.ts) ----
     std::weak_ptr<InputPage> weakState = state;
-    context.OnConfig([weakState, model, host, &context]() {
+    context.OnConfig([weakState, model, host]() {
         auto state = weakState.lock();
         if (!state)
             return;
         InputPage *s = state.get();
-        const std::string mode = model->GetString("input.mode") == "japanese" ? "japanese" : "chinese";
-        s->modeGroup->SetValue(mode);
-        s->SyncMode(mode);
         const std::string schema = model->GetString("input.schema");
-        if (schema == "quanpin" || schema == "shuangpin" || schema == "wubi")
+        if (schema == "quanpin" || schema == "shuangpin")
             s->schemeGroup->SetValue(schema);
-        s->japaneseGroup->SetValue("romaji");
 
         // Custom shuangpin schemas follow the built-in ones; broken ones are listed greyed out.
         if (const Json *schemas = model->Find("input.custom_shuangpin_schemas"); schemas && schemas->is_array())
@@ -2126,103 +1669,12 @@ VisualPtr BuildInputPage(PageContext &context)
             s->translationsToggle->SetChecked(translations->get<bool>());
             s->SetTranslationsEnabled(translations->get<bool>());
         }
-        const std::string provider = model->GetString("translation.provider");
-        s->provider = provider == "niutrans" || provider == "custom" || provider == "ai" ? provider : "tencent";
-        s->fields["tencentTmtSecretId"]->SetText(Widen(model->GetString("tencent_tmt.secret_id")));
-        s->fields["tencentTmtSecretKey"]->SetText(Widen(model->GetString("tencent_tmt.secret_key")));
-        s->fields["niutransAppId"]->SetText(Widen(model->GetString("niutrans.app_id")));
-        s->fields["niutransApiKey"]->SetText(Widen(model->GetString("niutrans.apikey")));
-        s->fields["customTranslationEndpoint"]->SetText(Widen(model->GetString("custom_translation.endpoint")));
-        s->fields["customTranslationApiKey"]->SetText(Widen(model->GetString("custom_translation.api_key")));
-        s->SyncProviderView();
-
-        // Neural model row (applyNeuralModelStatus).
-        {
-            const Json *status = model->Find("association.sentence_neural_desktop_model_status");
-            const std::string stateName = StateOf(status);
-            const bool busy = IsBusy(stateName);
-            s->neural.status->SetText(StatusText(status));
-            s->neural.download->SetDisabled(stateName == "ready" || busy);
-            s->neural.importBox->SetVisible(stateName != "ready");
-            s->neural.import->SetDisabled(busy);
-            s->neural.removeBox->SetVisible(stateName == "ready");
-            const std::string url = model->GetString("association.sentence_neural_desktop_model_url");
-            const bool showLink = !url.empty() && stateName != "ready";
-            if (showLink != s->neuralLinkShown || url != s->neuralUrl)
-            {
-                s->neuralLinkShown = showLink;
-                s->neuralUrl = url;
-                s->neural.name->SetSpans(NameSpans(L"chinese-ime-lm 效果优先模型", L"约 25 MB · Apache-2.0", showLink,
-                                                   [model, url]() { model->Post("openExternalUrl", url); }));
-            }
-            s->neuralToggle->SetDisabled(stateName != "ready");
-            if (busy && s->neuralPoll == 0)
-                s->neuralPoll =
-                    PageTimers::Start(host->Hwnd(), 2000, true, [model]() { model->Post("neuralModelStatusRequest"); });
-            else if (!busy)
-                PageTimers::Stop(s->neuralPoll);
-        }
-
-        // Collocation rows (seedCollocationRows + applyCollocationModelStatus).
-        {
-            const Json *catalog = model->Find("association.sentence_collocation_catalog");
-            if (s->collocationRows.empty() && catalog && catalog->is_array() && !catalog->empty())
-            {
-                for (const Json &entry : *catalog)
-                {
-                    if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string())
-                        continue;
-                    const std::string id = entry["id"].get<std::string>();
-                    std::wstring meta;
-                    for (const char *key : {"sizeHint", "license"})
-                    {
-                        const std::string part = entry.value(key, std::string());
-                        if (part.empty())
-                            continue;
-                        if (!meta.empty())
-                            meta += L" · ";
-                        meta += Widen(part);
-                    }
-                    ModelRow row = MakeModelRow(context, id, Widen(entry.value("displayName", id)), meta,
-                                                entry.value("url", std::string()), true, "collocationModelDownload",
-                                                "collocationModelImport", "collocationModelDelete");
-                    if (msimeui::Window *window = context.host.Window())
-                        row.view->Attach(window);
-                    s->collocationList->Add(row.view);
-                    s->collocationRows.push_back(std::move(row));
-                }
-            }
-            const Json *statuses = model->Find("association.sentence_collocation_model_status");
-            const std::string active = model->GetString("association.sentence_collocation_model");
-            bool anyBusy = false;
-            if (statuses && statuses->is_object())
-            {
-                for (const auto &item : statuses->items())
-                    anyBusy = anyBusy || IsBusy(StateOf(&item.value()));
-            }
-            for (ModelRow &row : s->collocationRows)
-            {
-                const Json *status =
-                    statuses && statuses->is_object() && statuses->contains(row.id) ? &(*statuses)[row.id] : nullptr;
-                const std::string stateName = StateOf(status);
-                row.status->SetText(StatusText(status));
-                row.download->SetDisabled(stateName == "ready" || anyBusy);
-                row.importBox->SetVisible(stateName != "ready");
-                row.import->SetDisabled(anyBusy);
-                row.removeBox->SetVisible(stateName == "ready");
-                row.radio->SetState(active == row.id, stateName != "ready");
-            }
-            const Json *activeStatus =
-                statuses && statuses->is_object() && statuses->contains(active) ? &(*statuses)[active] : nullptr;
-            s->collocationToggle->SetDisabled(StateOf(activeStatus) != "ready");
-            if (anyBusy && s->collocationPoll == 0)
-                s->collocationPoll = PageTimers::Start(host->Hwnd(), 2000, true,
-                                                       [model]() { model->Post("collocationModelStatusRequest"); });
-            else if (!anyBusy)
-                PageTimers::Stop(s->collocationPoll);
-        }
+        s->SyncAiView();
     });
 
-    return std::make_shared<OwnerBox>(page.Build(), std::move(state));
+    auto stack = std::make_shared<Column>(24.0f);
+    stack->Add(page.Build());
+    stack->Add(BuildShortcutPage(context));
+    return std::make_shared<OwnerBox>(stack, std::move(state));
 }
 } // namespace native_settings

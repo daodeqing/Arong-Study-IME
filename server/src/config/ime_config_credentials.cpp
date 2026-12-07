@@ -4,7 +4,7 @@
 #include <set>
 #include <string>
 #include <vector>
-#include "voice-input/voice_providers.h"
+#include "ai/provider_utils.h"
 
 namespace
 {
@@ -15,7 +15,7 @@ std::optional<std::string> UnprotectedCredential(const std::string &literal)
     {
         const toml::table parsed = toml::parse("v = " + literal);
         const auto value = parsed["v"].value<std::string>();
-        if (value && !VoiceInput::IsPlaceholderToken(*value) && !CredentialProtection::IsProtected(*value))
+        if (value && !AiProviderUtils::IsPlaceholderToken(*value) && !CredentialProtection::IsProtected(*value))
             return value;
     }
     catch (const toml::parse_error &)

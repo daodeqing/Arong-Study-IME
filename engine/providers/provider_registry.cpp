@@ -13,21 +13,6 @@ ICandidateProvider &ProviderRegistry::resolve(SchemeType scheme_type)
     case SchemeType::Quanpin:
     case SchemeType::Shuangpin:
         return pinyin_provider_;
-    case SchemeType::Wubi: {
-        std::lock_guard lock(provider_mutex_);
-        if (!wubi_provider_)
-            wubi_provider_.emplace(metasequoia::path_to_utf8(paths_.dictionary(metasequoia::assets::main_dictionary)),
-                                   paths_);
-        return *wubi_provider_;
-    }
-    case SchemeType::JapaneseRomaji: {
-        std::lock_guard lock(provider_mutex_);
-        if (!japanese_provider_)
-            japanese_provider_.emplace(
-                metasequoia::path_to_utf8(paths_.dictionary(metasequoia::assets::main_dictionary)),
-                metasequoia::path_to_utf8(paths_.resource(metasequoia::assets::japanese_model)));
-        return *japanese_provider_;
-    }
     default:
         throw std::runtime_error("Unknown scheme type.");
     }
@@ -41,18 +26,6 @@ void ProviderRegistry::reset_cache(SchemeType scheme_type)
     case SchemeType::Shuangpin:
         pinyin_provider_.reset_cache();
         return;
-    case SchemeType::Wubi: {
-        std::lock_guard lock(provider_mutex_);
-        if (wubi_provider_)
-            wubi_provider_->reset_cache();
-        return;
-    }
-    case SchemeType::JapaneseRomaji: {
-        std::lock_guard lock(provider_mutex_);
-        if (japanese_provider_)
-            japanese_provider_->reset_cache();
-        return;
-    }
     default:
         throw std::runtime_error("Unknown scheme type.");
     }
@@ -73,12 +46,6 @@ int ProviderRegistry::delete_by_pinyin_and_word(SchemeType scheme_type, std::str
     return resolve(scheme_type).delete_by_pinyin_and_word(scheme_type, std::move(pinyin), std::move(word));
 }
 
-int ProviderRegistry::cache_dynamic_candidate(SchemeType scheme_type, const std::string &pinyin,
-                                              const std::string &word, CandidateSource source)
-{
-    return resolve(scheme_type).cache_dynamic_candidate(scheme_type, pinyin, word, source);
-}
-
 std::optional<WordItem> ProviderRegistry::find_candidate(SchemeType scheme_type, const std::string &key,
                                                          const std::string &value)
 {
@@ -94,10 +61,4 @@ bool ProviderRegistry::can_expand_initial_candidates(const QueryRequest &request
 bool ProviderRegistry::expand_initial_candidates(const QueryRequest &request, std::vector<WordItem> &candidates)
 {
     return pinyin_provider_.expand_initial_candidates(request, candidates);
-}
-
-int ProviderRegistry::cache_dynamic_candidate_for_request(const QueryRequest &request, const std::string &word,
-                                                          CandidateSource source)
-{
-    return resolve(request.scheme).cache_dynamic_candidate_for_request(request, word, source);
 }

@@ -2,7 +2,6 @@
 #include <fmt/core.h>
 #include "tests/includes/test_framework.h"
 
-int RunModelPathBenchmark(int argc, char **argv);
 int RunLocalOutputProbe(int argc, char **argv);
 int RunSentenceOutputProbe(int argc, char **argv);
 
@@ -26,10 +25,6 @@ int main(int argc, char **argv)
         return RunSentenceOutputProbe(argc - 1, argv + 1);
     if (argc > 1 && std::string(argv[1]) == "--local-output-probe")
         return RunLocalOutputProbe(argc - 1, argv + 1);
-    if (argc > 1 && std::string(argv[1]) == "--benchmark-model-path")
-    {
-        return RunModelPathBenchmark(argc - 1, argv + 1);
-    }
     int failures = 0;
     for (const auto &test_case : test::registry())
     {

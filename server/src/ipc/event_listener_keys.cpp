@@ -11,12 +11,7 @@
 #include "ipc/candidate_text_policy.h"
 #include "ipc/candidate_translation_policy.h"
 #include "ipc/input_key_policy.h"
-#include "engine/contracts/date_time_input.h"
-#include "engine/contracts/direct_helpcode.h"
 #include "engine/contracts/ipc_negotiation.h"
-#include "engine/contracts/mid_sentence_helpcode.h"
-#include "engine/contracts/trilingual_input.h"
-#include "engine/contracts/temporary_japanese_input.h"
 #include "defines/defines.h"
 #include "defines/globals.h"
 #include "utils/common_utils.h"
@@ -25,21 +20,12 @@
 #include "utils/ime_utils.h"
 #include "config/ime_config.h"
 #include "session/session_factory.h"
-#include "mixed/date_time_candidates.h"
 #include "log/candidate_diag_log.h"
-#include "statistics/stats_candidate_capture.h"
 
 using namespace event_listener_detail;
 
 namespace
 {
-bool IsShiftLetterSpecialModeTriggered()
-{
-    return g_quick_phrase_triggered || g_radical_mode_triggered || g_date_time_mode_triggered ||
-           g_emoji_mode_triggered || g_kaomoji_mode_triggered || g_symbol_mode_triggered || g_jianpin_mode_triggered ||
-           g_y_mode_triggered || g_r_mode_triggered;
-}
-
 // 字母键写进 raw 的那个字母：键产生了字母就照收（保留大小写），否则取键位本身的小写字母。
 // 插入与顶字重建共用这一条，preedit 才与用户敲键一致。
 char CompositionLetter(UINT keycode, WCHAR wch)
@@ -62,47 +48,13 @@ bool IsSentenceNumericInputKey(uint64_t client_id, UINT keycode, WCHAR wch)
            !GlobalIme::composition.creating_word.word.empty();
 }
 
-// Temporary R-mode policy of the client whose key is being handled. HandleImeKey
-// resolves it once per key; the predicates below run several times per key.
-FanyImeTemporaryJapanese::Policy g_key_temporary_japanese_policy = 0;
-
-// Match TSF classification, including the negotiated temporary R-mode policy.
-bool IsJapaneseInputMode()
-{
-    const auto &raw = GlobalIme::composition.raw_input_with_cases;
-    return FanyImeTemporaryJapanese::IsMode(GetActiveInputMode() == "japanese", g_key_temporary_japanese_policy,
-                                            raw.data(), raw.size());
-}
-
-// 日语模式下 '-' 不翻页，而是长音符（ー）的输入键。空编码时也要起头组合，
-// 候选框第一项是长音符 ー、第二项是普通连字符 '-'（见日语候选提供者）。
-bool IsJapaneseLongVowelKey(UINT keycode, WCHAR wch)
-{
-    return FanyImeIpc::ResolveJapaneseKeyRoute(IsJapaneseInputMode(), keycode, wch, Global::ModifiersDown,
-                                               g_inputSession != nullptr)
-        .long_vowel;
-}
-
-// 日语模式下 '-' '=' 一律不当翻页键用。
-bool IsJapaneseDisabledPagingKey(UINT keycode)
-{
-    return FanyImeIpc::ResolveJapaneseKeyRoute(IsJapaneseInputMode(), keycode, Global::Wch, Global::ModifiersDown,
-                                               g_inputSession != nullptr)
-        .suppress_paging;
-}
-
 bool IsCommitWithHighlightedCandidatePunctuationInCandidateMode(UINT keycode, WCHAR wch)
 {
     if (keycode == VK_TAB)
     {
         return false;
     }
-    if ((keycode == VK_OEM_MINUS || keycode == VK_OEM_PLUS) && !IsJapaneseDisabledPagingKey(keycode))
-    {
-        return false;
-    }
-    // 日语模式下 '-' 走长音符输入，不能当作上屏标点。
-    if (IsJapaneseLongVowelKey(keycode, wch))
+    if (keycode == VK_OEM_MINUS || keycode == VK_OEM_PLUS)
     {
         return false;
     }
@@ -153,82 +105,27 @@ bool IsCommitWithHighlightedCandidatePunctuationInCandidateMode(UINT keycode, WC
 bool IsManualPinyinSeparatorKey(UINT keycode, WCHAR wch)
 {
     return keycode == VK_OEM_7 && wch == L'\'' && g_inputSession != nullptr &&
-           g_inputSession->current_scheme_type() != SchemeType::Wubi && !g_inputSession->get_pinyin_sequence().empty();
+           !g_inputSession->get_pinyin_sequence().empty();
 }
 
 bool IsMicrosoftShuangpinIngKeyAt(UINT keycode, WCHAR wch, const std::string &raw_input, size_t caret)
 {
     if (keycode != VK_OEM_1 || wch != L';' || !IsConfiguredShuangpinSemicolonFinal() || g_inputSession == nullptr ||
-        g_inputSession->current_scheme_type() != SchemeType::Shuangpin)
+        g_inputSession->current_scheme_type() != SchemeType::Shuangpin || caret > raw_input.size())
     {
         return false;
     }
 
-    // 直接辅助码的辅码会打乱奇偶，改成只看前一个键是不是字母；TSF 按同一条规则吃键。
-    if (GetConfiguredShuangpinDirectHelpcodeEnabled())
+    std::size_t chunk_start = 0;
+    for (std::size_t index = caret; index > 0; --index)
     {
-        return FanyImeDirectHelpcode::AcceptsSemicolonFinalAt(raw_input.data(), raw_input.size(), caret);
+        if (raw_input[index - 1] == '\'')
+        {
+            chunk_start = index;
+            break;
+        }
     }
-    // 句中辅助码或末尾辅助码的大写触发生效时大写段不算这一节的键，末尾段同样不算；都没有时就是原来「最后一个 '
-    // 之后数奇偶」。TSF 同规则。
-    return FanyImeMidSentenceHelpcode::AcceptsSemicolonFinalAt(
-        raw_input.data(), raw_input.size(), caret,
-        {IsConfiguredMidSentenceHelpcodeUppercaseTrigger(), IsConfiguredEndHelpcodeUppercaseTrigger()});
-}
-
-// 双拼直接辅助码四码后的 /：光标前是「两键音节 + 两位辅码」的形状时它是编码键而不是标点。TSF 按同一条
-// 形状规则（FanyImeDirectHelpcode::AcceptsSlashAt）预判吃键，光标按 IsMidSentenceHelpcodeMarkerKey 同样的
-// 方式算。
-bool IsDirectHelpcodeSlashKey(UINT keycode, WCHAR wch, const std::string &raw_input)
-{
-    if (keycode != VK_OEM_2 || wch != L'/' || g_english_input_mode || g_inputSession == nullptr)
-    {
-        return false;
-    }
-    const auto &composition = GlobalIme::composition;
-    const size_t caret = composition.raw_input_with_cases != raw_input && composition.caret_position == 0
-                             ? raw_input.size()
-                             : (std::min)(composition.caret_position, raw_input.size());
-    return g_inputSession->accepts_direct_helpcode_slash(caret);
-}
-
-// Shift+T 指定日期时间的数字、/ 和 :：插入后 T 后面那一串还能接成某种日期时间形状时它是编码键，否则数字
-// 仍是选词键、/ 和 : 仍是标点；Shift+数字的字符不是数字，始终选词。TSF 看不到配置，只按开头的 T 和同一条
-// 形状规则（FanyImeDateTimeInput::AcceptsAt）预判吃键，所以这里也不看 T 模式开没开，两边的输入串才不会
-// 分叉。小键盘数字到这里时已经归一成主键盘数字（NormalizeNumpadDigitKey），TSF 同样收它。光标按
-// IsDirectHelpcodeSlashKey 同样的方式算。
-bool IsDateTimeInputKey(UINT keycode, WCHAR wch, const std::string &raw_input)
-{
-    const bool digit = keycode >= '0' && keycode <= '9' && wch >= L'0' && wch <= L'9';
-    const bool slash = keycode == VK_OEM_2 && wch == L'/';
-    const bool colon = keycode == VK_OEM_1 && wch == L':';
-    if ((!digit && !slash && !colon) || g_inputSession == nullptr)
-    {
-        return false;
-    }
-    const auto &composition = GlobalIme::composition;
-    const size_t caret = composition.raw_input_with_cases != raw_input && composition.caret_position == 0
-                             ? raw_input.size()
-                             : (std::min)(composition.caret_position, raw_input.size());
-    return FanyImeDateTimeInput::AcceptsAt(raw_input.data(), raw_input.size(), caret, static_cast<char>(wch));
-}
-
-// V 模式的数字和 . + - * / ( )：插入后仍是一段 V 模式输入时是编码键，不再选词、翻页或当标点。只看字符不看
-// 键位，主键盘和小键盘一样；Shift+1 这类出 ! 的仍是选词键。TSF 按同一条规则
-// （FanyImeVModeInput::AcceptsAt）和同一个 Trigger（VModeChanged）预判吃键。光标按 IsDirectHelpcodeSlashKey
-// 同样的方式算。
-bool IsVModeInputKey(WCHAR wch, const std::string &raw_input)
-{
-    if (wch > 0x7f || g_inputSession == nullptr)
-    {
-        return false;
-    }
-    const auto &composition = GlobalIme::composition;
-    const size_t caret = composition.raw_input_with_cases != raw_input && composition.caret_position == 0
-                             ? raw_input.size()
-                             : (std::min)(composition.caret_position, raw_input.size());
-    return FanyImeVModeInput::AcceptsAt(raw_input.data(), raw_input.size(), caret, static_cast<char>(wch),
-                                        CurrentVModeTrigger());
+    return (caret - chunk_start) % 2 == 1;
 }
 
 bool IsMicrosoftShuangpinIngKey(UINT keycode, WCHAR wch, const std::string &raw_input)
@@ -237,74 +134,15 @@ bool IsMicrosoftShuangpinIngKey(UINT keycode, WCHAR wch, const std::string &raw_
                                         (std::min)(GlobalIme::composition.caret_position, raw_input.size()));
 }
 
-// 句中辅助码的触发键（反引号或分号，按设置里勾选的）：开关开着、双拼，且光标前这一节能接一段时，
-// 它是编码键而不是标点，输入串里一律记成反引号。光标可以在句中（用箭头移回去补辅助码）。TSF 端按
-// 同一条形状规则（FanyImeMidSentenceHelpcode::AcceptsMarkerAt）预判吃键，光标也按
-// ApplyCompositionEditKey 插字时的同一个位置算。分号先让给 ing 韵母（IsMicrosoftShuangpinIngKey），
-// 两侧判断顺序一致。
-bool IsMidSentenceHelpcodeMarkerKey(UINT keycode, WCHAR wch, const std::string &raw_input)
-{
-    const bool backtick = keycode == VK_OEM_3 && wch == L'`';
-    const bool semicolon = keycode == VK_OEM_1 && wch == L';';
-    if ((!backtick && !semicolon) || !IsConfiguredMidSentenceHelpcodeTrigger(wch) || g_english_input_mode ||
-        g_inputSession == nullptr)
-    {
-        return false;
-    }
-    const auto &composition = GlobalIme::composition;
-    const size_t caret = composition.raw_input_with_cases != raw_input && composition.caret_position == 0
-                             ? raw_input.size()
-                             : (std::min)(composition.caret_position, raw_input.size());
-    if (semicolon && IsMicrosoftShuangpinIngKeyAt(keycode, wch, raw_input, caret))
-    {
-        return false;
-    }
-    return g_inputSession->accepts_mid_sentence_helpcode_marker(caret);
-}
-
-// 双拼末尾辅助码（间接）的触发键（反引号或分号，按设置里勾选的、且没被句中辅助码占着的）：开关开着、
-// 关着直接触发、双拼，且光标在输入串末尾、前面是一个个完整音节时，它是编码键而不是标点，输入串里一律
-// 记成 FanyImeMidSentenceHelpcode::kEndMarker。TSF 按同一条形状规则（AcceptsEndMarkerAt）预判吃键；
-// 分号同样先让给 ing 韵母。
-bool IsEndHelpcodeMarkerKey(UINT keycode, WCHAR wch, const std::string &raw_input)
-{
-    const bool backtick = keycode == VK_OEM_3 && wch == L'`';
-    const bool semicolon = keycode == VK_OEM_1 && wch == L';';
-    if ((!backtick && !semicolon) || !IsConfiguredEndHelpcodeTrigger(wch) || g_english_input_mode ||
-        g_inputSession == nullptr)
-    {
-        return false;
-    }
-    const auto &composition = GlobalIme::composition;
-    const size_t caret = composition.raw_input_with_cases != raw_input && composition.caret_position == 0
-                             ? raw_input.size()
-                             : (std::min)(composition.caret_position, raw_input.size());
-    if (semicolon && IsMicrosoftShuangpinIngKeyAt(keycode, wch, raw_input, caret))
-    {
-        return false;
-    }
-    return g_inputSession->accepts_end_helpcode_marker(caret);
-}
-
 bool IsSelectionKey(UINT keycode)
 {
     if (keycode == VK_SPACE)
         return true;
-    if (keycode >= '0' && keycode <= '9')
-    {
-        const std::string raw = g_inputSession ? g_inputSession->get_pinyin_sequence_with_cases() : std::string{};
-        // T 模式指定日期时间：接得上的数字是编码键；V 模式里的数字也是。
-        return !IsDateTimeInputKey(keycode, Global::Wch, raw) && !IsVModeInputKey(Global::Wch, raw);
-    }
-    return false;
+    return keycode >= '0' && keycode <= '9';
 }
 
 bool IsPagingKey(UINT keycode)
 {
-    if (IsJapaneseDisabledPagingKey(keycode))
-    {
-        return false;
-    }
     return keycode == VK_OEM_MINUS || keycode == VK_OEM_PLUS || keycode == VK_TAB || keycode == VK_PRIOR ||
            keycode == VK_NEXT || keycode == VK_LEFT || keycode == VK_RIGHT || keycode == VK_UP || keycode == VK_DOWN ||
            ((keycode == VK_OEM_COMMA || keycode == VK_OEM_PERIOD) && GetConfiguredPagingCommaPeriodEnabled()) ||
@@ -313,10 +151,6 @@ bool IsPagingKey(UINT keycode)
 
 bool IsCandidateNavigationKey(UINT keycode)
 {
-    if (IsJapaneseDisabledPagingKey(keycode))
-    {
-        return false;
-    }
     return keycode == VK_OEM_MINUS || keycode == VK_OEM_PLUS || keycode == VK_OEM_COMMA || keycode == VK_OEM_PERIOD ||
            keycode == VK_OEM_4 || keycode == VK_OEM_6 || keycode == VK_TAB || keycode == VK_PRIOR ||
            keycode == VK_NEXT || keycode == VK_UP || keycode == VK_DOWN;
@@ -328,15 +162,14 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
     composition_restored = false;
     std::string raw = g_inputSession->get_pinyin_sequence_with_cases();
     auto &composition = GlobalIme::composition;
-    // The R prefix makes display raw differ from engine raw even at a valid body-start caret.
-    composition.caret_position = FanyImeIpc::ResolveCompositionCaret(
-        composition.caret_position, composition.raw_input_with_cases, raw, g_r_mode_triggered && IsJapaneseInputMode());
+    composition.caret_position =
+        FanyImeIpc::ResolveCompositionCaret(composition.caret_position, composition.raw_input_with_cases, raw);
     composition.caret_position = (std::min)(composition.caret_position, raw.size());
 
     // R2/R10：光标前缀重算总门控（与 Ctrl+Backspace / Ctrl+方向同一谓词族）。未协商、
-    // UILess、专用英文、特殊模式组合一律维持整串转换，光标只是显示层插入点。
-    const bool caret_resegmentation = FanyImeIpc::ShouldResegmentCompositionByCaret(
-        client_supports_restore, IsUiLessMode(), g_english_input_mode, IsSpecialModeCompositionActive(raw));
+    // UILess、专用英文一律维持整串转换，光标只是显示层插入点。
+    const bool caret_resegmentation =
+        FanyImeIpc::ShouldResegmentCompositionByCaret(client_supports_restore, IsUiLessMode(), g_english_input_mode);
     // 箭头与 Ctrl+方向路径不改 raw、没有 pending 序列，喂完光标重解一次即可。串尾
     // 也必须显式喂：引擎 caret_ 只在 set_pinyin_sequence 触发的 apply_pending_sequence
     // 里复位，箭头路径绕过它——串尾不喂 nullopt（与 set_caret(size) 在量化边界上等
@@ -359,8 +192,8 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
     // Everything unnegotiated, UILess or unit-less keeps the single-character
     // move below, so both sides agree on when the jump happens.
     const bool segment_caret = FanyImeIpc::IsSegmentCaretKey(keycode, modifiers_down);
-    const bool segment_caret_supported = segment_caret && client_supports_restore && !IsUiLessMode() &&
-                                         !g_english_input_mode && !IsSpecialModeCompositionActive(raw);
+    const bool segment_caret_supported =
+        segment_caret && client_supports_restore && !IsUiLessMode() && !g_english_input_mode;
     if (keycode == VK_LEFT || keycode == VK_RIGHT)
     {
         if (segment_caret_supported)
@@ -404,8 +237,8 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
         // reply, and everything unnegotiated or unit-less falls back to the
         // ordinary single-character behavior right below.
         const bool segment_backspace = FanyImeIpc::IsSegmentBackspaceKey(keycode, modifiers_down);
-        const bool segment_supported = segment_backspace && client_supports_restore && !IsUiLessMode() &&
-                                       !g_english_input_mode && !IsSpecialModeCompositionActive(raw);
+        const bool segment_supported =
+            segment_backspace && client_supports_restore && !IsUiLessMode() && !g_english_input_mode;
         if (segment_supported && FanyImeIpc::ShouldDropCreatingWordSegment(
                                      composition.creating_word.active, IsUiLessMode(), client_supports_restore,
                                      composition.caret_position, composition.selection_history.size()))
@@ -497,33 +330,10 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
         {
             input = ';';
         }
-        else if (IsMidSentenceHelpcodeMarkerKey(keycode, wch, raw))
-        {
-            input = '`';
-        }
-        else if (IsEndHelpcodeMarkerKey(keycode, wch, raw))
-        {
-            input = FanyImeMidSentenceHelpcode::kEndMarker;
-        }
-        else if (IsDirectHelpcodeSlashKey(keycode, wch, raw))
-        {
-            input = '/';
-        }
-        else if (IsJapaneseLongVowelKey(keycode, wch))
-        {
-            input = '-';
-        }
-        else if (IsDateTimeInputKey(keycode, wch, raw) || IsVModeInputKey(wch, raw))
-        {
-            input = static_cast<char>(wch);
-        }
         else
         {
             return false;
         }
-        // U 模式里引号、分号、斜杠、大写字母这些键不能在这里吞掉：TSF 已经把它们当输入键记进了
-        // 自己的按键缓冲，吞掉又不发 CompositionRestored 重同步，两侧的串和光标就会错位，之后的
-        // 退格删的也不是同一个字符。照常插入，拆字查询对含非 a-z 的码返回空候选即可。
         if (input == '\'' && ((composition.caret_position > 0 && raw[composition.caret_position - 1] == '\'') ||
                               (composition.caret_position < raw.size() && raw[composition.caret_position] == '\'')))
         {
@@ -557,9 +367,6 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
 
     g_inputSession->set_pinyin_sequence(raw);
     g_inputSession->set_pinyin_sequence_with_cases(raw);
-    // 五笔会把普通码的原样串裁成四码；T/V 模式的串得原样留着，形状判定才读得到，
-    // 其中的字母也不能被当成码去查表、自动上屏或顶字（Tdate 归一出 tdat）。
-    g_inputSession->set_wubi_literal_input(IsWubiLiteralComposition(raw));
     if (caret_resegmentation && composition.caret_position < raw.size())
     {
         // apply_pending_sequence() 会复位引擎光标：先让新 raw 生效，再喂光标做前缀
@@ -690,8 +497,6 @@ void ExitCandidateSubPage()
         return;
     }
     g_translation_candidates_active = false;
-    g_date_time_page_active = false;
-    g_date_time_page_keyword.clear();
     auto &ui = Global::candidate_ui;
     ui.set_items(std::move(g_translation_saved_items));
     g_translation_saved_items.clear();
@@ -704,49 +509,6 @@ void ExitCandidateSubPage()
     RefreshCandidatePageUi(false);
 }
 
-// 混输里的「📅日期」入口：把候选框换成这组的全部格式（顺序与 Shift+T 模式同一份），空格/数字键
-// 照常选一条上屏，其它键先换回原来那一屏（见 HandleImeKey）。
-bool EnterDateTimeCandidatePage(const std::string &keyword)
-{
-    if (IsCandidateSubPageActive())
-    {
-        return false;
-    }
-    auto items = OrderedDateTimeCandidates(keyword);
-    if (items.empty())
-    {
-        return false;
-    }
-    auto &ui = Global::candidate_ui;
-    g_translation_saved_items = ui.items;
-    g_translation_saved_page_index = ui.page_index;
-    g_translation_saved_selected_index = ui.selected_index_in_page;
-    g_translation_saved_selection_started = ui.selection_started;
-    ui.set_items(std::move(items));
-    g_date_time_page_active = true;
-    g_date_time_page_keyword = keyword;
-    RefreshCandidatePageUi(true);
-    return true;
-}
-
-void RebuildDateTimeCandidatePage()
-{
-    if (!g_date_time_page_active)
-    {
-        return;
-    }
-    auto &ui = Global::candidate_ui;
-    const int page_index = ui.page_index;
-    const int selected_index = ui.selected_index_in_page;
-    ui.set_items(OrderedDateTimeCandidates(g_date_time_page_keyword));
-    if (page_index > 0 && page_index * ui.page_size < static_cast<int>(ui.items.size()))
-    {
-        ui.page_index = page_index;
-    }
-    ui.selected_index_in_page = selected_index;
-    RefreshCandidatePageUi(true);
-}
-
 // Ctrl+Enter：上屏高亮候选右边的那条译文（副候选）。Ctrl+数字：上屏指定序号候选的那条译文
 // （forced_index_in_page，0 起）。只有一条译义就直接上屏；有多条时把候选框整个换成这几条
 // 译义，空格/数字键照常选一条上屏（见 ProcessSelectionKey 的译文分支）。
@@ -756,8 +518,7 @@ void HandleTranslationCommitKey(uint64_t client_id, uint64_t activation_epoch, u
     // 拿不到译文时回 NavigationIgnored：这颗键已经被 TSF 吃掉了，必须给一条回复，
     // 而且这条回复既不上屏也不给 wch 补标点。
     Global::MsgTypeToTsf = Global::DataFromServerMsgType::NavigationIgnored;
-    const bool japanese = g_inputSession && g_inputSession->current_scheme_type() == SchemeType::JapaneseRomaji;
-    if (IsCandidateSubPageActive() || IsUiLessMode() || japanese || !GetConfiguredCandidateTranslationsEnabled() ||
+    if (IsCandidateSubPageActive() || IsUiLessMode() || !GetConfiguredCandidateTranslationsEnabled() ||
         Global::candidate_ui.items.empty())
     {
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
@@ -801,21 +562,12 @@ void HandleTranslationCommitKey(uint64_t client_id, uint64_t activation_epoch, u
     translation_items.reserve(senses.size());
     for (const auto &sense : senses)
     {
-        translation_items.emplace_back(std::string{}, sense, 0, CandidateSource::Fallback);
+        translation_items.emplace_back(std::string{}, sense, 0, CandidateSource::Generated);
     }
     ui.set_items(std::move(translation_items));
     g_translation_candidates_active = true;
     RefreshCandidatePageUi(true);
     SendCurrentDataToClient(client_id, activation_epoch, request_id);
-}
-
-// 真顶字与自动上屏的推送负载："<消费字符数>\t<上屏文本>"。TSF 拿这个数字裁自己的
-// 组合缓冲，所以服务端看到的是四码、用户已抢敲第五个字母时，第五个字母不会被旧快照覆盖。
-// 消费数就是五笔完整码的字母数（engine/schemes/wubi_scheme.h 的 kMaxCodeLength）。
-constexpr std::size_t kWubiCompleteCodeLength = 4;
-std::wstring BuildWubiCommitAndContinuePayload(const std::wstring &text)
-{
-    return std::to_wstring(kWubiCompleteCodeLength) + L"\t" + text;
 }
 
 // Bring the candidate page in step with the CompositionRestored frame just sent.
@@ -891,18 +643,14 @@ void PublishRestoredCompositionCandidates(uint64_t client_id, uint64_t activatio
 void HandleCreatingWordEscape(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id,
                               const std::string &input_before_key)
 {
-    if (FanyImeIpc::ShouldEscapeKeepSelectedWord(GetConfiguredEscapeKeepsSelectedWord(), input_before_key.size(),
-                                                 g_r_mode_triggered))
+    if (FanyImeIpc::ShouldEscapeKeepSelectedWord(GetConfiguredEscapeKeepsSelectedWord(), input_before_key.size()))
     {
         g_inputSession->set_pinyin_sequence("");
         g_inputSession->set_pinyin_sequence_with_cases("");
         g_inputSession->recompute_candidates();
-        UpdateCloudInput("");
         UpdateEnglishInput("");
         UpdateMixedInput({});
-        UpdateAiInput("");
         g_dedicated_english_answer_pending = false;
-        ClearSpecialModeTriggers();
         auto &composition = GlobalIme::composition;
         composition.raw_input_with_cases.clear();
         composition.segmented_pinyin.clear();
@@ -933,110 +681,11 @@ void HandleCreatingWordEscape(uint64_t client_id, uint64_t activation_epoch, uin
     SendCurrentDataToClient(client_id, activation_epoch, request_id);
 }
 
-// Switches g_inputSession to the active language's scheme. The outgoing session
-// is parked rather than dropped, so cycling back reuses it instead of building
-// a new engine (and reopening msime.db) while the client waits for the reply.
-void SwitchSessionForLanguageCycle()
-{
-    const SchemeType wanted = GetConfiguredActiveInputScheme();
-    if (g_inputSession && g_inputSession->current_scheme_type() == wanted)
-        return;
-    std::shared_ptr<IInputSession> next;
-    if (g_language_cycle_parked_session && g_language_cycle_parked_session->current_scheme_type() == wanted)
-        next = std::move(g_language_cycle_parked_session);
-    else
-        next = CreateInputSessionFromConfig();
-    g_language_cycle_parked_session = std::move(g_inputSession);
-    g_inputSession = std::move(next);
-}
-
-void HandleTrilingualCycleKey(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id,
-                              bool requester_ime_enabled, bool requester_japanese)
-{
-    using FanyImeTrilingualInput::Mode;
-    // Cycle from the requester's own state. With ime_mode_scope=app the Server's
-    // global CN/EN mode can describe another host. When the switch was turned
-    // off while this request was queued, the active language is the configured
-    // one again and the request is answered as the binary toggle.
-    Mode destination =
-        FanyImeTrilingualInput::Destination(requester_ime_enabled, requester_japanese,
-                                            GetConfiguredTrilingualCycleEnabled(), GetActiveInputMode() == "japanese");
-
-    // Match the existing language toggle: retain an already selected word
-    // prefix, then commit the remaining raw spelling without choosing or
-    // learning a candidate.
-    const std::string raw = g_inputSession ? g_inputSession->get_pinyin_sequence_with_cases() : std::string{};
-    const std::wstring commit_text = string_to_wstring(
-        CandidateTextForOutput(GlobalIme::composition.creating_word.word) + (g_r_mode_triggered ? "R" + raw : raw));
-
-    bool native_mode_changed = false;
-    if (destination != Mode::English)
-    {
-        const std::string wanted_mode = destination == Mode::Japanese ? "japanese" : "chinese";
-        if (wanted_mode != GetActiveInputMode())
-        {
-            native_mode_changed = SetActiveInputMode(wanted_mode);
-            if (!native_mode_changed)
-            {
-                // The switch was turned off after Destination() read it. Never
-                // claim a language the Server is not in.
-                destination = GetActiveInputMode() == "japanese" ? Mode::Japanese : Mode::Chinese;
-            }
-        }
-    }
-    SetEnglishInputMode(false);
-    ClearState();
-    SwitchSessionForLanguageCycle();
-
-    const bool next_ime_enabled = destination != Mode::English;
-    g_authoritative_cn_mode = next_ime_enabled ? 1 : 0;
-    const int remembered = RecallClientStatusSnapshot(client_id);
-    const int packed_state = ((remembered >= 0 ? remembered : 0) & ~0x4) | (g_authoritative_cn_mode << 2);
-    RememberClientStatusSnapshot(client_id, packed_state);
-    PublishStatusSnapshotValue(packed_state);
-    PostToFtbWindow(UPDATE_FTB_INPUT_MODE, GetActiveInputMode() == "japanese" ? 1 : 0, 0);
-    // The originating client takes its native-language state from the main
-    // reply, after committing. Other hosts still receive the global language.
-    if (native_mode_changed)
-        BroadcastConfiguredInputModeState(client_id);
-
-    // The exact commit and destination share one correlated reply. TSF applies
-    // them in one edit session before it drains the next key, so a fast Shift then
-    // letter cannot be classified using the old language/compartment.
-    Global::MsgTypeToTsf = Global::DataFromServerMsgType::TrilingualCycle;
-    Global::candidate_ui.selected_text = FanyImeTrilingualInput::BuildPayload(destination, commit_text);
-    SendCurrentDataToClient(client_id, activation_epoch, request_id);
-}
-
-// The toolbar has no requester state bits, so the clicked icon says whether the
-// IME was open and the native language is the Server's active one, which is what
-// that icon showed. TSF still owns OPENCLOSE: English and back go through the
-// ordinary worker switches, Chinese <-> Japanese is a Server-side change only.
 void HandleToolbarLanguageToggle(bool from_ime_enabled)
 {
-    using FanyImeTrilingualInput::Mode;
-    const bool japanese = GetActiveInputMode() == "japanese";
-    const Mode destination = FanyImeTrilingualInput::Destination(from_ime_enabled, japanese,
-                                                                 GetConfiguredTrilingualCycleEnabled(), japanese);
-    if (destination == Mode::English)
-    {
-        SendToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::SwitchToEn, L"");
-        return;
-    }
-
-    const std::string wanted_mode = destination == Mode::Japanese ? "japanese" : "chinese";
-    if (wanted_mode != GetActiveInputMode() && SetActiveInputMode(wanted_mode))
-    {
-        SetEnglishInputMode(false);
-        PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
-        ClearState();
-        SwitchSessionForLanguageCycle();
-        PostToFtbWindow(UPDATE_FTB_INPUT_MODE, wanted_mode == "japanese" ? 1 : 0, 0);
-        // Every client, the focused one included: no key reply carries this change.
-        BroadcastConfiguredInputModeState();
-    }
-    if (!from_ime_enabled)
-        SendToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::SwitchToCn, L"");
+    SendToTsfWorkerThreadViaNamedpipe(from_ime_enabled ? Global::DataFromServerMsgTypeToTsfWorkerThread::SwitchToEn
+                                                       : Global::DataFromServerMsgTypeToTsfWorkerThread::SwitchToCn,
+                                      L"");
 }
 
 /**
@@ -1058,13 +707,10 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     // TSF classifies VK_NUMPAD0..9 as candidate digit keys. Keep the IPC
     // contract symmetric before any selection/composition predicates run.
     Global::Keycode = FanyImeIpc::NormalizeNumpadDigitKey(Global::Keycode);
-    g_key_temporary_japanese_policy = ClientNegotiatedTemporaryJapanese(client_id)
-                                          ? FanyNamedPipe::TemporaryJapanesePolicy()
-                                          : FanyImeTemporaryJapanese::Policy{0};
 
     const bool sensitive_field = (Global::ModifiersDown & FanyImePipeFlags::SensitiveField) != 0;
     Global::ModifiersDown &= ~FanyImePipeFlags::SensitiveField;
-    NoteAiContextKeySource(client_id, activation_epoch, sensitive_field);
+    SetSensitiveInputField(sensitive_field);
     // 横排候选的左右键：TSF 只在这项生效、且协商过 CompositionRestore 时打这个标记，并且一定会读这次的回复。
     // 是否生效以标记为准而不是再查配置：配置刚改、TSF 还没收到新状态时，两边仍按同一个约定走。
     const bool horizontal_arrow_request = (Global::ModifiersDown & FanyImePipeFlags::HorizontalArrowSelection) != 0;
@@ -1095,39 +741,6 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         {
             SetEnglishInputMode(!g_english_input_mode);
             ClearState();
-        }
-        return;
-    }
-
-    // Only the explicit request bit cycles: a plain VK_SHIFT is still the binary
-    // toggle, which the client also uses when it decides not to cycle.
-    const UINT cycle_request = Global::ModifiersDown & FanyImeTrilingualInput::CycleRequestMask;
-    Global::ModifiersDown &= ~FanyImeTrilingualInput::CycleRequestMask;
-    if (FanyImeTrilingualInput::IsCycleRequest(Global::Keycode, Global::ModifiersDown | cycle_request) &&
-        ClientNegotiatedTrilingualCycle(client_id))
-    {
-        HandleTrilingualCycleKey(client_id, activation_epoch, request_id,
-                                 FanyImeTrilingualInput::CycleRequestImeEnabled(cycle_request),
-                                 FanyImeTrilingualInput::CycleRequestJapanese(cycle_request));
-        return;
-    }
-
-    if (FanyImeProtocol::IsCharacterSetShortcut(Global::Keycode, Global::ModifiersDown))
-    {
-        if (g_authoritative_cn_mode != 0 && GetConfiguredCharacterSetShortcutEnabled())
-        {
-            const std::string previous = GetConfiguredCharacterSet();
-            const std::string next = previous == "traditional" ? "simplified" : "traditional";
-            // The packet's point[] is this key's badge anchor, not the
-            // candidate anchor: read it locally and leave Global::Point alone.
-            // Legacy clients leave the struct-default point there instead.
-            if (SetConfiguredCharacterSet(next) && GetConfiguredCharacterSet() != previous &&
-                ClientNegotiatedCaretStateIndicator(client_id))
-            {
-                PostCaretStateBadge(FanyImeUi::SingleStateBadge(FanyImeUi::CaretStateKind::CharacterSet,
-                                                                GetConfiguredCharacterSet() == "traditional"),
-                                    namedpipeData.point[0], namedpipeData.point[1]);
-            }
         }
         return;
     }
@@ -1216,88 +829,33 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         }
     }
 
-    if (g_r_mode_triggered && !GlobalIme::composition.raw_input_with_cases.empty() &&
-        GlobalIme::composition.raw_input_with_cases.front() == 'R' && GlobalIme::composition.caret_position > 0)
-    {
-        // The published preedit has one extra display-only prefix. Normalize
-        // the caret before every R-mode key, including paging and selection.
-        --GlobalIme::composition.caret_position;
-    }
-
     const std::string input_before_key =
         g_inputSession ? g_inputSession->get_pinyin_sequence_with_cases() : std::string{};
-    // 顶字要的是「插入之前」的原始串长度与光标位置：ApplyCompositionEditKey 会把第五个字母插进
-    // 本地 raw 并把光标推到 5，之后再问就分不清「用户又敲了一个字母」和「本来就停在别处」。引擎
-    // 随后会把 raw 裁回四码，这个快照是唯一能区分两者的地方（raw_length_before_key == 4 且光标
-    // 在末尾 = 用户正在往后打，不是回来改码）。
-    const std::size_t raw_length_before_key = input_before_key.size();
-    const std::size_t caret_before_key = GlobalIme::composition.caret_position;
     const bool shift_only = (Global::ModifiersDown & 0b00000111u) == 0b00000001u;
     const std::optional<SchemeType> scheme =
         g_inputSession ? std::optional<SchemeType>(g_inputSession->current_scheme_type()) : std::nullopt;
     const bool chinese_scheme = scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin;
-    // T 模式对五笔同样开放，但五笔不能并进 chinese_scheme：那个变量还给 K/U/E/M/S/J/Y/R 触发与
-    // ShouldLearnEnteredEnglishWord 用，并进去会让五笔连带打开其它本地模式（R7）。
-    const bool date_time_scheme = chinese_scheme || scheme == SchemeType::Wubi;
     const bool pinyin_commit =
         FanyImeIpc::IsPinyinCommitKey(Global::Keycode, Global::ModifiersDown) && !input_before_key.empty();
-    const bool convert_shuangpin = pinyin_commit && g_inputSession->current_scheme_type() == SchemeType::Shuangpin &&
-                                   !g_english_input_mode && !g_r_mode_triggered &&
-                                   !IsSpecialModeCompositionActive(input_before_key);
+    const bool convert_shuangpin =
+        pinyin_commit && g_inputSession->current_scheme_type() == SchemeType::Shuangpin && !g_english_input_mode;
     if (Global::Keycode == VK_RETURN && !input_before_key.empty() && !convert_shuangpin &&
         GetConfiguredEnterLearnsEnglishWord())
     {
         std::string english_word;
-        // V 模式没有触发标记，按输入串认：回车上屏的 V123 不是要学的英文词。
-        const bool shift_letter_special_mode =
-            IsShiftLetterSpecialModeTriggered() || IsVModeCompositionActive(input_before_key);
-        if (FanyImeIpc::ShouldLearnEnteredEnglishWord(g_english_input_mode, shift_letter_special_mode, chinese_scheme,
+        if (FanyImeIpc::ShouldLearnEnteredEnglishWord(g_english_input_mode, chinese_scheme,
                                                       g_inputSession->is_all_complete_pure_pinyin()))
-            english_word = g_r_mode_triggered ? "R" + input_before_key : input_before_key;
+            english_word = input_before_key;
         EnqueueLearnEnteredEnglishWordTask(english_word);
     }
     if (pinyin_commit)
     {
-        const std::string raw = g_r_mode_triggered ? "R" + input_before_key : input_before_key;
         const std::string text = FanyImeIpc::EnteredPinyinText(
-            raw, convert_shuangpin ? g_inputSession->get_quanpin() : std::string{}, convert_shuangpin);
+            input_before_key, convert_shuangpin ? g_inputSession->get_quanpin() : std::string{}, convert_shuangpin);
         Global::candidate_ui.selected_text = string_to_wstring(GlobalIme::composition.creating_word.word + text);
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
         return;
-    }
-    if (chinese_scheme && !g_english_input_mode && GetConfiguredQuickPhraseEnabled() && input_before_key.empty() &&
-        Global::Keycode == 'K' && Global::Wch == L'K' && shift_only)
-        g_quick_phrase_triggered = true;
-    if (chinese_scheme && !g_english_input_mode && GetConfiguredRadicalModeEnabled() && input_before_key.empty() &&
-        Global::Keycode == 'U' && Global::Wch == L'U' && shift_only)
-        g_radical_mode_triggered = true;
-    if (date_time_scheme && !g_english_input_mode && GetConfiguredDateTimeModeEnabled() && input_before_key.empty() &&
-        Global::Keycode == 'T' && Global::Wch == L'T' && shift_only)
-        g_date_time_mode_triggered = true;
-    if (chinese_scheme && !g_english_input_mode && GetConfiguredEmojiModeEnabled() && input_before_key.empty() &&
-        Global::Keycode == 'E' && Global::Wch == L'E' && shift_only)
-        g_emoji_mode_triggered = true;
-    if (chinese_scheme && !g_english_input_mode && GetConfiguredKaomojiModeEnabled() && input_before_key.empty() &&
-        Global::Keycode == 'M' && Global::Wch == L'M' && shift_only)
-        g_kaomoji_mode_triggered = true;
-    if (chinese_scheme && !g_english_input_mode && GetConfiguredSymbolModeEnabled() && input_before_key.empty() &&
-        Global::Keycode == 'S' && Global::Wch == L'S' && shift_only)
-        g_symbol_mode_triggered = true;
-    if (chinese_scheme && !g_english_input_mode && GetConfiguredJianpinModeEnabled() && input_before_key.empty() &&
-        Global::Keycode == 'J' && Global::Wch == L'J' && shift_only)
-        g_jianpin_mode_triggered = true;
-    if (chinese_scheme && !g_english_input_mode && GetConfiguredYModeEnabled() && input_before_key.empty() &&
-        Global::Keycode == 'Y' && Global::Wch == L'Y' && shift_only)
-        g_y_mode_triggered = true;
-    const bool r_mode_trigger_key = chinese_scheme && !g_english_input_mode && GetConfiguredRModeEnabled() &&
-                                    input_before_key.empty() && Global::Keycode == 'R' && Global::Wch == L'R' &&
-                                    shift_only;
-    if (r_mode_trigger_key)
-    {
-        g_r_mode_original_session = g_inputSession;
-        g_inputSession = CreateTemporaryJapaneseInputSession();
-        g_r_mode_triggered = true;
     }
 
     if (SentenceModeForClient(client_id) && Global::Keycode == VK_ESCAPE)
@@ -1335,38 +893,20 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     const bool is_manual_pinyin_separator = IsManualPinyinSeparatorKey(Global::Keycode, Global::Wch);
     const bool is_microsoft_shuangpin_ing_key =
         IsMicrosoftShuangpinIngKey(Global::Keycode, Global::Wch, input_before_key);
-    // 句中辅助码与末尾辅助码（间接）的引导键在这之后的判断里待遇相同：只进输入串。
-    const bool is_mid_sentence_helpcode_marker =
-        IsMidSentenceHelpcodeMarkerKey(Global::Keycode, Global::Wch, input_before_key) ||
-        IsEndHelpcodeMarkerKey(Global::Keycode, Global::Wch, input_before_key);
-    const bool is_direct_helpcode_slash = IsDirectHelpcodeSlashKey(Global::Keycode, Global::Wch, input_before_key);
-    const bool is_date_time_input_key = IsDateTimeInputKey(Global::Keycode, Global::Wch, input_before_key);
-    // V 模式的数字和 . + - * / ( )：只进输入串，不选词、不翻页、不当标点。
-    const bool is_v_mode_input_key = IsVModeInputKey(Global::Wch, input_before_key);
-    // V 模式里数字键用来输入，Shift+数字选词。Shift+1 出的是 !，不排除就会被当成「上屏高亮候选
-    // + 标点」；Shift+8/9/0 出 * ( ) 是编码键，上一行已经收下。
-    const bool is_v_mode_shift_digit_selection = !is_v_mode_input_key && shift_only && Global::Keycode >= '1' &&
-                                                 Global::Keycode <= '9' && IsVModeCompositionActive(input_before_key);
-    // 日语模式下 '-' 是长音符输入键，既不翻页也不做词转字。
-    const bool is_japanese_long_vowel = IsJapaneseLongVowelKey(Global::Keycode, Global::Wch);
     const int word_character_direction = FanyImeIpc::WordToCharacterDirection(
-        Global::Keycode, Global::Wch, Global::ModifiersDown,
-        GetConfiguredWordToCharacterEnabled() && !is_v_mode_input_key,
-        GetConfiguredWordToCharacterKeys() == "minus_equal", is_japanese_long_vowel);
+        Global::Keycode, Global::Wch, Global::ModifiersDown, GetConfiguredWordToCharacterEnabled(),
+        GetConfiguredWordToCharacterKeys() == "minus_equal");
     const bool is_unshifted_paging_key =
         is_paging_key && (Global::ModifiersDown & 0b00000111u) == 0 && !input_before_key.empty();
     const bool sentence_punctuation_allowed = FanyImeIpc::IsSentencePunctuationAllowed(
         SentenceModeForClient(client_id), is_unshifted_paging_key, is_manual_pinyin_separator,
-        is_microsoft_shuangpin_ing_key, is_mid_sentence_helpcode_marker, is_direct_helpcode_slash,
-        is_date_time_input_key, is_v_mode_input_key, is_v_mode_shift_digit_selection, word_character_direction);
+        is_microsoft_shuangpin_ing_key, word_character_direction);
     const bool is_sentence_punctuation_or_digit =
         sentence_punctuation_allowed && (IsSentencePunctuationCharacter(Global::Wch) ||
                                          IsSentenceNumericInputKey(client_id, Global::Keycode, Global::Wch));
     const bool is_commit_with_highlighted_candidate_punctuation =
         is_sentence_punctuation_or_digit || word_character_direction != 0 ||
-        (!is_manual_pinyin_separator && !is_microsoft_shuangpin_ing_key && !is_mid_sentence_helpcode_marker &&
-         !is_direct_helpcode_slash && !is_date_time_input_key && !is_v_mode_input_key &&
-         !is_v_mode_shift_digit_selection &&
+        (!is_manual_pinyin_separator && !is_microsoft_shuangpin_ing_key &&
          IsCommitWithHighlightedCandidatePunctuationInCandidateMode(Global::Keycode, Global::Wch));
     const bool is_selection_key = IsSelectionKey(Global::Keycode);
     // 移高亮的左右键不碰组合，交给下面的候选导航分支。
@@ -1374,13 +914,12 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         ((Global::Keycode == VK_LEFT || Global::Keycode == VK_RIGHT) && !arrow_moves_selection) ||
         Global::Keycode == VK_BACK || Global::Keycode == VK_DELETE ||
         (Global::Keycode >= 'A' && Global::Keycode <= 'Z') || is_manual_pinyin_separator ||
-        is_microsoft_shuangpin_ing_key || is_mid_sentence_helpcode_marker || is_direct_helpcode_slash ||
-        is_japanese_long_vowel || is_date_time_input_key || is_v_mode_input_key;
+        is_microsoft_shuangpin_ing_key;
     const bool should_forward_key_to_session = !is_commit_with_highlighted_candidate_punctuation && !is_selection_key &&
                                                !is_paging_key && !is_composition_edit_key;
 
     // Punctuation needs a synchronous highlighted-candidate response on the TSF pipe.
-    // Reply before cloud-query and candidate recomputation work so the TSF-side
+    // Reply before candidate recomputation work so the TSF-side
     // timeout sentinel keeps its original meaning instead of masking latency here.
     if (is_sentence_punctuation_or_digit &&
         HandleSentencePunctuation(client_id, activation_epoch, request_id, Global::Wch))
@@ -1399,52 +938,17 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
             ui.selected_text = FanyImeIpc::HighlightedCandidateText(ui.page_words, ui.selected_index_in_page);
 
             WordItem highlighted_item;
-            const bool highlighted_resolved = ResolveCandidateItem(ui.selected_index_in_page + 1, highlighted_item);
-            // 首词命中率：标点收尾带上屏候选时也是一次中文候选提交（用户决策 1：只有
-            // 「纯标点收尾不带候选」才排除）。真正上屏的那条候选要么是高亮项，要么（高亮
-            // 停在「📅日期」入口上时）是本页第一条；is_first 按实际提交的那条算。
-            // 日语候选与 ProcessSelectionKey 的 japanese_candidate 门同款排除：日语 UI
-            // 模式与 R 模式临时日语解析出的 WordItem scheme 都是 JapaneseRomaji，
-            // 标点收尾把它们带出来的路径不经过 ProcessSelectionKey，必须在这里单独
-            // 挡住（用户决策 3）。
-            int committed_index_in_page = -2;
-            WordItem committed_item;
-            if (highlighted_resolved && metasequoia::local_modes::is_date_time_menu_item(highlighted_item))
+            if (ResolveCandidateItem(ui.selected_index_in_page + 1, highlighted_item) && word_character_direction != 0)
             {
-                // 「📅日期」入口不是要上屏的字：高亮停在它上面时，标点带出本页首个候选。
-                ui.selected_text = FanyImeIpc::HighlightedCandidateText(ui.page_words, 0);
-                // 计数门要看真正上屏的那条（本页第一条），不是高亮的日期入口（DateTime 会被排除）。
-                if (ResolveCandidateItem(1, committed_item))
+                const auto edge = word_character_direction < 0 ? FanyImeIpc::HanCharacterEdge::First
+                                                               : FanyImeIpc::HanCharacterEdge::Last;
+                const auto character =
+                    FanyImeIpc::ExtractHanCharacter(CandidateTextForOutput(highlighted_item.word), edge);
+                if (character)
                 {
-                    committed_index_in_page = 0;
+                    Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
+                    ui.selected_text = string_to_wstring(*character);
                 }
-            }
-            else if (highlighted_resolved)
-            {
-                committed_index_in_page = ui.selected_index_in_page;
-                committed_item = highlighted_item;
-                if (word_character_direction != 0)
-                {
-                    const auto edge = word_character_direction < 0 ? FanyImeIpc::HanCharacterEdge::First
-                                                                   : FanyImeIpc::HanCharacterEdge::Last;
-                    const auto character =
-                        FanyImeIpc::ExtractHanCharacter(CandidateTextForOutput(highlighted_item.word), edge);
-                    if (character)
-                    {
-                        Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
-                        ui.selected_text = string_to_wstring(*character);
-                    }
-                }
-            }
-            if (committed_index_in_page >= 0 && !g_english_input_mode &&
-                committed_item.scheme != SchemeType::JapaneseRomaji &&
-                MsimeStats::CountsTowardFirstWordSelection(committed_item))
-            {
-                // 造词途中按标点收尾时，前面各段也要都是首位才算命中（同 ProcessSelectionKey）。
-                const auto &creating_word = GlobalIme::composition.creating_word;
-                const bool prior_segments_first = !creating_word.active || creating_word.all_segments_first;
-                MsimeStats::RecordCandidateSelection(prior_segments_first && ui.page_index == 0 &&
-                                                     committed_index_in_page == 0);
             }
             SendCurrentDataToClient(client_id, activation_epoch, request_id);
         }
@@ -1467,12 +971,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     // Ctrl+方向）的键位与修饰键条件仍由各自的 chord 判定把守，这里放宽键位限制不影
     // 响它们。
     const bool client_supports_restore = is_composition_edit_key && ClientNegotiatedCompositionRestore(client_id);
-    const bool r_mode_prefix_backspace = g_r_mode_triggered && Global::Keycode == VK_BACK && input_before_key.empty();
-    if (r_mode_prefix_backspace)
-    {
-        ClearState();
-    }
-    else if (is_composition_edit_key && !r_mode_trigger_key)
+    if (is_composition_edit_key)
     {
         retreat_backspace_shape_before_key =
             Global::Keycode == VK_BACK &&
@@ -1502,225 +1001,9 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         // the Chinese pinyin session's syllable boundaries in the preedit.
         GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
     }
-    if (g_inputSession->get_pinyin_sequence_with_cases().empty() && !g_r_mode_triggered)
-    {
-        ClearSpecialModeTriggers();
-    }
-    if (!g_english_input_mode && g_r_mode_triggered)
-    {
-        // R is a visible mode prefix but is not part of the romaji sent to the
-        // temporary Japanese engine. Keep both TSF and candidate-window preedit
-        // aligned, including their caret coordinates.
-        GlobalIme::composition.segmented_pinyin.insert(0, 1, 'R');
-        GlobalIme::composition.raw_input_with_cases.insert(0, 1, 'R');
-        ++GlobalIme::composition.caret_position;
-    }
-    if (!g_english_input_mode && IsRadicalCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        // Keep preedit identical to the typed U+letters sequence.
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
-    if (!g_english_input_mode && IsDateTimeCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
-    if (!g_english_input_mode && IsQuickPhraseCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        // Keep preedit identical to the typed K-prefixed code.
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
-    if (!g_english_input_mode && IsEmojiCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        // Keep preedit identical to the typed E-prefixed code.
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
-    if (!g_english_input_mode && IsKaomojiCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        // Keep preedit identical to the typed M-prefixed code.
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
-    if (!g_english_input_mode && IsSymbolCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        // Keep preedit identical to the typed S-prefixed code.
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
-    if (!g_english_input_mode && IsJianpinCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        // Keep preedit identical to the typed J-prefixed code.
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
-    if (!g_english_input_mode && IsYModeCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        // Keep preedit identical to the typed Y-prefixed English.
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
-    if (!g_english_input_mode && IsVModeCompositionActive(GlobalIme::composition.raw_input_with_cases))
-    {
-        // Keep preedit identical to the typed V-prefixed number or expression.
-        GlobalIme::composition.segmented_pinyin = GlobalIme::composition.raw_input_with_cases;
-    }
     SyncShuangpinPreeditForms();
 
-    // 五笔四码唯一自动上屏：敲满四码且码表只给一个候选时，直接走与空格完全相同的提交路径，
-    // 用户不必再按一次空格。判定只发生在字母键插入之后（上面的 ApplyCompositionEditKey）：
-    // 退格、方向键、composition_restored 等路径都不会到这里，所以「打满第四键就上屏」只有
-    // 这一个入口。开关默认开；关掉后组合停在四码上等用户选。两个开关作用在不同的按键上：
-    // 本分支只看第四键（落键前 raw 是 3 码），下面的顶字分支只看第五键，第四键上不会互相影响。
     const bool letter_key = Global::Keycode >= 'A' && Global::Keycode <= 'Z';
-    if (!g_english_input_mode && letter_key &&
-        FanyImeIpc::ShouldAutoCommitCompleteWubiCode(GetConfiguredWubiFourCodeAutoCommit(),
-                                                     g_inputSession->wubi_unique_four_code(),
-                                                     GlobalIme::composition.creating_word.active))
-    {
-        // 候选页是异步发布的：此刻 ui.items / ui.page_words 可能还停在第 3 码那一拍，而提交
-        // 路径读的正是这两份数据。先按当前组合同步重建一次，否则会把上一拍的候选上屏。
-        // forced_index_in_page = 0 让结算不进入渲染等待（与鼠标点击同类），自动上屏的语义
-        // 是「这个码只有一个候选」，必须显式取 0 而不是跟随页内选择。
-        ScopedKeyStage prepare_auto_commit{client_id, activation_epoch, request_id, L"handle-candidates"};
-        PrepareCandidateList(client_id, activation_epoch);
-        prepare_auto_commit.Stop();
-        Global::candidate_ui.select_first_on_page();
-        ScopedKeyStage select_auto_commit{client_id, activation_epoch, request_id, L"handle-selection"};
-        ProcessSelectionKey(VK_SPACE, client_id, activation_epoch, /*forced_index_in_page=*/0,
-                            /*count_first_word=*/false);
-        select_auto_commit.Stop();
-        ScopedKeyStage push_auto_commit{client_id, activation_epoch, request_id, L"handle-worker-push"};
-        if (Global::MsgTypeToTsf == Global::DataFromServerMsgType::Normal)
-        {
-            // 真上屏只能靠 worker 管道推送：字母键在默认 raw 预编辑样式下不读请求-回复管道，
-            // 回一帧 Normal 既不会上屏，还会被 TSF 当成「不属于本次请求」的帧缓存起来，
-            // 而本函数返回前 Server 已经清掉组合，两边就此分叉。推送携带消费的 4 个字符，
-            // TSF 裁自己的缓冲；快打时用户已多敲的字母因此不会被旧快照覆盖。
-            if (SendToTsfWorkerThreadClientViaNamedpipe(
-                    client_id, activation_epoch,
-                    Global::DataFromServerMsgTypeToTsfWorkerThread::CommitCandidateAndContinue,
-                    BuildWubiCommitAndContinuePayload(Global::candidate_ui.selected_text)))
-            {
-                ClearState();
-                // 推送同样会引来 HideCandidateWnd；用户若已抢敲下一个字母，那时服务端组合
-                // 就是这个字母，不能被这次 Hide 清掉。
-                NoteTopCommitPushed(client_id, activation_epoch);
-            }
-        }
-        push_auto_commit.Stop();
-        // UILess 与 pinyin 预编辑样式会为字母键等一帧回复（上限 50ms）：给它们一帧免得空等；
-        // raw 样式不读回复，塞一帧反而变成死帧。
-        if (IsUiLessMode() || GlobalSettings::getTsfPreeditStyleCode() == GlobalSettings::TsfPreeditStyleCode::Pinyin)
-        {
-            SendCurrentDataToClient(client_id, activation_epoch, request_id);
-        }
-        return;
-    }
-
-    // 真顶字：完整四码（不论是否唯一）之后再敲一个字母时，先上屏该码的首选候选，再把这个字母
-    // 留作下一次组合的开头——用户已经在打下一个字，字母绝不能丢。这条路径有自己的开关，
-    // 与上面的自动上屏开关互相独立。开关关闭只在混输开启时生效：字母并入混输串，两端一致。
-    // 混输关闭时引擎会把码裁回四位，Server 丢掉这个字母而 raw 预编辑样式的 TSF 已经显示了它，
-    // 两边就此分叉，所以这时仍走顶字。判定复用同一份引擎事实，
-    // 但不要求唯一；上屏取候选 0（首选），不进入 30ms 渲染等待。
-    if (!g_english_input_mode && letter_key && raw_length_before_key == kWubiCompleteCodeLength &&
-        caret_before_key == raw_length_before_key &&
-        FanyImeIpc::ShouldCommitCompleteWubiCodeOnNextKey(
-            GetConfiguredWubiFifthCodeTopCommit(), GetConfiguredWubiMixedPinyin(),
-            g_inputSession->wubi_four_code_is_complete(), /*key_is_letter=*/true, /*caret_at_end=*/true,
-            GlobalIme::composition.creating_word.active))
-    {
-        ScopedKeyStage prepare_top_commit{client_id, activation_epoch, request_id, L"handle-candidates"};
-        PrepareCandidateList(client_id, activation_epoch);
-        prepare_top_commit.Stop();
-        Global::candidate_ui.select_first_on_page();
-        ScopedKeyStage select_top_commit{client_id, activation_epoch, request_id, L"handle-selection"};
-        ProcessSelectionKey(VK_SPACE, client_id, activation_epoch, /*forced_index_in_page=*/0);
-        select_top_commit.Stop();
-        const std::wstring committed_text = Global::candidate_ui.selected_text;
-
-        // 用刚敲下的这个字母重建服务端组合。ProcessSelectionKey 已经把引擎与组合清空，这里
-        // 把字母写回去；引擎此刻的 raw 仍是被裁回的四码，所以必须显式设置而不是继续追加。
-        // 大小写照 ApplyCompositionEditKey 的同一套规则取，保持 preedit 与用户敲键一致。
-        const std::string next_raw(1, CompositionLetter(Global::Keycode, Global::Wch));
-        GlobalIme::composition.clear_creating_word();
-        GlobalIme::composition.selection_history.clear();
-        g_inputSession->set_pinyin_sequence(next_raw);
-        g_inputSession->set_pinyin_sequence_with_cases(next_raw);
-        ScopedKeyStage recompute_top_commit{client_id, activation_epoch, request_id, L"handle-engine"};
-        g_inputSession->recompute_candidates();
-        recompute_top_commit.Stop();
-        GlobalIme::composition.raw_input_with_cases = g_inputSession->get_pinyin_sequence_with_cases();
-        GlobalIme::composition.segmented_pinyin = g_inputSession->get_pinyin_segmentation_with_cases();
-        SyncShuangpinPreeditForms();
-        GlobalIme::composition.caret_position = GlobalIme::composition.raw_input_with_cases.size();
-        ScopedKeyStage prepare_rebuild_top_commit{client_id, activation_epoch, request_id, L"handle-candidates"};
-        PrepareCandidateList(client_id, activation_epoch);
-        prepare_rebuild_top_commit.Stop();
-        // 组合被提交时 TSF 会送 HideCandidateWnd 把候选窗藏起来；顶字重建的新组合必须
-        // 显式把窗口再请出来，否则后续整词的候选（xyyf 的统计）用户永远看不到。
-        RequestShowCandidateWindow();
-
-        // 推送与用户下一个按键是两条独立路径：TSF 裁的是它自己那一刻的缓冲，所以「服务端说
-        // 消费 4 个、TSF 手里已经有 5 个」时，第 5 个自然留下来继续组词。服务端的组合也正好
-        // 是同一批多出来的字母，两边都从同一条按键流派生，不会错位。不要 ClearState：重建的
-        // 组合正是下一次按键要用的状态。
-        ScopedKeyStage push_top_commit{client_id, activation_epoch, request_id, L"handle-worker-push"};
-        if (Global::MsgTypeToTsf == Global::DataFromServerMsgType::Normal)
-        {
-            // 推送会让 DLL 结束旧组合，TSF 随之发来 HideCandidateWnd；标记本客户端的余码
-            // 组合仍然存活，HideCandidate 处理器据此跳过 ClearState。推送失败就不会有这次 Hide，
-            // 也就不记账。
-            if (SendToTsfWorkerThreadClientViaNamedpipe(
-                    client_id, activation_epoch,
-                    Global::DataFromServerMsgTypeToTsfWorkerThread::CommitCandidateAndContinue,
-                    BuildWubiCommitAndContinuePayload(committed_text)))
-            {
-                NoteTopCommitPushed(client_id, activation_epoch);
-            }
-        }
-        push_top_commit.Stop();
-        // UILess 与 pinyin 预编辑样式会为字母键等一帧回复（上限 50ms）。这里绝不能回 Normal
-        // （SendCurrentDataToClient 会 ClearState，把刚重建的组合再清掉），只能回渲染帧。
-        if (IsUiLessMode())
-        {
-            SendUiLessCompositionToClient(client_id, activation_epoch, request_id);
-        }
-        else if (GlobalSettings::getTsfPreeditStyleCode() == GlobalSettings::TsfPreeditStyleCode::Pinyin)
-        {
-            Global::MsgTypeToTsf = Global::DataFromServerMsgType::Preedit;
-            Global::candidate_ui.selected_text = GetTsfPreedit();
-            SendCurrentDataToClient(client_id, activation_epoch, request_id);
-        }
-        return;
-    }
-
-    //
-    // 先判断要不要触发云联想
-    // 判断依据：
-    //  - 拼音序列长度是偶数
-    //  - 最后一个字符不是大写字母
-    //
-    // Paging / selection must not bump async generations or re-apply cached
-    // cloud/AI results (that previously reset page_index and re-cached duplicates).
-    const bool suppress_async_lookup = is_paging_key || is_selection_key;
-
-    const auto cloud_query_state = g_inputSession->get_cloud_query_state();
-    if (!g_english_input_mode && !SentenceModeForClient(client_id) && !suppress_async_lookup &&
-        !IsSpecialModeCompositionActive(g_inputSession->get_pinyin_sequence_with_cases()) &&
-        cloud_query_state.should_query)
-    {
-        ScopedKeyStage cloud_query{client_id, activation_epoch, request_id, L"handle-async-query"};
-        UpdateCloudInput(cloud_query_state.query_text, client_id, activation_epoch);
-    }
-
-    const bool ai_eligible = !g_english_input_mode && !SentenceModeForClient(client_id) &&
-                             !IsSpecialModeCompositionActive(g_inputSession->get_pinyin_sequence_with_cases()) &&
-                             (g_inputSession->current_scheme_type() == SchemeType::Quanpin ||
-                              g_inputSession->current_scheme_type() == SchemeType::Shuangpin) &&
-                             g_inputSession->is_all_complete_pure_pinyin() && !g_inputSession->has_active_helpcode() &&
-                             !GlobalIme::composition.creating_word.active;
-    if (!suppress_async_lookup)
-    {
-        ScopedKeyStage ai_query{client_id, activation_epoch, request_id, L"handle-async-query"};
-        UpdateAiInput(ai_eligible ? g_inputSession->get_pinyin_segmentation() : std::string{}, client_id,
-                      activation_epoch);
-    }
 
     // The shape the key leaves behind: a Backspace that keeps the creating word
     // alive still owes the client's hold a frame even when nothing was restored
@@ -1729,8 +1012,8 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         Global::Keycode == VK_BACK && FanyImeIpc::HasRetreatBackspaceShape(GlobalIme::composition.creating_word.active,
                                                                            IsUiLessMode(), client_supports_restore);
 
-    // In sentence mode, TSF classifies punctuation-shaped edit keys (', ;, `, /, T/V-mode)
-    // and Shift+A..Z uppercase letters as FUNCTION_SERVER_CANDIDATE_KEY and waits for a
+    // In sentence mode, TSF classifies punctuation-shaped edit keys (', ;) and
+    // Shift+A..Z uppercase letters as FUNCTION_SERVER_CANDIDATE_KEY and waits for a
     // reply instead of inserting locally. Answer with CompositionRestored so both buffers
     // stay in exact lockstep without a 50ms/1500ms timeout.
     const bool is_sentence_uppercase_edit_key =
@@ -1739,8 +1022,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     const bool sentence_server_edit_needs_restore =
         !IsUiLessMode() && request_id != 0 && SentenceModeForClient(client_id) &&
         ClientNegotiatedCompositionRestore(client_id) &&
-        (is_manual_pinyin_separator || is_microsoft_shuangpin_ing_key || is_mid_sentence_helpcode_marker ||
-         is_direct_helpcode_slash || is_date_time_input_key || is_v_mode_input_key || is_sentence_uppercase_edit_key);
+        (is_manual_pinyin_separator || is_microsoft_shuangpin_ing_key || is_sentence_uppercase_edit_key);
 
     if (sentence_server_edit_needs_restore)
     {
@@ -1755,9 +1037,8 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     //
     // 普通的拼音字符，发送 preedit 到 TSF 端
     //
-    else if (FanyImeIpc::ShouldSendCompositionReply(
-                 Global::Keycode >= 'A' && Global::Keycode <= 'Z', is_manual_pinyin_separator,
-                 is_microsoft_shuangpin_ing_key, is_japanese_long_vowel, is_date_time_input_key || is_v_mode_input_key))
+    else if (FanyImeIpc::ShouldSendCompositionReply(Global::Keycode >= 'A' && Global::Keycode <= 'Z',
+                                                    is_manual_pinyin_separator, is_microsoft_shuangpin_ing_key))
     {
         if (IsUiLessMode())
         {
@@ -1855,9 +1136,8 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     // 空格和数字键可能会触发造词，如果数字键上屏的汉字字符串所对应的拼音比实际的拼音要短的话，
     // 那么，就可能会触发造词事件，那么，就要适时改变候选框的状态
     //
-    /* VK_SPACE, Digits (T-mode digits that extend a date/time are input) */
-    if (Global::Keycode == VK_SPACE ||
-        (!is_date_time_input_key && !is_v_mode_input_key && Global::Keycode > '0' && Global::Keycode <= '9'))
+    /* VK_SPACE, Digits */
+    if (Global::Keycode == VK_SPACE || (Global::Keycode > '0' && Global::Keycode <= '9'))
     {
         ScopedKeyStage select_space_digit{client_id, activation_epoch, request_id, L"handle-selection"};
         ProcessSelectionKey(Global::Keycode, client_id, activation_epoch);
@@ -1883,8 +1163,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
             const std::string caret_raw = g_inputSession->get_pinyin_sequence_with_cases();
             const std::size_t prefix_end = g_inputSession->prefix_end();
             const bool caret_resegmentation = FanyImeIpc::ShouldResegmentCompositionByCaret(
-                client_supports_restore, IsUiLessMode(), g_english_input_mode,
-                IsSpecialModeCompositionActive(caret_raw));
+                client_supports_restore, IsUiLessMode(), g_english_input_mode);
             switch (FanyImeIpc::ResolveCaretArrowCandidatePublish(caret_resegmentation, prefix_end, caret_raw.size()))
             {
             case FanyImeIpc::CaretArrowCandidatePublish::Hide:
@@ -1907,7 +1186,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
             }
         }
     }
-    else if ((IsCandidateNavigationKey(Global::Keycode) || arrow_moves_selection) && !is_v_mode_input_key)
+    else if (IsCandidateNavigationKey(Global::Keycode) || arrow_moves_selection)
     {
         auto &ui = Global::candidate_ui;
         UINT result = Global::DataFromServerMsgType::NavigationIgnored;

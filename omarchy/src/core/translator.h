@@ -48,9 +48,11 @@ using ResultCallback = std::function<void(TranslationResult)>;
 
 class SentenceTranslator {
 public:
-    static constexpr std::size_t kMaxCacheEntries = 32;
-    static constexpr std::size_t kMaxCacheBytes = 64 * 1024;
+    static constexpr std::size_t kMaxCacheEntries = 128;
+    static constexpr std::size_t kMaxCacheBytes = 256 * 1024;
     static constexpr std::size_t kMaxResponseBytes = 1024 * 1024;
+    static constexpr int kOfflineBreakerThreshold = 2;
+    static constexpr long kDefaultOfflineCooldownMs = 20000;
 
     explicit SentenceTranslator(const CetDictionary *cet_dict = nullptr, HttpTransport transport = {});
     ~SentenceTranslator();
@@ -65,7 +67,12 @@ public:
     void SetCetDictionary(const CetDictionary *cet_dict);
 
     void Request(std::uint64_t revision, std::string source, bool immediate, bool retry, ResultCallback on_result);
+    void RequestSpeculative(std::string source, std::chrono::milliseconds delay = std::chrono::milliseconds(300));
+    void CancelSpeculative();
     void Cancel(std::uint64_t revision = 0);
+
+    void SetOfflineCooldownForTesting(std::chrono::milliseconds cooldown);
+    bool IsCircuitBreakerOpen() const;
 
     static nlohmann::json BuildRequestBody(const Config &config, std::string_view source);
     static std::string ExtractAssistantContent(std::string_view response_json);
@@ -77,7 +84,7 @@ public:
 
 private:
     struct CachedEntry {
-        std::string source;
+        std::string norm_key;
         std::string translation;
         std::vector<CetEntry> vocabulary;
 
@@ -89,25 +96,37 @@ private:
         std::uint64_t ticket = 0;
         std::uint64_t generation = 0;
         std::string source;
+        std::string norm_key;
         ResultCallback callback;
         std::chrono::steady_clock::time_point ready_at;
     };
 
+    struct SpeculativeJob {
+        std::uint64_t generation = 0;
+        std::string source;
+        std::string norm_key;
+        std::chrono::steady_clock::time_point ready_at;
+    };
+
     void WorkerLoop();
-    void PutCacheLocked(const std::string &source, const std::string &translation,
+    void PutCacheLocked(const std::string &norm_key, const std::string &translation,
                         const std::vector<CetEntry> &vocabulary);
 
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::thread worker_;
     bool running_ = false;
     bool has_job_ = false;
     PendingJob pending_job_;
+    bool has_speculative_ = false;
+    SpeculativeJob speculative_job_;
     bool in_flight_active_ = false;
+    bool in_flight_is_speculative_ = false;
     std::uint64_t in_flight_revision_ = 0;
     std::uint64_t in_flight_ticket_ = 0;
     std::uint64_t in_flight_generation_ = 0;
     std::string in_flight_source_;
+    std::string in_flight_norm_key_;
     ResultCallback in_flight_callback_;
 
     std::uint64_t active_revision_ = 0;
@@ -116,6 +135,10 @@ private:
     Config config_;
     const CetDictionary *cet_dict_ = nullptr;
     HttpTransport transport_;
+
+    int consecutive_offline_failures_ = 0;
+    std::chrono::steady_clock::time_point breaker_open_until_;
+    std::chrono::milliseconds offline_cooldown_{kDefaultOfflineCooldownMs};
 
     std::deque<CachedEntry> cache_;
     std::size_t cache_bytes_ = 0;

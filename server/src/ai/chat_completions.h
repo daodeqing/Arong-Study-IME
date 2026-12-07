@@ -23,7 +23,8 @@ enum class Failure
 // 的不完整响应同样拒绝；缺字段兼容旧接口。
 std::optional<std::string> FetchContent(const std::string &endpoint, const std::string &token,
                                         const std::string &payload, long timeout_ms,
-                                        const std::function<bool()> &cancelled = {}, Failure *failure = nullptr);
+                                        const std::function<bool()> &cancelled = {}, Failure *failure = nullptr,
+                                        long connect_timeout_ms = kConnectTimeoutMs);
 
 namespace detail
 {

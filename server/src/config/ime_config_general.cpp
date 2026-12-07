@@ -1,10 +1,7 @@
-// 通用功能开关：诊断日志、输入统计、中英与表情混输、候选翻译、云候选、整句联想、各工具模式与剪贴板历史。
+// 通用功能开关：诊断日志、中英混输、候选翻译与整句联想。
 #include "config/ime_config_internal.h"
 #include <atomic>
 #include <string>
-#include "clipboard/clipboard_history.h"
-#include "engine/contracts/v_mode_input.h"
-#include "statistics/stats_store.h"
 
 using namespace ime_config_detail;
 
@@ -31,36 +28,6 @@ bool SetConfiguredTsfDiagnosticLogEnabled(bool enabled)
     if (!WriteConfiguredValue("general", "tsf_diagnostic_log", enabled ? "true" : "false"))
         return false;
     g_tsf_diagnostic_log_enabled.store(enabled, std::memory_order_relaxed);
-    return true;
-}
-
-bool GetConfiguredStatisticsEnabled()
-{
-    return g_statistics_enabled.load(std::memory_order_relaxed);
-}
-
-bool SetConfiguredStatisticsEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("statistics", "enabled", enabled ? "true" : "false"))
-        return false;
-    g_statistics_enabled.store(enabled, std::memory_order_relaxed);
-    return true;
-}
-
-std::string GetConfiguredStatisticsRetention()
-{
-    return CurrentConfigSnapshot()->statistics_retention;
-}
-
-bool SetConfiguredStatisticsRetention(const std::string &retention)
-{
-    // 先校验后落盘：非法枚举不写文件也不动内存值，设置页的请求会被静默拒绝。
-    MsimeStats::Retention parsed = MsimeStats::Retention::Forever;
-    if (!MsimeStats::ParseRetention(retention, parsed))
-        return false;
-    if (!WriteConfiguredValue("statistics", "retention", EscapeTomlBasicString(retention)))
-        return false;
-    UpdateConfigSnapshot([&retention](ImeConfigSnapshot &s) { s.statistics_retention = retention; });
     return true;
 }
 
@@ -174,71 +141,11 @@ bool SetConfiguredEnglishMixedInputFirstPageCount(int count)
     return true;
 }
 
-bool GetConfiguredEmojiMixedInputEnabled()
-{
-    return CurrentConfigSnapshot()->emoji_mixed_input_enabled;
-}
-
-bool SetConfiguredEmojiMixedInputEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("general", "emoji_mixed_input", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.emoji_mixed_input_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredKaomojiMixedInputEnabled()
-{
-    return CurrentConfigSnapshot()->kaomoji_mixed_input_enabled;
-}
-
-bool SetConfiguredKaomojiMixedInputEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("general", "kaomoji_mixed_input", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.kaomoji_mixed_input_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredSymbolMixedInputEnabled()
-{
-    return CurrentConfigSnapshot()->symbol_mixed_input_enabled;
-}
-
-bool SetConfiguredSymbolMixedInputEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("general", "symbol_mixed_input", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.symbol_mixed_input_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredCloudCandidatesEnabled()
-{
-    return CurrentConfigSnapshot()->cloud_candidates_enabled;
-}
-
-bool SetConfiguredCloudCandidatesEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("general", "cloud_candidates", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.cloud_candidates_enabled = enabled; });
-    return true;
-}
-
-// 整句候选来源与去重补位开关的 getter / setter。写入 [association] 段，值域为布尔。
 bool GetConfiguredAssocSentenceWordLattice()
 {
     return CurrentConfigSnapshot()->assoc_sentence_wordlattice;
 }
+
 bool SetConfiguredAssocSentenceWordLattice(bool enabled)
 {
     if (!WriteConfiguredValue("association", "sentence_wordlattice", enabled ? "true" : "false"))
@@ -249,122 +156,11 @@ bool SetConfiguredAssocSentenceWordLattice(bool enabled)
     return true;
 }
 
-bool GetConfiguredAssocSentenceGoogle()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_google;
-}
-bool SetConfiguredAssocSentenceGoogle(bool enabled)
-{
-    if (!WriteConfiguredValue("association", "sentence_google", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_google = enabled; });
-    return true;
-}
-
-bool GetConfiguredAssocSentenceNeuralDesktop()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_neural_desktop;
-}
-bool SetConfiguredAssocSentenceNeuralDesktop(bool enabled)
-{
-    if (!WriteConfiguredValue("association", "sentence_neural_desktop", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_neural_desktop = enabled; });
-    return true;
-}
-
-bool GetConfiguredAssocSentenceNeuralKeyboard()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_neural_keyboard;
-}
-bool SetConfiguredAssocSentenceNeuralKeyboard(bool enabled)
-{
-    if (!WriteConfiguredValue("association", "sentence_neural_keyboard", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_neural_keyboard = enabled; });
-    return true;
-}
-
-// octagram 语法模型总开关。开启时解码期叠加字级搭配分，并在 n-best 上重排出整句来源行
-// （标签由模型包自带：万象〔万象〕、八股文〔八股〕、白霜〔墨奇〕）。引擎侧加成没有独立
-// 开关——它由 collocation_model 非空隐含开启，所以单个键就够。
-bool GetConfiguredAssocSentenceCollocationEnabled()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_enabled;
-}
-bool SetConfiguredAssocSentenceCollocationEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("association", "sentence_collocation_enabled", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_collocation_enabled = enabled; });
-    return true;
-}
-
-std::string GetConfiguredAssocSentenceCollocationModel()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_model;
-}
-
-// 激活某个 octagram 模型包（单选）。空串 = 未选择任何模型（整句加成关闭），设置页单选
-// 其他包时写入该包 id。写入经配置三重传导到 Server，下一次击键 ApplyConfiguration 即
-// 生效，无需重启。
-bool SetConfiguredAssocSentenceCollocationModel(const std::string &model_id)
-{
-    if (!WriteConfiguredValue("association", "sentence_collocation_model", EscapeTomlBasicString(model_id)))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([&model_id](ImeConfigSnapshot &s) { s.assoc_sentence_collocation_model = model_id; });
-    return true;
-}
-
-double GetConfiguredAssocSentenceCollocationWeight()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_weight;
-}
-
-int GetConfiguredAssocSentenceCollocationMaxLength()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_max_length;
-}
-
-int GetConfiguredAssocSentenceCollocationMinLength()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_min_length;
-}
-
-double GetConfiguredAssocSentenceCollocationPenalty()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_penalty;
-}
-
-double GetConfiguredAssocSentenceCollocationNonPenalty()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_non_penalty;
-}
-
-double GetConfiguredAssocSentenceCollocationWeakPenalty()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_weak_penalty;
-}
-
-double GetConfiguredAssocSentenceCollocationRearPenalty()
-{
-    return CurrentConfigSnapshot()->assoc_sentence_collocation_rear_penalty;
-}
-
 bool GetConfiguredAssocSentenceShowNextOnDuplicate()
 {
     return CurrentConfigSnapshot()->assoc_sentence_show_next_on_duplicate;
 }
+
 bool SetConfiguredAssocSentenceShowNextOnDuplicate(bool enabled)
 {
     if (!WriteConfiguredValue("association", "sentence_show_next_on_duplicate", enabled ? "true" : "false"))
@@ -380,6 +176,7 @@ bool GetConfiguredAssocSentenceSourceBadge()
 {
     return CurrentConfigSnapshot()->assoc_sentence_source_badge;
 }
+
 bool SetConfiguredAssocSentenceSourceBadge(bool enabled)
 {
     if (!WriteConfiguredValue("association", "sentence_source_badge", enabled ? "true" : "false"))
@@ -387,269 +184,6 @@ bool SetConfiguredAssocSentenceSourceBadge(bool enabled)
         return false;
     }
     UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.assoc_sentence_source_badge = enabled; });
-    return true;
-}
-
-bool GetConfiguredRadicalModeEnabled()
-{
-    return CurrentConfigSnapshot()->radical_mode_enabled;
-}
-
-bool SetConfiguredRadicalModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "radical_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.radical_mode_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredQuickPhraseEnabled()
-{
-    return CurrentConfigSnapshot()->quick_phrase_enabled;
-}
-
-bool SetConfiguredQuickPhraseEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "quick_phrase", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quick_phrase_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredQuickPhraseCandidatesEnabled()
-{
-    return CurrentConfigSnapshot()->quick_phrase_candidates_enabled;
-}
-
-bool SetConfiguredQuickPhraseCandidatesEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "quick_phrase_candidates", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quick_phrase_candidates_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredQuickPhraseFrequencyEnabled()
-{
-    return CurrentConfigSnapshot()->quick_phrase_frequency_enabled;
-}
-
-bool SetConfiguredQuickPhraseFrequencyEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "quick_phrase_frequency", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.quick_phrase_frequency_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredMixedCandidatesEnabled()
-{
-    return CurrentConfigSnapshot()->mixed_candidates_enabled;
-}
-
-bool SetConfiguredMixedCandidatesEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "mixed_candidates", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.mixed_candidates_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredDateTimeCandidatesEnabled()
-{
-    return CurrentConfigSnapshot()->date_time_candidates_enabled;
-}
-
-bool SetConfiguredDateTimeCandidatesEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "date_time_candidates", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.date_time_candidates_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredDateTimeMenuEnabled()
-{
-    return CurrentConfigSnapshot()->date_time_menu_enabled;
-}
-
-bool SetConfiguredDateTimeMenuEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "date_time_menu", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.date_time_menu_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredDateTimeModeEnabled()
-{
-    return CurrentConfigSnapshot()->date_time_mode_enabled;
-}
-
-bool SetConfiguredDateTimeModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "date_time_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.date_time_mode_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredEmojiModeEnabled()
-{
-    return CurrentConfigSnapshot()->emoji_mode_enabled;
-}
-
-bool SetConfiguredEmojiModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "emoji_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.emoji_mode_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredKaomojiModeEnabled()
-{
-    return CurrentConfigSnapshot()->kaomoji_mode_enabled;
-}
-
-bool SetConfiguredKaomojiModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "kaomoji_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.kaomoji_mode_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredSymbolModeEnabled()
-{
-    return CurrentConfigSnapshot()->symbol_mode_enabled;
-}
-
-bool SetConfiguredSymbolModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "symbol_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.symbol_mode_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredJianpinModeEnabled()
-{
-    return CurrentConfigSnapshot()->jianpin_mode_enabled;
-}
-
-bool SetConfiguredJianpinModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "jianpin_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.jianpin_mode_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredYModeEnabled()
-{
-    return CurrentConfigSnapshot()->y_mode_enabled;
-}
-
-bool SetConfiguredYModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "y_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.y_mode_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredRModeEnabled()
-{
-    return CurrentConfigSnapshot()->r_mode_enabled;
-}
-
-bool SetConfiguredRModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "r_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.r_mode_enabled = enabled; });
-    return true;
-}
-
-bool GetConfiguredVModeEnabled()
-{
-    return CurrentConfigSnapshot()->v_mode_enabled;
-}
-
-bool SetConfiguredVModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "v_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.v_mode_enabled = enabled; });
-    return true;
-}
-
-std::wstring FormatVModeWorkerPayload()
-{
-    using FanyImeVModeInput::Trigger;
-    // 日语模式下当前方案是 JapaneseRomaji，自然落到 Off。
-    // 五笔与双拼同款：只认大写 V。小写 v 是合法码字，v+数字现状是「码 v 选第 N 个候选」，
-    // 大小写都认会把它变成 V 模式，破坏选词。
-    const auto snapshot = CurrentConfigSnapshot();
-    const SchemeType scheme = GetActiveInputMode() == "japanese" ? SchemeType::JapaneseRomaji : snapshot->input_scheme;
-    const Trigger trigger = !snapshot->v_mode_enabled         ? Trigger::Off
-                            : scheme == SchemeType::Quanpin   ? Trigger::AnyCase
-                            : scheme == SchemeType::Shuangpin ? Trigger::UppercaseOnly
-                            : scheme == SchemeType::Wubi      ? Trigger::UppercaseOnly
-                                                              : Trigger::Off;
-    return std::wstring(1, FanyImeVModeInput::PayloadFromTrigger(trigger));
-}
-
-bool GetConfiguredClipboardHistoryEnabled()
-{
-    return CurrentConfigSnapshot()->clipboard_history_enabled;
-}
-
-bool SetConfiguredClipboardHistoryEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "clipboard_history", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    bool was_enabled = false;
-    UpdateConfigSnapshot([enabled, &was_enabled](ImeConfigSnapshot &s) {
-        was_enabled = s.clipboard_history_enabled;
-        s.clipboard_history_enabled = enabled;
-    });
-    if (was_enabled && !enabled)
-        ClipboardHistory::Clear();
-    ClipboardMonitor::Sync(enabled);
     return true;
 }
 

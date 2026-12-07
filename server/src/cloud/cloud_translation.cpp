@@ -1,12 +1,9 @@
 #include "cloud_translation.h"
 
-#include "config/ime_config.h"
 #include "ai_translation.h"
-#include "custom_translation.h"
-#include "niutrans_translation.h"
-#include "tencent_tmt.h"
-#include "translation_gloss.h"
+#include "config/ime_config.h"
 #include "engine/english/english_dictionary.h"
+#include "translation_gloss.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -17,7 +14,7 @@
 
 namespace
 {
-// Wait until the candidate window has been idle for 500ms before a TMT request.
+// Wait until the candidate window has been idle for 500ms before a translation request.
 constexpr auto kIdleDelay = std::chrono::milliseconds(500);
 constexpr size_t kMaxSourceChars = 40;
 constexpr size_t kMaxCacheEntries = 4096;
@@ -35,8 +32,6 @@ CloudTranslation::ApplyCallback g_callback;
 
 std::unordered_map<std::string, std::string> g_cache;
 
-// 提供方对超时、限流、凭据错误和「没有译文」都只回空串，分不清哪次值得马上重试，所以失败项
-// 按次数退避：网络恢复后很快能补上，持续失败的词也不会每次刷新候选都被重发、挤占批次预算。
 struct FailureBackoff
 {
     unsigned failures = 0;
@@ -46,44 +41,12 @@ std::unordered_map<std::string, FailureBackoff> g_failures;
 
 std::string TargetLanguage(const TranslationConfig &config)
 {
-    const auto &language = config.tencent.target_language;
-    return language.empty() ? "en" : language;
-}
-
-enum class Provider
-{
-    Tencent,
-    Custom,
-    NiuTrans,
-    Ai,
-};
-
-// 当前生效的提供方由 [translation].provider 单一决定，服务端与页面不再各写一份优先级。
-Provider ActiveProvider(const TranslationConfig &config)
-{
-    if (config.provider == "ai")
-        return Provider::Ai;
-    if (config.provider == "niutrans")
-        return Provider::NiuTrans;
-    if (config.provider == "custom")
-        return Provider::Custom;
-    return Provider::Tencent;
+    return config.target_language.empty() ? "en" : config.target_language;
 }
 
 std::string ProviderScope(const TranslationConfig &config)
 {
-    switch (ActiveProvider(config))
-    {
-    case Provider::Ai:
-        return "ai:" + config.ai.provider + ":" + config.ai.endpoint + ":" + config.ai.model;
-    case Provider::NiuTrans:
-        return "niutrans:" + config.niutrans.app_id;
-    case Provider::Custom:
-        return "custom:" + config.custom.endpoint;
-    case Provider::Tencent:
-    default:
-        return "tencent";
-    }
+    return "ai:" + config.ai.provider + ":" + config.ai.endpoint + ":" + config.ai.model;
 }
 
 std::string Identity(const EnglishIme::TranslationQuery &query, const std::string &target_language,
@@ -122,64 +85,11 @@ void RememberFailure(const std::string &identity)
     entry.retry_at = std::chrono::steady_clock::now() + CloudTranslation::FailureRetryDelay(++entry.failures);
 }
 
-TencentTmt::Credentials ResolveCredentials(const TencentTmtConfig &config)
+std::optional<AiTranslation::Config> ResolveActiveProvider(const TranslationConfig &config)
 {
-    TencentTmt::Credentials credentials;
-    // provider 由设置页明确选成腾讯云时，加载配置会把 enabled 置为 true；只是从旧布尔推导出
-    // 腾讯云的配置仍要求 enabled，和旧版一样，不会因为升级就开始向腾讯云发送候选词。
-    if (!config.enabled)
-        return credentials;
-    credentials.region = config.region.empty() ? "ap-guangzhou" : config.region;
-    credentials.secret_id = CloudTranslation::TrimSecret(config.secret_id);
-    credentials.secret_key = CloudTranslation::TrimSecret(config.secret_key);
-    if (!CloudTranslation::IsUsableSecret(credentials.secret_id) ||
-        !CloudTranslation::IsUsableSecret(credentials.secret_key))
-        return {};
-    return credentials;
-}
-
-// 一个任务只需要当前生效提供方的配置，其余提供方保持空。
-struct ResolvedProvider
-{
-    Provider provider = Provider::Tencent;
-    TencentTmt::Credentials tencent;
-    CustomTranslation::Config custom;
-    NiuTransTranslation::Config niutrans;
-    AiTranslation::Config ai;
-};
-
-std::optional<ResolvedProvider> ResolveActiveProvider(const TranslationConfig &config)
-{
-    ResolvedProvider resolved;
-    resolved.provider = ActiveProvider(config);
-    switch (resolved.provider)
-    {
-    case Provider::Ai:
-        // 复用 AI 辅助当前服务商的接口地址、Token 与模型，与 ai_assistant.enabled 解耦：
-        // 用户可能只想用翻译、不开 AI 联想。
-        resolved.ai = AiTranslation::FromConfiguredTranslation(config);
-        if (!AiTranslation::IsUsableConfig(resolved.ai))
-            return std::nullopt;
-        break;
-    case Provider::NiuTrans:
-        resolved.niutrans = {CloudTranslation::TrimSecret(config.niutrans.app_id),
-                             CloudTranslation::TrimSecret(config.niutrans.apikey)};
-        if (!NiuTransTranslation::IsUsableConfig(resolved.niutrans))
-            return std::nullopt;
-        break;
-    case Provider::Custom:
-        resolved.custom = {CloudTranslation::TrimSecret(config.custom.endpoint),
-                           CloudTranslation::TrimSecret(config.custom.api_key)};
-        if (!CustomTranslation::IsSupportedEndpoint(resolved.custom.endpoint))
-            return std::nullopt;
-        break;
-    case Provider::Tencent:
-    default:
-        resolved.tencent = ResolveCredentials(config.tencent);
-        if (!CloudTranslation::IsUsableSecret(resolved.tencent.secret_id))
-            return std::nullopt;
-        break;
-    }
+    AiTranslation::Config resolved = AiTranslation::FromConfiguredTranslation(config);
+    if (!AiTranslation::IsUsableConfig(resolved))
+        return std::nullopt;
     return resolved;
 }
 
@@ -189,7 +99,7 @@ void PersistGloss(const EnglishIme::TranslationQuery &query, const std::string &
     // english.db is language-specific. Other target languages remain in the
     // in-memory cloud cache only.
     const auto config = GetConfiguredTranslation();
-    if (config->provider == "ai" && config->ai.provider == "local")
+    if (config->ai.provider == "local")
         return;
     if (target_language != "en" || g_db_path.empty() || !CloudTranslation::ShouldPersistGloss(query.key, gloss))
         return;
@@ -203,7 +113,6 @@ void ApplyTranslatedGroup(const std::vector<EnglishIme::TranslationQuery> &group
 {
     for (size_t i = 0; i < group.size(); ++i)
     {
-        // 结果数组比请求短，说明提供方的批次预算先用完了，后面的词根本没有发出，不算失败。
         if (i >= translated.size())
             break;
         const std::string identity = Identity(group[i], target_language, provider_scope);
@@ -219,25 +128,7 @@ void ApplyTranslatedGroup(const std::vector<EnglishIme::TranslationQuery> &group
     }
 }
 
-std::vector<std::string> TranslateWithProvider(const ResolvedProvider &resolved, const std::vector<std::string> &texts,
-                                               const std::string &source, const std::string &target)
-{
-    const auto cancelled = [] { return !g_running.load(std::memory_order_acquire); };
-    switch (resolved.provider)
-    {
-    case Provider::Ai:
-        return AiTranslation::TextTranslateBatch(resolved.ai, texts, source, target, cancelled);
-    case Provider::NiuTrans:
-        return NiuTransTranslation::TextTranslateBatch(resolved.niutrans, texts, source, target, cancelled);
-    case Provider::Custom:
-        return CustomTranslation::TextTranslateBatch(resolved.custom, texts, source, target, cancelled);
-    case Provider::Tencent:
-    default:
-        return TencentTmt::TextTranslateBatch(resolved.tencent, texts, source, target, cancelled);
-    }
-}
-
-void TranslateGroup(const ResolvedProvider &resolved, const std::vector<EnglishIme::TranslationQuery> &group,
+void TranslateGroup(const AiTranslation::Config &resolved, const std::vector<EnglishIme::TranslationQuery> &group,
                     const std::string &source, const std::string &target, const std::string &target_language,
                     const std::string &provider_scope, std::vector<EnglishIme::TranslationResult> &out)
 {
@@ -245,7 +136,8 @@ void TranslateGroup(const ResolvedProvider &resolved, const std::vector<EnglishI
     texts.reserve(group.size());
     for (const auto &query : group)
         texts.push_back(query.key);
-    const auto translated = TranslateWithProvider(resolved, texts, source, target);
+    const auto cancelled = [] { return !g_running.load(std::memory_order_acquire); };
+    const auto translated = AiTranslation::TextTranslateBatch(resolved, texts, source, target, cancelled);
     ApplyTranslatedGroup(group, translated, target_language, provider_scope, out);
 }
 
@@ -300,10 +192,6 @@ void WorkerLoop()
                 const auto cached = g_cache.find(identity);
                 if (cached != g_cache.end())
                 {
-                    // A previous request may have finished after its candidate
-                    // generation became stale. Its result is still valid for
-                    // this language, so publish it to the current generation
-                    // instead of silently skipping it.
                     results.push_back({query.key, query.direction, cached->second});
                     continue;
                 }

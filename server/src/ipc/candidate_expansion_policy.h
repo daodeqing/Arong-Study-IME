@@ -15,19 +15,7 @@ namespace FanyImeIpc
 // 这些来源只活在界面列表里，会话扩展重建不出来。
 inline bool IsUiOnlyCandidateSource(CandidateSource source)
 {
-    switch (source)
-    {
-    case CandidateSource::CloudSuggestion:
-    case CandidateSource::AiSuggestion:
-    case CandidateSource::EnglishDictionary:
-    case CandidateSource::Emoji:
-    case CandidateSource::Kaomoji:
-    case CandidateSource::Symbol:
-    case CandidateSource::DateTime:
-        return true;
-    default:
-        return false;
-    }
+    return source == CandidateSource::EnglishDictionary;
 }
 
 // Session expansion rebuilds local candidates; asynchronous results only live in the UI list.

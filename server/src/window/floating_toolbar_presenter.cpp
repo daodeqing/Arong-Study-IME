@@ -70,17 +70,12 @@ struct ToolbarIcon
     const wchar_t *fallbackText;
 };
 
-constexpr ToolbarIcon kIconJa = {0xE7DE, L"日"};
 constexpr ToolbarIcon kIconCn = {0xE982, L"中"};
 constexpr ToolbarIcon kIconEn = {0xE983, L"英"};
 constexpr ToolbarIcon kIconHalfWidth = {0xEC46, L"半"};
 constexpr ToolbarIcon kIconFullWidth = {0xF138, L"全"};
 constexpr ToolbarIcon kIconPuncEn = {0xF110, L","};
 constexpr ToolbarIcon kIconPuncCn = {0xF111, L"。"};
-constexpr ToolbarIcon kIconSimplified = {0xE88D, L"简"};
-constexpr ToolbarIcon kIconTraditional = {0xE88C, L"繁"};
-constexpr ToolbarIcon kIconEmoji = {0xE76E, L"表"};
-constexpr ToolbarIcon kIconKeyboard = {0xE765, L"键"};
 constexpr ToolbarIcon kIconSettings = {0xE713, L"设"};
 constexpr ToolbarIcon kIconMinimize = {0xE921, L"−"};
 
@@ -102,12 +97,6 @@ class ToolbarIconButton : public msimeui::Visual
     {
         switch (glyph_)
         {
-        case 0xE76E:
-            svg_ = ProductIcons::Emoji;
-            break;
-        case 0xE765:
-            svg_ = ProductIcons::ScreenKeyboard;
-            break;
         case 0xE713:
             svg_ = ProductIcons::Settings;
             break;
@@ -417,7 +406,6 @@ struct FloatingToolbarPresenter::Impl
     int punctuation = 1;
     int englishInputMode = 0;
     int capsLock = 0;
-    int japaneseInputMode = 0;
 };
 
 FloatingToolbarPresenter::FloatingToolbarPresenter() = default;
@@ -447,7 +435,6 @@ bool FloatingToolbarPresenter::Bind(HWND hwnd)
     impl_->window->AdoptExistingHwnd(hwnd);
     impl_->window->SetStealFocusOnClick(false);
     bound_ = impl_->resources.EnsureForComposition(hwnd);
-    impl_->japaneseInputMode = GetActiveInputMode() == "japanese" ? 1 : 0;
     ApplyTheme();
     FTB_DIAG_LOGF(L"ftb-d2d bind hwnd={:#x} composition={}", reinterpret_cast<uintptr_t>(hwnd), bound_ ? 1 : 0);
     return bound_;
@@ -523,10 +510,6 @@ void FloatingToolbarPresenter::RebuildScene()
         {
             addText(L"En", true, []() { FanyNamedPipe::EnqueueExitEnglishInputModeTask(); });
         }
-        else if (impl_->japaneseInputMode == 1)
-        {
-            addGlyph(kIconJa, []() { FanyNamedPipe::EnqueueToolbarLanguageToggleTask(true); });
-        }
         else
         {
             addGlyph(kIconCn, []() { FanyNamedPipe::EnqueueToolbarLanguageToggleTask(true); });
@@ -558,22 +541,6 @@ void FloatingToolbarPresenter::RebuildScene()
                 addGlyph(kIconPuncEn,
                          []() { SendWorker(Global::DataFromServerMsgTypeToTsfWorkerThread::SwitchToPuncCn); });
             }
-        }
-        if (items.character_set)
-        {
-            const bool traditional = GetConfiguredCharacterSet() == "traditional";
-            addGlyph(traditional ? kIconTraditional : kIconSimplified, []() {
-                const std::string next = GetConfiguredCharacterSet() == "traditional" ? "simplified" : "traditional";
-                SetConfiguredCharacterSet(next);
-            });
-        }
-        if (items.emoji)
-        {
-            addGlyph(kIconEmoji, []() { OpenEmojiPanelApplication(); });
-        }
-        if (items.screen_keyboard)
-        {
-            addGlyph(kIconKeyboard, []() { OpenKeyboardPanelApplication(); });
         }
         if (items.settings)
         {
@@ -772,7 +739,7 @@ RECT FloatingToolbarPresenter::ShadowInsetsPx(int hostWidthPx, int hostHeightPx,
 }
 
 void FloatingToolbarPresenter::SyncUi(int cnEn, int doubleSingleByte, int punctuation, int englishInputMode,
-                                      int capsLock, int japaneseInputMode)
+                                      int capsLock)
 {
     if (!impl_)
     {
@@ -783,7 +750,6 @@ void FloatingToolbarPresenter::SyncUi(int cnEn, int doubleSingleByte, int punctu
     impl_->punctuation = punctuation;
     impl_->englishInputMode = englishInputMode;
     impl_->capsLock = capsLock;
-    impl_->japaneseInputMode = japaneseInputMode;
     if (!bound_)
     {
         return;

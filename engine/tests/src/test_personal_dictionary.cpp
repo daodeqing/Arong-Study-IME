@@ -92,35 +92,7 @@ void run()
     PersonalDictionaryEntry quick{PersonalDictionaryKind::QuickPhrase, "test1", "fixture\nsecond line", 12345};
     for (auto entry : {wubi, english, quick})
         require(edit_personal_dictionary(paths, std::nullopt, entry).success, "Non-pinyin add failed");
-    require(has(paths, "wq", "拟好", SchemeType::Wubi), "Wubi entry is missing");
     require(has(paths, "metasequoia", "Metasequoia", SchemeType::Quanpin, true), "English entry is missing");
-    {
-        SessionOptions options;
-        options.paths = paths;
-        options.local_modes.quick_phrase = true;
-        Session session(options);
-        session.character('K', true);
-        for (char ch : quick.key)
-            session.character(ch);
-        const auto snapshot = session.snapshot();
-        require(std::any_of(snapshot.candidates.begin(), snapshot.candidates.end(),
-                            [&](const auto &candidate) { return candidate.word == quick.value; }),
-                "Quick phrase is missing from the local input mode");
-    }
-    {
-        // 快捷短语按编码精确匹配、混在普通候选首位。
-        PersonalDictionaryEntry letters{PersonalDictionaryKind::QuickPhrase, "qpfixture", "letters phrase", 10};
-        require(edit_personal_dictionary(paths, std::nullopt, letters).success, "Quick phrase add failed");
-        SessionOptions options;
-        options.paths = paths;
-        Session session(options);
-        for (char ch : letters.key)
-            session.character(ch);
-        const auto snapshot = session.snapshot();
-        require(!snapshot.candidates.empty() && snapshot.candidates.front().word == letters.value,
-                "Quick phrase is not mixed first into the candidate list");
-        require(edit_personal_dictionary(paths, letters, std::nullopt).success, "Quick phrase delete failed");
-    }
     // Moving between dictionaries must commit the old tombstone and new candidate together.
     PersonalDictionaryEntry moved{PersonalDictionaryKind::English, "fixtureword", "FixtureWord", quick.weight};
     require(edit_personal_dictionary(paths, quick, moved).success &&
@@ -177,7 +149,6 @@ void run()
     require(edit_personal_dictionary(paths, changed, std::nullopt).success, "Removal failed");
     auto upgraded = prepare_runtime_paths(resources, paths.user_data, paths.cache, "second");
     require(!has(upgraded, "nihao", "你好") && !has(upgraded, "nihao", "拟好") &&
-                has(upgraded, "wq", "拟好", SchemeType::Wubi) &&
                 has(upgraded, "metasequoia", "Metasequoia", SchemeType::Quanpin, true),
             "Personal edits did not survive dictionary upgrade");
     require(edit_personal_dictionary(upgraded, pinyin, changed, "edit-1").success && !has(upgraded, "nihao", "你好"),

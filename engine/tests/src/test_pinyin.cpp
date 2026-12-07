@@ -53,11 +53,9 @@ class ScopedLocalAppDataOverride
         fs::remove_all(root_);
         fs::create_directories(app_dir_);
 
-        // msime.db 是回归断言的主体，缺失即环境不完整。其余几个都不是硬依赖：
-        // dict_pinyin.dat 随安装包发布，user_dict.dat 是可写用户文件、由引擎自建，
-        // 两者缺失时 PinyinDecoder::sentence 直接返回空串；sc.lm 缺失则退回启发式
-        // 打分，整句候选只是变差、不会消失。所以这里仅在源目录存在时才拷贝。
-        for (const auto &file_name : {"msime.db", "dict_pinyin.dat", "user_dict.dat", "sc.lm"})
+        // msime.db 是回归断言的主体，缺失即环境不完整。sc.lm 缺失则退回启发式
+        // 打分，整句候选只是变差、不会消失，所以仅在源目录存在时才拷贝。
+        for (const auto &file_name : {"msime.db", "sc.lm"})
         {
             const fs::path source = source_dir / file_name;
             const fs::path target = app_dir_ / file_name;
@@ -466,42 +464,6 @@ void test_quanpin_four_syllable_alternative_segmentation()
     expect(found != nullptr, "Expected '简明扼要' among the candidates for 'jianmingeyao'.");
 }
 
-// 两条整句来源的相对次序：词格（Generated，kenlm 打分）必须排在 Google 解码器
-// （Fallback）之前。merge_lattice_candidates 自己的插入点已经由上面的表驱动用例
-// 覆盖，但词典层曾经在合并之后又把 Fallback 提回首位，那一步没有任何测试盯着，
-// 换掉打分模型之后才发现次序是反的。这里断的是词典层的最终结果。
-//
-// 不写死具体句子：词格出什么取决于 msime.db 和 sc.lm，钉死了会随词库更新而碎。
-// 断的是相对位置，且只在两条来源都真的出现时才断。
-void test_quanpin_lattice_precedes_google_fallback()
-{
-    QuanpinDictionary dictionary;
-
-    fmt::println("==== Quanpin Lattice Precedes Google Fallback ====");
-    bool observed = false;
-    for (const auto *query : {"nihaoshijie", "jintiantianqizhenhao", "womenyiqiquchifan"})
-    {
-        const auto result = dictionary.query(query);
-        const auto generated = std::find_if(result.begin(), result.end(), [](const WordItem &item) {
-            return item.source == CandidateSource::Generated;
-        });
-        const auto fallback = std::find_if(result.begin(), result.end(), [](const WordItem &item) {
-            return item.source == CandidateSource::Fallback;
-        });
-        if (generated == result.end() || fallback == result.end())
-            continue;
-        observed = true;
-        expect(generated < fallback,
-               fmt::format("Expected the lattice sentence ahead of the Google fallback for '{}', got '{}' before '{}'",
-                           query, fallback->word, generated->word));
-    }
-    if (!observed)
-    {
-        // sc.lm 或 dict_pinyin.dat 不在数据目录里时两条来源凑不齐，与其他用例一样优雅跳过。
-        fmt::println("Skipped: no query produced both a lattice and a Google fallback sentence.");
-    }
-}
-
 // 多音字的生僻读音不能被词格整句选中。词库里「卷」带一行 gun、「而」带一行
 // neng，权重都是 0；kenlm 只看汉字，这两个字它见得多，于是 gun'qi 出过「卷七」、
 // neng'fa'sheng 出过「而发生」。WordLatticeOptions::reading_prior 按读音占比补上
@@ -708,24 +670,6 @@ void test_word_lattice()
 
     {
         std::unordered_map<std::string, std::vector<LatticeLexeme>> table;
-        table["gao"] = {{"gao", "高", 12000}};
-        table["tan"] = {{"tan", "碳", 4000}, {"tan", "谈", 9000}};
-        table["gang"] = {{"gang", "钢", 5000}, {"gang", "刚", 9000}};
-        table["nie"] = {{"nie", "镊", 3000}};
-        table["zi"] = {{"zi", "子", 9000}};
-        table["tan'gang"] = {{"tan'gang", "碳钢", 16000}};
-        table["nie'zi"] = {{"nie'zi", "镊子", 18000}};
-        std::vector<WordItem> candidates;
-        candidates.emplace_back("gktjghnxzi", "高谈刚捏子", 1, CandidateSource::Fallback);
-        quanpin::merge_lattice_candidates(candidates, {"gao", "tan", "gang", "nie", "zi"},
-                                          make_table_lattice_lookup(table), "gktjghnxzi");
-        expect(candidates.front().word == "高碳钢镊子",
-               fmt::format("Expected lattice 高碳钢镊子 ahead of Fallback, got '{}'", candidates.front().word));
-        expect(find_candidate(candidates, "高谈刚捏子") != nullptr, "Expected Fallback 高谈刚捏子 to remain.");
-    }
-
-    {
-        std::unordered_map<std::string, std::vector<LatticeLexeme>> table;
         table["xing"] = {{"xing", "性", 8000}};
         table["neng"] = {{"neng", "能", 8000}};
         table["hen"] = {{"hen", "很", 20000}, {"hen", "狠", 3000}};
@@ -811,53 +755,6 @@ void test_word_lattice()
         std::vector<WordItem> alone;
         quanpin::merge_lattice_candidates(alone, {"ni", "hao"}, make_table_lattice_lookup(table), "ni'hao");
         expect(alone.size() == 1, fmt::format("Expected a single lattice sentence, got {}", alone.size()));
-
-        // 重排器把第二条顶到首位：两条首选都要留下，重排的在前。
-        std::vector<WordItem> reranked;
-        quanpin::merge_lattice_candidates(
-            reranked, {"ni", "hao"}, make_table_lattice_lookup(table), "ni'hao", {},
-            [](std::vector<quanpin::LatticePath> &paths) {
-                if (paths.size() >= 2)
-                    std::swap(paths[0], paths[1]);
-                return true;
-            },
-            CandidateSource::NeuralDesktop);
-        expect(reranked.size() == 2,
-               fmt::format("Expected the reranker's pick and the lattice's, got {}", reranked.size()));
-        if (reranked.size() == 2 && alone.size() == 1)
-        {
-            expect(reranked.front().word != alone.front().word && reranked[1].word == alone.front().word,
-                   "Expected the reranked pick first and the lattice's own pick behind it.");
-            // 来源要分得开：候选框据此标注是谁挑的。
-            expect(reranked.front().source == CandidateSource::NeuralDesktop &&
-                       reranked[1].source == CandidateSource::Generated,
-                   "Expected the reranker's pick tagged with its own source and the lattice's with Generated.");
-        }
-
-        // 重排器同意词格的排序时不该凭空多出一行。行保持词格来源（Generated）：
-        // include_lattice_best=true 时词格首选永远是 Generated，见 word_lattice.h 单重排器
-        // 契约——被其他来源认可的三元首选只是提前，来源仍记在词格上。历史意图曾是
-        // 「模型看过并认可了它，来源记在重排那边」，但 merge 的实现与头文件契约都是词格
-        // 来源；以实现为准，若要恢复「认可即署名」需要先改 merge。
-        std::vector<WordItem> agreed;
-        quanpin::merge_lattice_candidates(
-            agreed, {"ni", "hao"}, make_table_lattice_lookup(table), "ni'hao", {},
-            [](std::vector<quanpin::LatticePath> &) { return true; }, CandidateSource::NeuralDesktop);
-        expect(agreed.size() == 1,
-               fmt::format("A reranker that agrees should add no extra row, got {}", agreed.size()));
-        if (agreed.size() == 1 && alone.size() == 1)
-        {
-            expect(agreed.front().word == alone.front().word && agreed.front().source == CandidateSource::Generated,
-                   "A trigram pick the reranker agreed with should keep the lattice's own source.");
-        }
-
-        // 弃权（模型没加载、后台还没算完）时重排器不参与共识，这一行同样只记在词格上。
-        std::vector<WordItem> declined;
-        quanpin::merge_lattice_candidates(
-            declined, {"ni", "hao"}, make_table_lattice_lookup(table), "ni'hao", {},
-            [](std::vector<quanpin::LatticePath> &) { return false; }, CandidateSource::NeuralDesktop);
-        expect(declined.size() == 1 && declined.front().source == CandidateSource::Generated,
-               "A reranker that declined must leave the row credited to the lattice.");
     }
 
     {
@@ -1553,12 +1450,8 @@ void test_quanpin_autocorrect_display()
     const fs::path session_dir = fs::temp_directory_path() / "msime-quanpin-autocorrect-display-session";
     std::error_code cleanup_ec;
     fs::remove_all(session_dir, cleanup_ec);
-    fs::create_directories(session_dir / "helpcodes");
+    fs::create_directories(session_dir);
     fs::copy_file(db_path, session_dir / "msime.db", fs::copy_options::overwrite_existing);
-    {
-        std::ofstream helpcodes(session_dir / "helpcodes" / "helpcode.txt");
-        helpcodes << "你=ab\n";
-    }
     metasequoia::RuntimePaths paths;
     paths.resources = session_dir;
     paths.user_data = session_dir;
@@ -1566,7 +1459,7 @@ void test_quanpin_autocorrect_display()
     paths.dictionaries = session_dir;
 
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "sahng");
         expect(session.get_pinyin_segmentation_with_cases() == "sahng",
                "The preedit must show the typed letters, not the alias rewrite (AC7).");
@@ -1575,7 +1468,7 @@ void test_quanpin_autocorrect_display()
                "The first candidate for 'sahng' must be the corrected 上 with corrected_from.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "sahnghao");
         expect(session.get_pinyin_segmentation_with_cases() == "sahng'hao",
                "The preedit must keep the typed letters and re-separate at the cut positions.");
@@ -1584,7 +1477,7 @@ void test_quanpin_autocorrect_display()
                "The full-length candidate for 'sahnghao' must be marked.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         session.set_pinyin_sequence("sahng");
         session.set_pinyin_sequence_with_cases("saHng");
         session.recompute_candidates();
@@ -1594,7 +1487,7 @@ void test_quanpin_autocorrect_display()
                "Marking for cased input must carry the folded typed letters.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "shabg");
         expect(session.get_pinyin_segmentation_with_cases() == "shabg",
                "A BFS-corrected input with untouched letters must redraw separators from the raw spans.");
@@ -1603,27 +1496,27 @@ void test_quanpin_autocorrect_display()
                "The BFS-corrected candidate for 'shabg' must be marked.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, none, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, none, true, true, paths);
         type_display_session(session, "shabg");
         expect(session.get_pinyin_segmentation_with_cases() == "sha'b'g",
                "With both switches off the legacy greedy separators must stay.");
         expect(count_marked(session.candidates()) == 0, "No corrected candidate exists with both switches off.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, none, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, none, true, true, paths);
         type_display_session(session, "sahng");
         expect(session.get_pinyin_segmentation_with_cases() == "sahng",
                "Even with both switches off the alias rewrite must be undone in the preedit.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, transposition_only, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, transposition_only, true, true, paths);
         type_display_session(session, "sahng");
         expect(!session.candidates().empty() && session.candidates().front().word == "上" &&
                    session.candidates().front().corrected_from == "sahng",
                "Transposition-only must correct 'sahng' end to end (AC2, mask must survive the session).");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, neighbor_only, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, neighbor_only, true, true, paths);
         type_display_session(session, "shabg");
         expect(!session.candidates().empty() && session.candidates().front().word == "上" &&
                    session.candidates().front().corrected_from == "shabg",
@@ -1634,7 +1527,7 @@ void test_quanpin_autocorrect_display()
     {
         // 空基础切分的丢声母错拼（jian -> ian）：会话层同样要走到纠错候选，
         // 预编辑按不等长切分的 raw 区间重绘分隔（ian'du）。
-        metasequoia::InputSession session(SchemeType::Quanpin, all, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, all, true, true, paths);
         type_display_session(session, "iandu");
         expect(session.get_pinyin_segmentation_with_cases() == "ian'du",
                "A dropped initial must redraw separators from the raw spans (ian'du).");
@@ -1643,13 +1536,13 @@ void test_quanpin_autocorrect_display()
                "An InputSession-level dropped initial must reach the corrected candidate.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, transposition_only, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, transposition_only, true, true, paths);
         type_display_session(session, "shabg");
         expect(count_marked(session.candidates()) == 0,
                "Transposition-only must not correct the neighbor case 'shabg' (AC3).");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, neighbor_only, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, neighbor_only, true, true, paths);
         type_display_session(session, "sahng");
         // 邻键开关关不掉别名层（现状基线），sahng 仍由别名层给出「上」并标记。
         expect(session.get_pinyin_segmentation_with_cases() == "sahng",
@@ -1659,34 +1552,34 @@ void test_quanpin_autocorrect_display()
                "Neighbor-only keeps the alias-layer baseline for 'sahng'.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "keneng");
         expect(session.get_pinyin_segmentation_with_cases() == "ke'neng",
                "A legal spelling must keep its exact preedit.");
         expect(count_marked(session.candidates()) == 0, "A legal spelling must produce no marks.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "xi'an");
         expect(session.get_pinyin_segmentation_with_cases() == "xi'an",
                "A manual delimiter input must keep its exact preedit.");
         expect(count_marked(session.candidates()) == 0, "A manual delimiter input must produce no marks.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "zheg");
         expect(session.get_pinyin_segmentation_with_cases() == "zhe'g",
                "The jianpin shape 'zheg' must keep its raw letters and separator.");
         expect(count_marked(session.candidates()) == 0, "The jianpin shape 'zheg' must produce no marks.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "wj");
         expect(session.get_pinyin_segmentation_with_cases() == "w'j", "Pure jianpin must keep its greedy preedit.");
         expect(count_marked(session.candidates()) == 0, "Pure jianpin must produce no marks (AC5).");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "nv");
         expect(session.get_pinyin_segmentation_with_cases() == "nv",
                "The u-umlaut spelling must keep its exact preedit.");
@@ -1698,7 +1591,7 @@ void test_quanpin_autocorrect_display()
         // 阶段 3：deletion 位随既有开关联动（design D2）后，显式三位 mask 下
         // zheg 的 preedit 必须仍走简拼守卫，不被漏字表重排为 zheng。
         const unsigned all_three = transposition_only | neighbor_only | quanpin::kAutocorrectDeletion;
-        metasequoia::InputSession session(SchemeType::Quanpin, all_three, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, all_three, true, true, paths);
         type_display_session(session, "zheg");
         expect(session.get_pinyin_segmentation_with_cases() == "zhe'g",
                "The jianpin guard must hold with the deletion bit enabled (phase 3).");
@@ -1708,7 +1601,7 @@ void test_quanpin_autocorrect_display()
     {
         // 阶段 3：漏字输入的 display —— 切分段携带不等长 raw span，rebuild 后
         // preedit 显示原始字母（无分隔，单段纠错）。
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type_display_session(session, "shng");
         expect(session.get_pinyin_segmentation_with_cases() == "shng",
                "A deletion-corrected input must show its typed letters in the preedit.");
@@ -1720,14 +1613,14 @@ void test_quanpin_autocorrect_display()
         // 阶段 3（design D2）：仅开 transposition 时请求布尔映射也带上 deletion
         // 位 —— "shng" 必须可纠（端到端行为断言：mask 是会话内部状态，以纠错
         // 生效为准）。
-        metasequoia::InputSession session(SchemeType::Quanpin, transposition_only, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, transposition_only, true, true, paths);
         type_display_session(session, "shng");
         expect(std::any_of(session.candidates().begin(), session.candidates().end(),
                            [](const WordItem &item) { return item.word == "上"; }),
                "Transposition-only must still enable the deletion reading of 'shng' (D2 linkage).");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, none, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, none, true, true, paths);
         type_display_session(session, "shng");
         // 门控按纠错标记验证：前缀查询可能以 'sh' 命中「上」，那与纠错无关；
         // 开关全关时不得存在任何带 corrected_from 的候选。
@@ -1740,7 +1633,7 @@ void test_quanpin_autocorrect_display()
         // 字母（无分隔，单段纠错），用中间误插 "sghang" 避开首尾简拼形状
         const unsigned all_four =
             transposition_only | neighbor_only | quanpin::kAutocorrectDeletion | quanpin::kAutocorrectInsertion;
-        metasequoia::InputSession session(SchemeType::Quanpin, all_four, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, all_four, true, true, paths);
         type_display_session(session, "sghang");
         expect(session.get_pinyin_segmentation_with_cases() == "sghang",
                "An insertion-corrected input must show its typed letters in the preedit.");
@@ -1751,7 +1644,7 @@ void test_quanpin_autocorrect_display()
     {
         // 阶段 4（design D4）：仅开 transposition 时请求布尔映射也带上 insertion
         // 位 —— "sghang" 必须可纠（端到端行为断言）
-        metasequoia::InputSession session(SchemeType::Quanpin, transposition_only, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, transposition_only, true, true, paths);
         type_display_session(session, "sghang");
         expect(std::any_of(session.candidates().begin(), session.candidates().end(),
                            [](const WordItem &item) { return item.word == "上"; }),
@@ -1762,7 +1655,7 @@ void test_quanpin_autocorrect_display()
         // 词典门在 BFS 之前拦截：preedit 保持 zhe'r，无任何纠错标记（AC2）。
         const unsigned all_four =
             transposition_only | neighbor_only | quanpin::kAutocorrectDeletion | quanpin::kAutocorrectInsertion;
-        metasequoia::InputSession session(SchemeType::Quanpin, all_four, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, all_four, true, true, paths);
         type_display_session(session, "zher");
         // 守卫拦下纠错后，preedit 保持方案层自身的贪心切分（zh + er），
         // 不重绘为 insertion 键的字母区间。
@@ -1772,7 +1665,7 @@ void test_quanpin_autocorrect_display()
                "The jianpin shape 'zher' must stay unmarked (insertion key inside the guard). ");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, none, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, none, true, true, paths);
         type_display_session(session, "sghang");
         expect(std::none_of(session.candidates().begin(), session.candidates().end(),
                             [](const WordItem &item) { return !item.corrected_from.empty(); }),
@@ -1781,42 +1674,6 @@ void test_quanpin_autocorrect_display()
 
     fs::remove_all(session_dir, cleanup_ec);
     fs::remove(db_path, cleanup_ec);
-}
-
-// 万象语法模型的会话链路冒烟：经 QuanpinDictionary::set_sentence_association 下发
-// 模型路径，验证解码期的搭配项能改写整句首选——bu'zhe'ji 在三元模型下出「不这几」，
-// 加上搭配后词格首选应为「不着急」（离线评测的典型翻盘案例）。模型路径由
-// METASEQUOIA_IME_TEST_COLLOCATION_MODEL 环境变量给出，未设置或载入失败时优雅跳过：
-// .gram 是按需下载的可选资产，测试数据目录默认没有。
-// 权重用出厂默认 1.0（scorer 内已把 .gram 的自然对数换算到 log10 域）。
-void test_quanpin_collocation_session()
-{
-    fmt::println("==== Quanpin Collocation Session ====");
-    const char *model_path = std::getenv("METASEQUOIA_IME_TEST_COLLOCATION_MODEL");
-    if (model_path == nullptr)
-    {
-        fmt::println("Skipped: METASEQUOIA_IME_TEST_COLLOCATION_MODEL is not set.");
-        return;
-    }
-
-    QuanpinDictionary dictionary;
-    SentenceAssociationOptions association;
-    association.word_lattice = true;
-    association.collocation_model = model_path;
-    association.collocation_weight = 1.0;
-    dictionary.set_sentence_association(association);
-
-    const auto result = dictionary.query("buzheji");
-    const auto trigram = std::find_if(result.begin(), result.end(),
-                                      [](const WordItem &item) { return item.source == CandidateSource::Generated; });
-    if (trigram == result.end())
-    {
-        fmt::println("Skipped: no lattice sentence for 'buzheji' (dictionary or sc.lm incomplete?).");
-        return;
-    }
-    expect(
-        trigram->word == "不着急",
-        fmt::format("Expected the collocation-enabled lattice to pick 不着急 for buzheji, got '{}'.", trigram->word));
 }
 
 int main(int argc, char *argv[])
@@ -1838,9 +1695,7 @@ int main(int argc, char *argv[])
         test_shuangpin_query_manual_apostrophe();
         test_quanpin_order_corrections();
         test_quanpin_four_syllable_alternative_segmentation();
-        test_quanpin_lattice_precedes_google_fallback();
         test_quanpin_lattice_rejects_rare_readings();
-        test_quanpin_collocation_session();
         test_quanpin_lattice_covers_every_syllable();
         test_quanpin_single_letter_jianpin_ranking();
         test_quanpin_query_timings();
