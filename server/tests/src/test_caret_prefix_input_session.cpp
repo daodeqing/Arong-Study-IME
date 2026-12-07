@@ -134,7 +134,7 @@ std::size_t CandidateWordIndex(const metasequoia::InputSession &session, const s
 // 前缀等价断言的基准：同一拼写独立键入得到的候选列表。
 std::vector<std::string> QuanpinCandidateWordsFor(const std::string &typed, const metasequoia::RuntimePaths &paths)
 {
-    metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+    metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
     TypeText(session, typed);
     return CandidateWords(session);
 }
@@ -157,7 +157,7 @@ TEST_CASE(CaretPrefixDecodesQuanpinByCompleteSyllablePrefix)
     // 会话必须先于 remove_all 析构：它持有词库句柄，Windows 上删不掉打开的文件。
     {
         const std::string sentence = "ni'hao'shi'jie";
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         TypeText(session, sentence);
         REQUIRE(session.has_composition());
         REQUIRE_EQ(session.prefix_end(), sentence.size());
@@ -227,7 +227,7 @@ TEST_CASE(PrefixCandidatesRefreshAfterResetCache)
     const auto paths = FixturePaths(directory);
 
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         TypeText(session, "ni'hao");
         session.set_caret(4);
         session.recompute_candidates();
@@ -255,7 +255,7 @@ TEST_CASE(CaretPrefixSuffixKeepsTheTypedCasing)
     const auto paths = FixturePaths(directory);
 
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         TypeText(session, "ni'hao");
         session.handle_command(metasequoia::Command::MoveHome);
         REQUIRE(session.handle_character('H').handled);
@@ -336,7 +336,7 @@ TEST_CASE(PrefixSelectionSettlementLeavesFreshFullStringSuffix)
 
     {
         const std::string sentence = "ni'hao'shi'jie";
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         TypeText(session, sentence);
 
         // 光标在 ni'hao 之后：候选等于前缀 ni'hao 的候选，选中「你好」。
@@ -365,7 +365,7 @@ TEST_CASE(PrefixSelectionSettlementLeavesFreshFullStringSuffix)
     {
         // 部分消费：光标在 ni 之后（floor 到边界 2），选中的「你」只消耗 ni，
         // 剩余 raw 从 hao 重新开始；hao 此时不完整，属于新的待转后缀。
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         TypeText(session, "ni'hao'shi'jie");
         session.set_caret(4);
         session.recompute_candidates();
@@ -401,7 +401,7 @@ TEST_CASE(CaretReturnToTailAfterPrefixActivationRestoresFreshFullStringDecode)
 
     {
         const std::string sentence = "ni'hao'shi'jie";
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         TypeText(session, sentence);
         const auto full_words = CandidateWords(session);
 
