@@ -1,7 +1,6 @@
 #include "settings/native/native_page_help_widgets.h"
 #include "settings/native/native_page_voice_fields.h"
 
-#include "ai/jev_client.h"
 #include "ai/openai_compatible_url.h"
 
 #include "msimeui/DeviceResources.h"
@@ -40,14 +39,13 @@ const std::map<std::string, ProviderDefaults> &Defaults()
         {"volcengine", {"https://ark.cn-beijing.volces.com/api/v3/chat/completions", "doubao-seed-1.6-flash"}},
         {"openrouter", {"https://openrouter.ai/api/v1/chat/completions", "openrouter/auto"}},
         {"custom", {"", ""}},
-        {"jev", {Jev::kEndpoint, Jev::kModel}},
     };
     return defaults;
 }
 
-const std::vector<std::string> kProviders = {"local",      "deepseek", "openai", "siliconflow", "groq",
-                                             "minimax",    "moonshot", "zhipu",  "dashscope",   "volcengine",
-                                             "openrouter", "custom",   "jev"};
+const std::vector<std::string> kProviders = {"local",     "deepseek",   "openai",     "siliconflow",
+                                             "groq",      "minimax",    "moonshot",   "zhipu",
+                                             "dashscope", "volcengine", "openrouter", "custom"};
 
 std::string EndpointForStorage(const std::string &provider, const std::string &value)
 {
@@ -569,7 +567,6 @@ struct AiPage : std::enable_shared_from_this<AiPage>
     std::shared_ptr<Dropdown> providerDropdown;
     std::shared_ptr<ModelCombo> model;
     std::shared_ptr<InputBox> token;
-    std::shared_ptr<InputBox> limit;
     std::shared_ptr<InputBox> endpoint;
     std::shared_ptr<Hideable> thinkingField;
     std::shared_ptr<Dropdown> promptSlot;
@@ -602,8 +599,7 @@ struct AiPage : std::enable_shared_from_this<AiPage>
     void ApplyProviderFields()
     {
         const ProviderDefaults defaults = DefaultsOf(provider);
-        const std::string stored =
-            provider != "jev" && !endpoints[provider].empty() ? endpoints[provider] : defaults.endpoint;
+        const std::string stored = !endpoints[provider].empty() ? endpoints[provider] : defaults.endpoint;
         endpoint->SetText(Widen(EndpointForDisplay(provider, stored)));
         model->Input()->SetText(Widen(!models[provider].empty() ? models[provider] : defaults.model));
         model->Input()->SetPlaceholder(Widen(defaults.model));
@@ -758,8 +754,6 @@ struct AiPage : std::enable_shared_from_this<AiPage>
         provider = m.GetString("ai_assistant.provider", "local");
         endpoint->SetText(Widen(EndpointForDisplay(provider, m.GetString("ai_assistant.endpoint"))));
         model->Input()->SetText(Widen(m.GetString("ai_assistant.model")));
-        if (const Json *value = m.Find("ai_assistant.candidate_limit"); value && value->is_number())
-            limit->SetText(std::to_wstring(value->get<int64_t>()));
         tokens = ReadProviderMap(m, "ai_assistant", "token", provider, kProviders, true);
         endpoints = ReadProviderMap(m, "ai_assistant", "endpoint", provider, kProviders, false);
         models = ReadProviderMap(m, "ai_assistant", "model", provider, kProviders, false);
@@ -812,13 +806,11 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             translation->Add(MakeDescription(L"空格或数字选词，Shift 切换输出语言。Enter 等待译文最多 5 秒，"
                                              L"继续编辑或按 Esc 可撤销自动提交。翻译失败时保留中文，按 Enter 重试。"));
             auto advanced = std::make_shared<Expander>(L"高级设置");
-            auto details = std::make_shared<Hideable>(
-                MakeRows({MakeRow(L"选择翻译场景", L"", translationMode),
-                          MakeRow(L"显示四六级重点词", L"显示音标、词性和常见义",
-                                  BindToggle(context, "general.sentence_vocabulary")),
-                          MakeRow(L"启用 AI 联想", L"", BindToggle(context, "ai_assistant.enabled")),
-                          MakeRow(L"启用云联想", L"", BindToggle(context, "general.cloud_candidates"))}),
-                false);
+            auto details =
+                std::make_shared<Hideable>(MakeRows({MakeRow(L"选择翻译场景", L"", translationMode),
+                                                     MakeRow(L"显示四六级重点词", L"显示音标、词性和常见义",
+                                                             BindToggle(context, "general.sentence_vocabulary"))}),
+                                           false);
             std::weak_ptr<Hideable> weakDetails = details;
             advanced->SetOnToggled([weakDetails](bool expanded) {
                 if (auto panel = weakDetails.lock())
@@ -836,13 +828,10 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             heading->SetMargin({0.0f, 0.0f, 0.0f, 18.0f});
             column->Add(heading);
             auto description = MakeDescription(
-                L"整句翻译与 AI 联想共用这里的接口和模型配置，各自开关独立。访问密钥可为空，"
+                L"整句翻译（及可选的候选词翻译）使用这里的 OpenAI 兼容接口和模型配置。访问密钥可为空，"
                 L"是否需要密钥由接口服务决定。127.0.0.1 只表示访问本机接口；该接口可能继续调用远程模型，"
                 L"请按实际服务配置确认文字会发送到哪里。DeepSeek、OpenAI、SiliconFlow、Groq 使用 OpenAI 兼容的 Chat "
-                L"Completions "
-                L"接口。Custom "
-                L"用于接入兼容服务。Jev 使用 TypeSafe 官方 Choice 接口，将前文、拼音和最多 32 个本地候选发送给服务商。"
-                L"Jev 固定选择一个候选，不使用下方的候选数量、思考强度和自定义提示词。各提供商凭据分开保存。");
+                L"Completions 接口。Custom 用于接入兼容服务，各提供商凭据分开保存。");
             description->SetMargin({0.0f, -10.0f, 0.0f, 16.0f});
             column->Add(description);
 
@@ -858,8 +847,7 @@ struct AiPage : std::enable_shared_from_this<AiPage>
                                                      {"dashscope", L"通义千问 (DashScope)"},
                                                      {"volcengine", L"火山方舟 (豆包)"},
                                                      {"openrouter", L"OpenRouter"},
-                                                     {"custom", L"Custom"},
-                                                     {"jev", L"Jev (TypeSafe)"}}));
+                                                     {"custom", L"Custom"}}));
             providerDropdown->SetOnChanged(
                 [this](size_t, const DropdownOption &option) { SwitchProvider(option.value); });
             grid->Add(std::make_shared<Field>(L"服务提供商", providerDropdown));
@@ -908,43 +896,17 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             });
             grid->Add(std::make_shared<Field>(provider == "local" ? L"访问密钥（可选）" : L"访问密钥", token));
 
-            limit = GridInput();
-            limit->SetOnCommit([this](const std::wstring &text) {
-                int value = 3;
-                try
-                {
-                    value = std::stoi(Narrow(Trim(text)));
-                }
-                catch (...)
-                {
-                    value = 3;
-                }
-                if (value == 0)
-                    value = 3;
-                value = std::clamp(value, 1, 10);
-                limit->SetText(std::to_wstring(value));
-                Write("ai_assistant.candidate_limit", value);
-            });
-            grid->Add(std::make_shared<Field>(L"候选数量", limit));
-
             auto thinking =
                 BindDropdown(context, "ai_assistant.thinking",
                              Options({{"disabled", L"关闭"}, {"low", L"低"}, {"high", L"高"}, {"max", L"最高"}}));
             thinking->SetHeight(40.0f);
             auto thinkingColumn = std::make_shared<Field>(L"思考强度", thinking);
-            thinkingColumn->Add(MakeDescription(L"开启后候选更准，但要多等几秒到几十秒。"));
+            thinkingColumn->Add(MakeDescription(L"开启后思考推理模型可能更准，但会增加响应延迟。"));
             thinkingField = std::make_shared<Hideable>(thinkingColumn);
             grid->Add(thinkingField);
 
             endpoint = GridInput();
             endpoint->SetOnCommit([this](const std::wstring &text) {
-                // Jev only talks to the official endpoint; any other value would silently disable it.
-                if (provider == "jev")
-                {
-                    Write("ai_assistant.endpoint", std::string(Jev::kEndpoint));
-                    endpoint->SetText(Widen(Jev::kEndpoint));
-                    return;
-                }
                 endpoints[provider] = EndpointForStorage(provider, Narrow(text));
                 Write("ai_assistant.endpoint", endpoints[provider]);
                 if (text.empty())

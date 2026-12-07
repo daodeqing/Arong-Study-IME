@@ -13,37 +13,30 @@ struct SessionOptions
     RuntimePaths paths;
     SchemeType scheme = SchemeType::Quanpin;
     ShuangpinProfile shuangpin_profile = GetXiaoheShuangpinProfile();
-    std::string helpcode_schema = "lantian";
     // Quanpin autocorrection type mask (quanpin::kAutocorrect* bits); 0 keeps the
     // user's spelling untouched, which is the default for a fresh install.
     unsigned autocorrect_types = 0;
-    bool helpcode = true;
     bool chinese_punctuation = true;
     bool learning = true;
     FuzzyPinyinOptions fuzzy_pinyin;
     FrequencyAdjustmentOptions frequency;
-    LocalModeOptions local_modes;
     EnglishInputOptions english;
-    MixedExpressiveOptions expressive;
-    WubiInputOptions wubi;
 };
 
 struct SessionSnapshot
 {
     SchemeType scheme;
-    LocalInputMode local_mode;
     std::string preedit;
     std::string raw_segmentation;
     std::string normalized_segmentation;
     std::vector<WordItem> candidates;
     bool dedicated_english = false;
-    // ASCII source text and offset, separate from rendered preedit (e.g. Japanese kana).
     std::string editing_text;
     std::size_t caret_position = 0;
 };
 
 // Stable platform entry point. One host serializes calls to its session; distinct sessions
-// can run concurrently. Snapshots and online requests are values safe to hand to other threads.
+// can run concurrently. Snapshots are values safe to hand to other threads.
 // No SQLite, provider registry, raw key codes or mutable composition internals are exposed.
 class Session
 {
@@ -76,17 +69,8 @@ class Session
     // Remaining segments use their leading candidate; an invalid index commits raw input.
     KeyResult finish(std::size_t first_index);
     void switch_scheme(SchemeType scheme);
-    static bool is_supported_helpcode_schema(const std::string &schema);
-    bool set_helpcode_schema(const std::string &schema);
-    // Apply the same enable flag to quanpin and shuangpin, as SessionOptions::helpcode does.
-    // Hosts with per-scheme preferences apply the selected preference after switching.
-    void set_helpcode_enabled(bool enabled);
     void set_dedicated_english(bool enabled);
-    // 五笔拼音混输：同一串字母同时交给五笔码表和全拼，五笔候选在前、拼音候选追加在后。
-    void set_wubi_mixed_pinyin(bool enabled);
     SessionSnapshot snapshot() const;
-    std::optional<OnlineQuery> online_query() const;
-    bool apply_online_candidate(const OnlineQuery &query, std::string candidate, CandidateSource source);
 
   private:
     class Impl;

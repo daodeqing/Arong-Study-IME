@@ -24,9 +24,8 @@ namespace ime_windows_detail
 int ConfiguredFloatingToolbarWidth()
 {
     const FloatingToolbarItemsConfig &items = GetConfiguredFloatingToolbarItems();
-    const int optional_item_count = static_cast<int>(items.fullwidth) + static_cast<int>(items.punctuation) +
-                                    static_cast<int>(items.character_set) + static_cast<int>(items.emoji) +
-                                    static_cast<int>(items.screen_keyboard) + static_cast<int>(items.settings);
+    const int optional_item_count =
+        static_cast<int>(items.fullwidth) + static_cast<int>(items.punctuation) + static_cast<int>(items.settings);
     // 90 DIPs covers the drag handle, divider, borders, CN/EN and minimize buttons and
     // container padding. Each optional button adds 24 DIPs plus the 6-DIP gap.
     // User scale/font_size multiply the design size independently of system DPI.
@@ -45,8 +44,7 @@ int ConfiguredFloatingToolbarHeight()
 bool FloatingToolbarItemsEqual(const FloatingToolbarItemsConfig &left, const FloatingToolbarItemsConfig &right)
 {
     return left.fullwidth == right.fullwidth && left.punctuation == right.punctuation &&
-           left.character_set == right.character_set && left.emoji == right.emoji &&
-           left.screen_keyboard == right.screen_keyboard && left.settings == right.settings;
+           left.settings == right.settings;
 }
 } // namespace ime_windows_detail
 
@@ -603,10 +601,6 @@ LRESULT CALLBACK WndProcFtbWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM
 
     case UPDATE_FTB_ENGLISH_INPUT_MODE:
         UpdateFtbEnglishInputModeState(wParam != 0 ? 1 : 0);
-        break;
-
-    case UPDATE_FTB_INPUT_MODE:
-        UpdateFtbInputModeState(wParam != 0 ? 1 : 0);
         break;
 
     case UPDATE_FTB_CAPS_LOCK:

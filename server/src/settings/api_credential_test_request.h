@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ai/chat_request_params.h"
+#include "ai/provider_utils.h"
 
 #include <nlohmann/json.hpp>
 #include <string>
@@ -18,13 +19,13 @@ inline nlohmann::json BuildChatProbeRequestBody(const std::string &provider, con
     // Vendor fields follow the endpoint, not the label: the DeepSeek slot can hold any
     // OpenAI-compatible service, and thinking.type makes services that do not accept it
     // (MiniMax among them) reject the request instead of answering it.
-    const auto vendor = VoiceInput::VendorForRequest(provider, endpoint);
+    const auto vendor = AiProviderUtils::VendorForRequest(provider, endpoint);
     // Probe with the same effort the real requests send, so a model that rejects it fails here.
     if (openai_reasoning)
         body["reasoning_effort"] = ChatCompletions::kOpenAiReasoningEffort;
-    else if (vendor == VoiceInput::ChatVendor::DeepSeek)
+    else if (vendor == AiProviderUtils::ChatVendor::DeepSeek)
         body["thinking"] = {{"type", "disabled"}};
-    else if (vendor == VoiceInput::ChatVendor::SiliconFlow)
+    else if (vendor == AiProviderUtils::ChatVendor::SiliconFlow)
         body["enable_thinking"] = false;
     return body;
 }

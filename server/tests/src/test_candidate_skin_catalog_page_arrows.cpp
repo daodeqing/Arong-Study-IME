@@ -82,9 +82,9 @@ TEST_CASE(candidate_skin_page_arrows_follow_default_manifest_for_built_in_skin)
 TEST_CASE(candidate_skin_page_arrows_external_skin_overrides_or_inherits_base)
 {
     const auto root = MakeSkinsRoot(L"external");
-    WriteDefaultSkin(root, "wechat", "[candidate_window]\npage_arrows = true\n");
-    WriteExternalSkin(root, "inherit", "wechat", "");
-    WriteExternalSkin(root, "override", "wechat", "page_arrows = false\n");
+    WriteDefaultSkin(root, "graphite", "[candidate_window]\npage_arrows = true\n");
+    WriteExternalSkin(root, "inherit", "graphite", "");
+    WriteExternalSkin(root, "override", "graphite", "page_arrows = false\n");
 
     const auto inherit = CandidateSkinCatalog::Load(root, "inherit");
     REQUIRE(inherit.has_value());
@@ -150,15 +150,15 @@ TEST_CASE(candidate_skin_expand_panel_resolves_like_page_arrows)
 {
     const auto root = MakeSkinsRoot(L"expand-panel");
     REQUIRE(!CandidateSkinCatalog::kDefaultExpandPanel);
-    REQUIRE(!CandidateSkinCatalog::ResolveExpandPanel(root, "wechat", nullptr));
+    REQUIRE(!CandidateSkinCatalog::ResolveExpandPanel(root, "graphite", nullptr));
 
-    WriteDefaultSkin(root, "wechat", "[candidate_window]\nexpand_panel = true\n");
-    REQUIRE(CandidateSkinCatalog::ResolveExpandPanel(root, "wechat", nullptr));
+    WriteDefaultSkin(root, "graphite", "[candidate_window]\nexpand_panel = true\n");
+    REQUIRE(CandidateSkinCatalog::ResolveExpandPanel(root, "graphite", nullptr));
     REQUIRE(!CandidateSkinCatalog::ResolveExpandPanel(root, "fluent", nullptr));
-    REQUIRE(!CandidateSkinCatalog::ResolvePageArrows(root, "wechat", nullptr));
+    REQUIRE(!CandidateSkinCatalog::ResolvePageArrows(root, "graphite", nullptr));
 
-    WriteExternalSkin(root, "inherit", "wechat", "");
-    WriteExternalSkin(root, "override", "wechat", "expand_panel = false\n");
+    WriteExternalSkin(root, "inherit", "graphite", "");
+    WriteExternalSkin(root, "override", "graphite", "expand_panel = false\n");
     WriteExternalSkin(root, "rows", "fluent", "expand_panel = true\nexpand_rows = 6\n");
     const auto inherit = CandidateSkinCatalog::Load(root, "inherit");
     REQUIRE(inherit.has_value());

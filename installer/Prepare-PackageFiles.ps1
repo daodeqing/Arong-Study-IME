@@ -6,21 +6,10 @@ param(
     # Historical or custom layouts remain available through explicit overrides.
     [string]$TsfDirectory = 'windows',
     [string]$ServerDirectory = 'server',
-    [string]$HelpCodeDirectory = 'engine/helpcode',
-    # U 模式的部件拆字反查表（decomposition.txt）随包发布到数据目录的 radical\ 下。
-    [string]$RadicalDirectory = 'engine/radical',
-    # Google 解码器的系统词典。仓库里有两份完全相同的副本：这一份是 engine/contracts/assets
-    # 的清单声明的来源，server/assets/tables 下那份是跑测试时拷进数据目录的开发副本。打包
-    # 取清单声明的那份，免得哪天两份不同步了装出来的和测出来的不是一个东西。
-    [string]$PinyinModelDirectory = 'engine/googlepinyinime-rev/data',
     [string]$DictionaryDirectory = 'MetasequoiaImeDict',
     # 词格打分用的语言模型不随词库发布下发，而是由 scripts/build-language-model.ps1
     # 从钉住的上游语料现场转换到这个目录。
     [string]$LanguageModelDirectory = 'language-model',
-    # 神经整句速度档模型（chinese-ime-lm 的 safetensors）从这个目录下发，与 sc.lm 同为资源根下的
-    # 只读文件。缺文件时引擎静默不出神经整句，但打包仍然必须带上，故这里断言存在。效果档模型
-    # 不随包分发，由设置页按需下载到 <数据目录>\models\neural-desktop\。
-    [string]$NeuralModelDirectory = 'neural-model',
     # THIRD_PARTY_NOTICES.txt used to sit next to the tip's sources. In the consolidated repository
     # the notice covers the whole product and lives at the root, one level above windows/, so where
     # to read it is no longer answered by where the tip is.
@@ -70,9 +59,6 @@ $defaultSkinsSource = Join-Path $RepoRoot 'skins\default'
 $serverConfig = Join-Path $RepoRoot (Join-Path $ServerDirectory 'assets\config\config.toml')
 $factoryConfig = Join-Path $PSScriptRoot 'default_config\config.default.toml'
 $pinyinTable = Join-Path $RepoRoot (Join-Path $ServerDirectory 'assets\tables\pinyin.txt')
-$pinyinModel = Join-Path $RepoRoot (Join-Path $PinyinModelDirectory 'dict_pinyin.dat')
-$helpcodeSource = Join-Path $RepoRoot (Join-Path $HelpCodeDirectory 'helpcodes')
-$radicalTable = Join-Path $RepoRoot (Join-Path $RadicalDirectory 'decomposition.txt')
 $appIcon = Join-Path $RepoRoot (Join-Path $ServerDirectory 'src\resource\MetasequoiaIME.ico')
 # 输入法语言配置的图标，与 TSF DLL 里的 IDIS_METASEQUOIAIME 是同一个文件。安装器把它放到固定路径，
 # DLL 注册时优先用它，免得图标路径随版本目录变化（见 msime_setup.iss）。
@@ -81,14 +67,9 @@ $thirdPartyNotices = Join-Path $RepoRoot (Join-Path $NoticesDirectory 'THIRD_PAR
 $license = Join-Path $RepoRoot 'LICENSE'
 $dictionaryDb = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\msime.db')
 $dictionaryManifest = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\dictionary-manifest.json')
-$japaneseModel = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\dict_japanese.dat')
-$japaneseModelLicense = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'source\mozc_dictionary_oss\README.txt')
 $englishDb = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\english.db')
-$othersDb = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\others.db')
 $languageModel = Join-Path $RepoRoot (Join-Path $LanguageModelDirectory 'sc.lm')
 $languageModelNotice = Join-Path $RepoRoot (Join-Path $LanguageModelDirectory 'NOTICE.md')
-$neuralModelKeyboard = Join-Path $RepoRoot (Join-Path $NeuralModelDirectory 'sentence-model.safetensors')
-$neuralModelNotice = Join-Path $RepoRoot (Join-Path $NeuralModelDirectory 'NOTICE.md')
 
 Assert-PathExists -LiteralPath $RepoRoot -Description '源码仓库根目录'
 Assert-PathExists -LiteralPath $serverRelease -Description 'Server Release 输出目录'
@@ -122,12 +103,7 @@ Assert-PathExists -LiteralPath $defaultSkinsSource -Description '内置皮肤设
 if (-not $Light) {
     Assert-PathExists -LiteralPath $factoryConfig -Description '出厂配置 default_config\config.default.toml'
     Assert-PathExists -LiteralPath $pinyinTable -Description '完整拼音音节表 pinyin.txt'
-    Assert-PathExists -LiteralPath $pinyinModel -Description 'Google 解码器系统词典 dict_pinyin.dat'
-    Assert-PathExists -LiteralPath $helpcodeSource -Description '辅助码目录'
-    Assert-PathExists -LiteralPath $radicalTable -Description 'U 模式部件拆字表 decomposition.txt'
     Assert-PathExists -LiteralPath $dictionaryDb -Description '词库数据库 msime.db'
-    Assert-PathExists -LiteralPath $japaneseModel -Description '日语整句模型 dict_japanese.dat'
-    Assert-PathExists -LiteralPath $japaneseModelLicense -Description 'Mozc 日语词典授权声明'
     Assert-PathExists -LiteralPath $englishDb -Description '英文词库数据库 english.db'
     python -c @"
 import sqlite3, sys
@@ -140,14 +116,11 @@ if 'weight' not in names or pk != ['word', 'display']:
     if ($LASTEXITCODE -ne 0) {
         throw "英文词库数据库 schema 检查失败：$englishDb"
     }
-    Assert-PathExists -LiteralPath $othersDb -Description '杂项数据库 others.db'
     # 摘要校验留在 build-language-model.ps1 里：它既有 lock.json 又刚生成完文件。
     # 这里只确认文件在，与 msime.db 一样 —— 词库的摘要也是由 product_lock.py 校验的。
     Assert-PathExists -LiteralPath $languageModel `
         -Description '词格整句语言模型 sc.lm（用 scripts\build-language-model.ps1 生成）'
     Assert-PathExists -LiteralPath $languageModelNotice -Description 'libime 语言模型授权声明 NOTICE.md'
-    Assert-PathExists -LiteralPath $neuralModelKeyboard -Description '神经整句模型 sentence-model.safetensors'
-    Assert-PathExists -LiteralPath $neuralModelNotice -Description 'chinese-ime-lm 授权声明 NOTICE.md'
 }
 
 $targetAppData = Join-Path $PSScriptRoot 'app_data'
@@ -155,7 +128,7 @@ $targetServer = Join-Path $PSScriptRoot 'server_exe'
 $targetTsf = Join-Path $PSScriptRoot 'tsf_dll'
 
 if ($Light) {
-    Write-Host '轻量模式：跳过词库、辅助码、拼音表和出厂配置，只刷新 TSF、Server 和设置窗口图片资源。'
+    Write-Host '轻量模式：跳过词库、拼音表和出厂配置，只刷新 TSF、Server 和设置窗口图片资源。'
     New-Item -ItemType Directory -Path $targetAppData -Force | Out-Null
 }
 else {
@@ -164,30 +137,17 @@ else {
         throw "完整拼音音节表缺少 xing：$pinyinTable"
     }
     Copy-Item -LiteralPath $pinyinTable -Destination (Join-Path $targetAppData 'pinyin.txt') -Force
-    # Google 解码器的整句候选（CandidateSource::Fallback）没有这份词典就完全出不来，而且和
-    # sc.lm 一样是静默失败：im_open_decoder 返回 false，解码器直接不出候选，不报任何错。
-    # 与它配对的 user_dict.dat 是 role=user 的可写文件，profiles 为空，故意不进包 ——
-    # 引擎首次使用时由 UserDict::reset 在用户数据目录下自行建出来。
-    Copy-Item -LiteralPath $pinyinModel -Destination (Join-Path $targetAppData 'dict_pinyin.dat') -Force
     Copy-Item -LiteralPath $dictionaryDb -Destination (Join-Path $targetAppData 'msime.db') -Force
     if (Test-Path -LiteralPath $dictionaryManifest) {
         Copy-Item -LiteralPath $dictionaryManifest -Destination (Join-Path $targetAppData 'dictionary-manifest.json') -Force
     }
-    Copy-Item -LiteralPath $japaneseModel -Destination (Join-Path $targetAppData 'dict_japanese.dat') -Force
-    Copy-Item -LiteralPath $japaneseModelLicense -Destination (Join-Path $targetAppData 'MOZC_DICTIONARY_LICENSE.txt') -Force
     Copy-Item -LiteralPath $englishDb -Destination (Join-Path $targetAppData 'english.db') -Force
-    Copy-Item -LiteralPath $othersDb -Destination (Join-Path $targetAppData 'others.db') -Force
     # sc.lm 落在资源目录根下，与 msime.db 同级：engine/contracts/assets 的清单就是这么
     # 声明这个资源的路径的，引擎按该清单里的文件名去找。
     Copy-Item -LiteralPath $languageModel -Destination (Join-Path $targetAppData 'sc.lm') -Force
     # 模型数据是 LGPL-2.1-or-later 的第三方作品，声明必须跟着二进制到用户磁盘上，
     # 理由同下面 rime-ice 那段。
     Copy-Item -LiteralPath $languageModelNotice -Destination (Join-Path $targetAppData 'libime-lm-NOTICE.md') -Force
-    # 神经整句速度档模型与 sc.lm 一样落在资源目录根下，文件名由 engine/contracts/assets 清单声明。
-    # 缺文件时引擎静默不出神经整句候选（shared_sentence_model 返回 nullptr），不影响其它候选。
-    Copy-Item -LiteralPath $neuralModelKeyboard -Destination (Join-Path $targetAppData 'sentence-model.safetensors') -Force
-    # 权重是 Apache-2.0 的第三方作品，授权声明必须随二进制到用户磁盘上。
-    Copy-Item -LiteralPath $neuralModelNotice -Destination (Join-Path $targetAppData 'chinese-ime-lm-NOTICE.md') -Force
 
     $defaultConfigPath = Join-Path $targetAppData 'config.default.toml'
     # 出厂配置来自本仓库的 default_config，不依赖本机是否已安装输入法。
@@ -206,7 +166,7 @@ else {
     if ($defaultConfig -notmatch '(?m)^settings_window_linger\s*=\s*"off"\s*$') {
         throw '出厂配置的 appearance.settings_window_linger 必须是 off（关闭后立即退出）。'
     }
-    foreach ($sentenceSwitch in @('sentence_wordlattice', 'sentence_google', 'sentence_neural_keyboard')) {
+    foreach ($sentenceSwitch in @('sentence_wordlattice')) {
         if ($defaultConfig -notmatch "(?m)^$sentenceSwitch\s*=\s*true\s*$") {
             throw "出厂配置的 association.$sentenceSwitch 必须默认开启。"
         }
@@ -219,15 +179,6 @@ else {
             Remove-Item -LiteralPath $stagedPath -Force
         }
     }
-
-    $targetHelpcodes = Join-Path $targetAppData 'helpcodes'
-    Reset-Directory -LiteralPath $targetHelpcodes
-    Copy-DirectoryContents -Source $helpcodeSource -Destination $targetHelpcodes
-
-    # U 模式的拆字表落在数据目录的 radical\ 下，路径由 engine/contracts/assets 清单声明。
-    $targetRadical = Join-Path $targetAppData 'radical'
-    Reset-Directory -LiteralPath $targetRadical
-    Copy-Item -LiteralPath $radicalTable -Destination (Join-Path $targetRadical 'decomposition.txt') -Force
 }
 
 # 轻量模式不清空 app_data，旧版本留下的 html\（WebView2 页面）要在这里删掉，免得被打进包里。

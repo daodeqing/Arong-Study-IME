@@ -7,7 +7,7 @@
 #include "settings/dictionary_validation.h"
 #include "utils/common_utils.h"
 #include "utils/hanzi_pinyin.h"
-#include "engine/common/helpcode_utils.h"
+#include "engine/common/string_utils.h"
 #include "engine/quanpin/quanpin_query.h"
 #include "engine/quanpin/quanpin_utils.h"
 #include "engine/user_dictionary/user_dictionary_journal.h"
@@ -87,15 +87,7 @@ bool IsPinyinAnnotatableHan(uint32_t codepoint)
     return codepoint >= 0x4E00 && codepoint <= 0x9FFF;
 }
 
-// 五笔按字查 wubi86，不受 cpp-pinyin 的范围限制：扩展 A、兼容表意字，以及 2/3 平面上的
-// 扩展 B 及以后各区都放行，查不到码的字交给取码那一步去报「缺少编码」。
-bool IsWubiComposableHan(uint32_t codepoint)
-{
-    return (codepoint >= 0x3400 && codepoint <= 0x4DBF) || IsPinyinAnnotatableHan(codepoint) ||
-           (codepoint >= 0xF900 && codepoint <= 0xFAFF) || (codepoint >= 0x20000 && codepoint <= 0x3FFFF);
-}
-
-bool IsPureHanPhrase(const std::string &word, bool (*is_han)(uint32_t) = IsPinyinAnnotatableHan)
+bool IsPureHanPhrase(const std::string &word)
 {
     if (word.empty())
         return false;
@@ -106,7 +98,7 @@ bool IsPureHanPhrase(const std::string &word, bool (*is_han)(uint32_t) = IsPinyi
         while (it != word.end())
         {
             const uint32_t codepoint = utf8::next(it, word.end());
-            if (!is_han(codepoint))
+            if (!IsPinyinAnnotatableHan(codepoint))
                 return false;
             ++count;
         }
@@ -234,24 +226,14 @@ json::object ExportUserDictionary(const std::string &dictionary)
         journal_kind = "pinyin";
         filename = "阿龍学习输入法-拼音用户词库.txt";
     }
-    else if (dictionary == "wubi")
-    {
-        journal_kind = "wubi";
-        filename = "阿龍学习输入法-五笔用户词库.txt";
-    }
     else if (dictionary == "english")
     {
         journal_kind = "english";
         filename = "阿龍学习输入法-英文用户词库.txt";
     }
-    else if (dictionary == "quick")
-    {
-        journal_kind = "quick";
-        filename = "阿龍学习输入法-快捷短语用户词库.txt";
-    }
     else
     {
-        return Result(false, "未知词库");
+        return Result(false, "不支持的词库类型");
     }
 
     const std::string path = user_dictionary::default_user_db_path();
@@ -295,12 +277,10 @@ json::object ExportUserDictionary(const std::string &dictionary)
         const auto weight = sqlite3_column_int64(stmt.get(), 2);
         const std::string display = text(3);
 
-        if (dictionary == "quanpin" && HelpcodeUtils::count_utf8_chars(value) <= 1)
+        if (dictionary == "quanpin" && CommonUtils::count_utf8_chars(value) <= 1)
             continue;
-        if (dictionary == "quanpin" || dictionary == "wubi")
+        if (dictionary == "quanpin")
             content << value << '\t' << key << '\t' << weight << '\n';
-        else if (dictionary == "quick")
-            content << key << '\t' << value << '\t' << weight << '\n';
         else
             content << key << '\t' << display << '\t' << weight << '\n';
         ++count;
@@ -336,7 +316,7 @@ bool ValidateChineseEntry(const std::string &mode, const std::string &code, cons
         message = "词条不能为空";
         return false;
     }
-    const size_t han_count = HelpcodeUtils::count_han_chars(word);
+    const size_t han_count = CommonUtils::count_han_chars(word);
     if (!Validation::NormalizeFullPinyin(code, segments, normalized, han_count))
     {
         message = "全拼必须由拼音表中的完整音节组成，不能使用简拼";
@@ -461,91 +441,6 @@ json::object SummarizeImport(int inserted, int skipped, int failed, const std::v
     if (inserted > 0)
         NotifyImeServerClearDictCache();
     return Result(inserted > 0 || (failed == 0 && skipped > 0), message);
-}
-
-// 一次性把 wubi86 的单字行读进内存。wubi86 只有 UNIQUE(key,value) 与
-// idx(key,weight)，两个索引的首列都不是 value，所以「按字查码」是全表扫描——
-// EXPLAIN QUERY PLAN 走 SCAN wubi86 USING COVERING INDEX，实测 3.38ms/字，
-// 2000 字的人名文件要 6.8 秒。整表读一次约 25ms，之后全内存查。
-// 用户在设置页自造的单字码（日志里 user_inserted=1 的 wubi 单字行）。它们和出厂码同住
-// wubi86，只看 wubi86 分不出来；不排除的话，给「张」自造的 aaaa 会按字典序压过出厂的
-// xtay，此后每个含「张」的词都取错码，导入还照样报成功。读不到日志时返回空集，退回
-// 只看 wubi86 的行为。
-std::set<std::pair<std::string, std::string>> LoadUserInsertedWubiChars()
-{
-    std::set<std::pair<std::string, std::string>> entries;
-    const std::string path = user_dictionary::default_user_db_path();
-    std::error_code exists_error;
-    if (!std::filesystem::exists(path, exists_error))
-        return entries;
-
-    sqlite3 *raw = nullptr;
-    if (sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK)
-    {
-        if (raw)
-            sqlite3_close(raw);
-        return entries;
-    }
-    Db db(raw);
-    sqlite3_busy_timeout(db.get(), 3000);
-
-    std::string error;
-    Stmt stmt = Prepare(db.get(),
-                        "SELECT key,value FROM user_dictionary_operations "
-                        "WHERE dictionary='wubi' AND operation='upsert' AND user_inserted=1 AND length(value)=1",
-                        error);
-    if (!stmt)
-        return entries;
-    while (sqlite3_step(stmt.get()) == SQLITE_ROW)
-    {
-        const unsigned char *key = sqlite3_column_text(stmt.get(), 0);
-        const unsigned char *value = sqlite3_column_text(stmt.get(), 1);
-        if (key && value)
-            entries.emplace(reinterpret_cast<const char *>(key), reinterpret_cast<const char *>(value));
-    }
-    return entries;
-}
-
-bool LoadWubiCharCodes(sqlite3 *db, Validation::WubiCharCodes &codes, std::string &error)
-{
-    // 排序是为了让「多个 4 级全码时取第一个」确定：同值内按 key 升序，先遇到的就是
-    // 字典序最小的那个，不依赖 SQLite 的扫描顺序。
-    Stmt stmt = Prepare(db, "SELECT key, value FROM wubi86 WHERE length(value)=1 ORDER BY value, key", error);
-    if (!stmt)
-        return false;
-    const auto text = [](sqlite3_stmt *s, int column) {
-        const unsigned char *raw = sqlite3_column_text(s, column);
-        return raw ? std::string(reinterpret_cast<const char *>(raw)) : std::string{};
-    };
-    const auto consider = [](Validation::WubiCharCodes &target, const std::string &value, const std::string &key) {
-        const auto existing = target.find(value);
-        if (existing == target.end())
-        {
-            target.emplace(value, key);
-            return;
-        }
-        // 全码(4 位)优先；都不是全码时取更长的那个。已有全码就不再被替换，
-        // 这同时实现了「多个全码取字典序第一个」。
-        if (existing->second.size() == 4)
-            return;
-        if (key.size() == 4 || key.size() > existing->second.size())
-            existing->second = key;
-    };
-
-    const auto user_inserted = LoadUserInsertedWubiChars();
-    Validation::WubiCharCodes user_codes;
-    while (sqlite3_step(stmt.get()) == SQLITE_ROW)
-    {
-        const std::string key = text(stmt.get(), 0);
-        const std::string value = text(stmt.get(), 1);
-        if (key.empty() || value.empty())
-            continue;
-        consider(user_inserted.count({key, value}) ? user_codes : codes, value, key);
-    }
-    // 自造码只给出厂码表里没有的字兜底（比如用户自己补的扩展区字），不和出厂码竞争。
-    for (auto &entry : user_codes)
-        codes.emplace(entry.first, std::move(entry.second));
-    return true;
 }
 
 bool ParseImportLine(const std::string &line, std::string &word, std::string &code, int &weight, std::string &message)
@@ -696,97 +591,6 @@ json::object ImportHans(const json::object &request)
             append_error(line_no, "写入失败：" + message);
             continue;
         }
-        ++inserted;
-    }
-    sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);
-
-    return SummarizeImport(inserted, skipped, failed, error_details);
-}
-
-// 纯汉字词组 -> 五笔码的导入。与 ImportHans 同构，差别只在码从哪来：
-// 拼音走 cpp-pinyin 注音，五笔走 wubi86 单字码按 86 词组取码规则组合。
-json::object ImportHansWubi(const json::object &request)
-{
-    std::string content = StringValue(request, "content");
-    if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
-        static_cast<unsigned char>(content[1]) == 0xBB && static_cast<unsigned char>(content[2]) == 0xBF)
-        content.erase(0, 3);
-    if (content.find_first_not_of(" \t\r\n") == std::string::npos)
-        return Result(false, "文件内容为空");
-
-    std::string error;
-    Db db = OpenDatabase("msime.db", error);
-    if (!db)
-        return Result(false, "打开五笔词库失败：" + error);
-
-    Validation::WubiCharCodes char_codes;
-    if (!LoadWubiCharCodes(db.get(), char_codes, error))
-        return Result(false, "读取五笔码表失败：" + error);
-    if (char_codes.empty())
-        return Result(false, "五笔码表未就绪，请确认词库完整");
-
-    Stmt insert = Prepare(db.get(),
-                          "INSERT INTO wubi86(key,value,weight) SELECT ?1,?2,?3 "
-                          "WHERE NOT EXISTS (SELECT 1 FROM wubi86 WHERE key=?1 AND value=?2)",
-                          error);
-    if (!insert)
-        return Result(false, "准备导入失败：" + error);
-
-    constexpr int kWeight = Validation::kDefaultWubiImportWeight;
-    int inserted = 0;
-    int skipped = 0;
-    int failed = 0;
-    std::vector<std::string> error_details;
-    const auto append_error = [&](int line_no, const std::string &detail) {
-        ++failed;
-        if (error_details.size() < 5)
-            error_details.push_back("第 " + std::to_string(line_no) + " 行：" + detail);
-    };
-
-    sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
-    std::istringstream stream(content);
-    std::string line;
-    int line_no = 0;
-    while (std::getline(stream, line))
-    {
-        ++line_no;
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        const auto begin = line.find_first_not_of(" \t");
-        if (begin == std::string::npos)
-            continue;
-        const auto end = line.find_last_not_of(" \t");
-        const std::string word = line.substr(begin, end - begin + 1);
-
-        if (!IsPureHanPhrase(word, IsWubiComposableHan))
-        {
-            append_error(line_no, "仅支持纯汉字词组");
-            continue;
-        }
-        const std::string code = Validation::ComposeWubiPhraseCode(word, char_codes);
-        if (code.empty())
-        {
-            append_error(line_no, "五笔码表中缺少词内某字的编码");
-            continue;
-        }
-
-        sqlite3_reset(insert.get());
-        sqlite3_clear_bindings(insert.get());
-        const bool ok = BindText(insert.get(), 1, code) && BindText(insert.get(), 2, word) &&
-                        sqlite3_bind_int(insert.get(), 3, kWeight) == SQLITE_OK &&
-                        sqlite3_step(insert.get()) == SQLITE_DONE;
-        if (!ok)
-        {
-            append_error(line_no, "写入失败：" + std::string(sqlite3_errmsg(db.get())));
-            continue;
-        }
-        if (sqlite3_changes(db.get()) == 0)
-        {
-            ++skipped;
-            continue;
-        }
-        (void)user_dictionary::record_user_insert(user_dictionary::default_user_db_path(),
-                                                  user_dictionary::DictionaryKind::Wubi, code, word, kWeight);
         ++inserted;
     }
     sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);
@@ -1080,420 +884,6 @@ json::object HandleEnglish(const json::object &request)
     return Result(ok, ok ? std::string("英文词条") + label + "成功"
                          : std::string(label) + "失败：" + sqlite3_errmsg(db.get()));
 }
-
-json::object ImportWubi(const json::object &request)
-{
-    std::string content = StringValue(request, "content");
-    if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
-        static_cast<unsigned char>(content[1]) == 0xBB && static_cast<unsigned char>(content[2]) == 0xBF)
-        content.erase(0, 3);
-    if (content.find_first_not_of(" \t\r\n") == std::string::npos)
-        return Result(false, "文件内容为空");
-
-    std::string error;
-    Db db = OpenDatabase("msime.db", error);
-    if (!db)
-        return Result(false, "打开五笔词库失败：" + error);
-    Stmt insert = Prepare(db.get(),
-                          "INSERT INTO wubi86(key,value,weight) SELECT ?1,?2,?3 "
-                          "WHERE NOT EXISTS (SELECT 1 FROM wubi86 WHERE key=?1 AND value=?2)",
-                          error);
-    if (!insert)
-        return Result(false, "准备导入失败：" + error);
-
-    const auto valid_code = [](const std::string &value) {
-        return !value.empty() &&
-               std::all_of(value.begin(), value.end(), [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; });
-    };
-    int inserted = 0;
-    int skipped = 0;
-    int failed = 0;
-    std::vector<std::string> error_details;
-    const auto append_error = [&](int line_no, const std::string &detail) {
-        ++failed;
-        if (error_details.size() < 5)
-            error_details.push_back("第 " + std::to_string(line_no) + " 行：" + detail);
-    };
-
-    sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
-    std::istringstream stream(content);
-    std::string line;
-    int line_no = 0;
-    bool in_yaml_header = false;
-    while (std::getline(stream, line))
-    {
-        ++line_no;
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        if (Validation::ShouldSkipImportLine(line, in_yaml_header))
-            continue;
-
-        std::string word;
-        std::string code;
-        std::string message;
-        int weight = 0;
-        if (!Validation::ParseCodedImportLine(line, word, code, weight, message, Validation::kDefaultWubiImportWeight))
-        {
-            append_error(line_no, message);
-            continue;
-        }
-        std::transform(code.begin(), code.end(), code.begin(),
-                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        if (!valid_code(code))
-        {
-            append_error(line_no, "五笔编码只能包含英文字母");
-            continue;
-        }
-
-        sqlite3_reset(insert.get());
-        sqlite3_clear_bindings(insert.get());
-        const bool ok = BindText(insert.get(), 1, code) && BindText(insert.get(), 2, word) &&
-                        sqlite3_bind_int(insert.get(), 3, weight) == SQLITE_OK &&
-                        sqlite3_step(insert.get()) == SQLITE_DONE;
-        if (!ok)
-        {
-            append_error(line_no, "写入失败：" + std::string(sqlite3_errmsg(db.get())));
-            continue;
-        }
-        if (sqlite3_changes(db.get()) == 0)
-        {
-            ++skipped;
-            continue;
-        }
-        (void)user_dictionary::record_user_insert(user_dictionary::default_user_db_path(),
-                                                  user_dictionary::DictionaryKind::Wubi, code, word, weight);
-        ++inserted;
-    }
-    sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);
-
-    return SummarizeImport(inserted, skipped, failed, error_details);
-}
-
-json::object HandleWubi(const json::object &request)
-{
-    const std::string action = StringValue(request, "action");
-    if (action == "import")
-        return ImportWubi(request);
-    std::string code = StringValue(request, "code");
-    const std::string word = StringValue(request, "word");
-    const int weight = (std::max)(0, IntValue(request, "weight", 10));
-    std::transform(code.begin(), code.end(), code.begin(),
-                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    std::string error;
-    Db db = OpenDatabase("msime.db", error);
-    if (!db)
-        return Result(false, "打开五笔词库失败：" + error);
-    if (action == "query")
-    {
-        if (code.empty() ||
-            !std::all_of(code.begin(), code.end(), [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; }))
-            return Result(false, "请输入合法的五笔编码");
-        Stmt stmt = Prepare(db.get(),
-                            "SELECT key,value,weight FROM wubi86 WHERE key LIKE ?1 ORDER BY weight DESC,key,value" +
-                                Paging::Sql(request),
-                            error);
-        if (!stmt || !BindText(stmt.get(), 1, code + "%"))
-            return Result(false, "查询失败：" + error);
-        return Paging::Read(stmt.get(), request);
-    }
-    if (code.empty() || word.empty() ||
-        !std::all_of(code.begin(), code.end(), [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; }))
-        return Result(false, "五笔编码和词条不能为空，编码只能包含英文字母");
-    const std::string old_code = StringValue(request, "oldCode");
-    const std::string old_word = StringValue(request, "oldWord");
-    std::string sql;
-    if (action == "create")
-        sql = "INSERT INTO wubi86(key,value,weight) VALUES(?1,?2,?3)";
-    else if (action == "update")
-        sql = "UPDATE wubi86 SET key=?1,value=?2,weight=?3 WHERE key=?4 AND value=?5";
-    else if (action == "delete")
-        sql = "DELETE FROM wubi86 WHERE key=?1 AND value=?2";
-    else
-        return Result(false, "未知操作");
-    Stmt stmt = Prepare(db.get(), sql, error);
-    bool ok = stmt != nullptr;
-    if (ok && action == "delete")
-        ok = BindText(stmt.get(), 1, old_code) && BindText(stmt.get(), 2, old_word);
-    else if (ok)
-    {
-        ok = BindText(stmt.get(), 1, code) && BindText(stmt.get(), 2, word) &&
-             sqlite3_bind_int(stmt.get(), 3, weight) == SQLITE_OK;
-        if (ok && action == "update")
-            ok = BindText(stmt.get(), 4, old_code) && BindText(stmt.get(), 5, old_word);
-    }
-    ok = ok && sqlite3_step(stmt.get()) == SQLITE_DONE && sqlite3_changes(db.get()) > 0;
-    if (ok)
-    {
-        const bool user_inserted = action == "create" || user_dictionary::is_user_inserted(
-                                                             user_dictionary::default_user_db_path(),
-                                                             user_dictionary::DictionaryKind::Wubi, old_code, old_word);
-        if (action == "delete")
-            (void)user_dictionary::record_delete(user_dictionary::default_user_db_path(),
-                                                 user_dictionary::DictionaryKind::Wubi, old_code, old_word);
-        else
-        {
-            if (action == "update" && (old_code != code || old_word != word))
-                (void)user_dictionary::record_delete(user_dictionary::default_user_db_path(),
-                                                     user_dictionary::DictionaryKind::Wubi, old_code, old_word);
-            if (user_inserted)
-                (void)user_dictionary::record_user_insert(user_dictionary::default_user_db_path(),
-                                                          user_dictionary::DictionaryKind::Wubi, code, word, weight);
-            else
-                (void)user_dictionary::record_weight_edit(user_dictionary::default_user_db_path(),
-                                                          user_dictionary::DictionaryKind::Wubi, code, word, weight);
-        }
-    }
-    const char *label = action == "create" ? "新增" : action == "update" ? "修改" : "删除";
-    return Result(ok, ok ? std::string("五笔词条") + label + "成功"
-                         : std::string(label) + "失败：" + sqlite3_errmsg(db.get()));
-}
-
-json::object ImportQuickPhrase(const json::object &request)
-{
-    std::string content = StringValue(request, "content");
-    if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
-        static_cast<unsigned char>(content[1]) == 0xBB && static_cast<unsigned char>(content[2]) == 0xBF)
-        content.erase(0, 3);
-    if (content.find_first_not_of(" \t\r\n") == std::string::npos)
-        return Result(false, "文件内容为空");
-
-    std::string error;
-    Db db = OpenDatabase("msime.db", error);
-    if (!db)
-        return Result(false, "打开快捷短语表失败：" + error);
-    Stmt insert = Prepare(db.get(), "INSERT OR IGNORE INTO quick_parases(key,value,weight) VALUES(?1,?2,?3)", error);
-    if (!insert)
-        return Result(false, "准备导入失败：" + error);
-
-    const auto trim = [](std::string value) {
-        const auto begin = value.find_first_not_of(" \t");
-        if (begin == std::string::npos)
-            return std::string{};
-        const auto end = value.find_last_not_of(" \t");
-        return value.substr(begin, end - begin + 1);
-    };
-    const auto valid_code = [](const std::string &value) {
-        return !value.empty() &&
-               std::all_of(value.begin(), value.end(), [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; });
-    };
-    int inserted = 0;
-    int skipped = 0;
-    int failed = 0;
-    std::vector<std::string> error_details;
-    const auto append_error = [&](int line_no, const std::string &detail) {
-        ++failed;
-        if (error_details.size() < 5)
-            error_details.push_back("第 " + std::to_string(line_no) + " 行：" + detail);
-    };
-
-    sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
-    std::istringstream stream(content);
-    std::string line;
-    int line_no = 0;
-    while (std::getline(stream, line))
-    {
-        ++line_no;
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        if (trim(line).empty())
-            continue;
-
-        std::vector<std::string> fields;
-        std::string::size_type start = 0;
-        for (;;)
-        {
-            const auto separator = line.find('\t', start);
-            fields.push_back(trim(line.substr(start, separator == std::string::npos ? separator : separator - start)));
-            if (separator == std::string::npos)
-                break;
-            start = separator + 1;
-        }
-        if (fields.size() != 2 && fields.size() != 3)
-        {
-            append_error(line_no, "格式错误，应为：编码<Tab>短语<Tab>权重");
-            continue;
-        }
-
-        std::string code = fields[0];
-        const std::string phrase = fields[1];
-        std::transform(code.begin(), code.end(), code.begin(),
-                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        if (!valid_code(code) || phrase.empty())
-        {
-            append_error(line_no, "编码只能包含英文字母，短语不能为空");
-            continue;
-        }
-        if (!Validation::QuickPhraseFitsNamedPipe(phrase))
-        {
-            append_error(line_no, "快捷短语不能超过 199 个 wchar 字符");
-            continue;
-        }
-        int weight = 10;
-        if (fields.size() == 3)
-        {
-            const std::string &weight_text = fields[2];
-            if (weight_text.empty() ||
-                !std::all_of(weight_text.begin(), weight_text.end(), [](unsigned char ch) { return std::isdigit(ch); }))
-            {
-                append_error(line_no, "权重必须是非负整数");
-                continue;
-            }
-            try
-            {
-                weight = std::stoi(weight_text);
-            }
-            catch (...)
-            {
-                append_error(line_no, "权重数值无效");
-                continue;
-            }
-        }
-
-        sqlite3_reset(insert.get());
-        sqlite3_clear_bindings(insert.get());
-        const bool ok = BindText(insert.get(), 1, code) && BindText(insert.get(), 2, phrase) &&
-                        sqlite3_bind_int(insert.get(), 3, weight) == SQLITE_OK &&
-                        sqlite3_step(insert.get()) == SQLITE_DONE;
-        if (!ok)
-        {
-            append_error(line_no, "写入失败：" + std::string(sqlite3_errmsg(db.get())));
-            continue;
-        }
-        if (sqlite3_changes(db.get()) == 0)
-        {
-            ++skipped;
-            continue;
-        }
-        (void)user_dictionary::record_user_insert(user_dictionary::default_user_db_path(),
-                                                  user_dictionary::DictionaryKind::QuickPhrase, code, phrase, weight);
-        ++inserted;
-    }
-    sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);
-
-    if (inserted == 0 && skipped == 0 && failed == 0)
-        return Result(false, "文件中没有可导入的词条");
-    std::string message;
-    if (inserted > 0)
-        message += "成功导入 " + std::to_string(inserted) + " 条";
-    if (skipped > 0)
-    {
-        if (!message.empty())
-            message += "，";
-        message += "跳过 " + std::to_string(skipped) + " 条（已存在）";
-    }
-    if (failed > 0)
-    {
-        if (!message.empty())
-            message += "，";
-        message += "失败 " + std::to_string(failed) + " 条";
-        if (!error_details.empty())
-        {
-            message += "。";
-            for (size_t i = 0; i < error_details.size(); ++i)
-            {
-                if (i)
-                    message += "；";
-                message += error_details[i];
-            }
-            if (static_cast<int>(error_details.size()) < failed)
-                message += "等";
-        }
-    }
-    return Result(inserted > 0 || (failed == 0 && skipped > 0), message);
-}
-
-json::object HandleQuickPhrase(const json::object &request)
-{
-    const std::string action = StringValue(request, "action");
-    if (action == "import")
-        return ImportQuickPhrase(request);
-    std::string code = StringValue(request, "code");
-    const std::string phrase = StringValue(request, "word");
-    const int weight = (std::max)(0, IntValue(request, "weight", 10));
-    std::transform(code.begin(), code.end(), code.begin(),
-                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    const auto valid_code = [](const std::string &value) {
-        return !value.empty() &&
-               std::all_of(value.begin(), value.end(), [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; });
-    };
-    std::string error;
-    Db db = OpenDatabase("msime.db", error);
-    if (!db)
-        return Result(false, "打开快捷短语表失败：" + error);
-
-    if (action == "query")
-    {
-        if (!code.empty() && !valid_code(code))
-            return Result(false, "编码只能包含英文字母");
-        Stmt stmt = Prepare(db.get(),
-                            "SELECT key,value,weight FROM quick_parases WHERE key LIKE ?1 "
-                            "ORDER BY weight DESC,key,value" +
-                                Paging::Sql(request),
-                            error);
-        if (!stmt || !BindText(stmt.get(), 1, code + "%"))
-            return Result(false, "查询失败：" + error);
-        return Paging::Read(stmt.get(), request);
-    }
-
-    if (!valid_code(code) || phrase.empty())
-        return Result(false, "编码只能包含英文字母，短语不能为空");
-    if ((action == "create" || action == "update") && !Validation::QuickPhraseFitsNamedPipe(phrase))
-        return Result(false, "快捷短语不能超过 199 个 wchar 字符");
-    const std::string old_code = StringValue(request, "oldCode");
-    const std::string old_phrase = StringValue(request, "oldWord");
-    std::string sql;
-    if (action == "create")
-        sql = "INSERT INTO quick_parases(key,value,weight) VALUES(?1,?2,?3)";
-    else if (action == "update")
-        sql = "UPDATE quick_parases SET key=?1,value=?2,weight=?3 WHERE key=?4 AND value=?5";
-    else if (action == "delete")
-        sql = "DELETE FROM quick_parases WHERE key=?1 AND value=?2";
-    else
-        return Result(false, "未知操作");
-
-    Stmt stmt = Prepare(db.get(), sql, error);
-    bool ok = stmt != nullptr;
-    if (ok && action == "delete")
-        ok = BindText(stmt.get(), 1, old_code) && BindText(stmt.get(), 2, old_phrase);
-    else if (ok)
-    {
-        ok = BindText(stmt.get(), 1, code) && BindText(stmt.get(), 2, phrase) &&
-             sqlite3_bind_int(stmt.get(), 3, weight) == SQLITE_OK;
-        if (ok && action == "update")
-            ok = BindText(stmt.get(), 4, old_code) && BindText(stmt.get(), 5, old_phrase);
-    }
-    ok = ok && sqlite3_step(stmt.get()) == SQLITE_DONE && sqlite3_changes(db.get()) > 0;
-    if (!ok && sqlite3_extended_errcode(db.get()) == SQLITE_CONSTRAINT_UNIQUE)
-        return Result(false, "相同编码和内容的快捷短语已存在");
-    if (ok)
-    {
-        const bool user_inserted =
-            action == "create" ||
-            user_dictionary::is_user_inserted(user_dictionary::default_user_db_path(),
-                                              user_dictionary::DictionaryKind::QuickPhrase, old_code, old_phrase);
-        if (action == "delete")
-            (void)user_dictionary::record_delete(user_dictionary::default_user_db_path(),
-                                                 user_dictionary::DictionaryKind::QuickPhrase, old_code, old_phrase);
-        else
-        {
-            if (action == "update" && (old_code != code || old_phrase != phrase))
-                (void)user_dictionary::record_delete(user_dictionary::default_user_db_path(),
-                                                     user_dictionary::DictionaryKind::QuickPhrase, old_code,
-                                                     old_phrase);
-            if (user_inserted)
-                (void)user_dictionary::record_user_insert(user_dictionary::default_user_db_path(),
-                                                          user_dictionary::DictionaryKind::QuickPhrase, code, phrase,
-                                                          weight);
-            else
-                (void)user_dictionary::record_weight_edit(user_dictionary::default_user_db_path(),
-                                                          user_dictionary::DictionaryKind::QuickPhrase, code, phrase,
-                                                          weight);
-        }
-    }
-    const char *label = action == "create" ? "新增" : action == "update" ? "修改" : "删除";
-    return Result(ok, ok ? std::string("快捷短语") + label + "成功"
-                         : std::string(label) + "失败：" + sqlite3_errmsg(db.get()));
-}
 } // namespace
 
 json::object HandleRequest(const json::object &request)
@@ -1502,23 +892,16 @@ json::object HandleRequest(const json::object &request)
     const std::string action = StringValue(request, "action");
     if (action == "export")
         return ExportUserDictionary(dictionary);
-    // 纯汉字导入按目标词库分发出码方式：拼音走注音引擎，五笔走 wubi86 单字码组合。
     if (action == "importHans")
     {
-        if (dictionary == "wubi")
-            return ImportHansWubi(request);
-        if (dictionary == "english" || dictionary == "quick")
+        if (dictionary != "quanpin")
             return Result(false, "该词库不支持纯汉字导入");
         return ImportHans(request);
     }
     if (dictionary == "english")
         return HandleEnglish(request);
-    if (dictionary == "wubi")
-        return HandleWubi(request);
-    if (dictionary == "quick")
-        return HandleQuickPhrase(request);
     if (dictionary != "quanpin")
-        return Result(false, "未知词库");
+        return Result(false, "不支持的词库类型");
     if (action == "query")
         return QueryChinese(dictionary, StringValue(request, "code"), request);
     if (action == "import")

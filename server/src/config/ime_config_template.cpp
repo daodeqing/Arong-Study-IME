@@ -10,7 +10,7 @@
 #include <system_error>
 #include <utility>
 #include <vector>
-#include "voice-input/voice_providers.h"
+#include "ai/provider_utils.h"
 
 using namespace ime_config_detail;
 
@@ -36,7 +36,7 @@ bool AssignmentHoldsRealCredential(const std::string &assignment_id, const std::
     {
         return false;
     }
-    return !VoiceInput::IsPlaceholderToken(UnquoteTomlScalar(raw_value));
+    return !AiProviderUtils::IsPlaceholderToken(UnquoteTomlScalar(raw_value));
 }
 
 // 把用户填过真值的凭证逐条重放到 text 上：有键改值，无键则在其分节里插入。幂等——重放已经等于
@@ -61,26 +61,16 @@ std::string ReapplyRealCredentials(std::string text, const std::map<std::string,
     return text;
 }
 
-// 这些键改过出厂默认值，但新默认只给新装用户：老用户的值哪怕仍等于旧默认，也是他一直在用的行为
-// （辅助码、语音、翻译供应商、横竖排……），升级时按「没动过就跟随新默认」翻掉，等于替他改了设置。
+// 这些键改过出厂默认值，但新默认只给新装用户：老用户的值哪怕仍等于旧默认，也是他一直在用的行为，
+// 升级时按「没动过就跟随新默认」翻掉，等于替他改了设置。
 // 以后改模板里某个已有键的默认值、又不想推给老用户时，把键加进这里。
 bool KeepsPreviousDefaultOnUpgrade(const std::string &assignment_id)
 {
     static const std::set<std::string> kIds = {
-        MakeTomlAssignmentId("general", "emoji_mixed_input"),
         MakeTomlAssignmentId("general", "candidate_translations"),
         MakeTomlAssignmentId("input", "default_ime_mode"),
         MakeTomlAssignmentId("appearance", "candidate_window_layout"),
         MakeTomlAssignmentId("appearance", "candidate_skin"),
-        MakeTomlAssignmentId("helpcode", "shuangpin_helpcode"),
-        MakeTomlAssignmentId("helpcode", "quanpin_helpcode"),
-        MakeTomlAssignmentId("utility", "emoji_mode"),
-        MakeTomlAssignmentId("utility", "kaomoji_mode"),
-        MakeTomlAssignmentId("voice_input", "voice_input"),
-        MakeTomlAssignmentId("voice_input", "doubao_enable_ddc"),
-        MakeTomlAssignmentId("ai_assistant", "enabled"),
-        MakeTomlAssignmentId("tencent_tmt", "enabled"),
-        MakeTomlAssignmentId("niutrans", "enabled"),
     };
     return kIds.count(assignment_id) != 0;
 }
@@ -97,15 +87,6 @@ std::string MergeTomlIntoTemplate(const std::string &template_text, std::map<std
         user_values[fallback_id] = "[" + (font == user_values.end() ? "\"Noto Sans SC\"" : font->second) + ", " +
                                    (default_font == user_values.end() ? "\"Microsoft YaHei\"" : default_font->second) +
                                    "]";
-    }
-    // Shift+U 由 Unicode 码位输入改成了部件拆字反查，开关从 utility.unicode_mode 改名为
-    // utility.radical_mode。旧键已不在模板里、会被丢弃：关掉过它的用户（Shift+U 直接打大写 U）
-    // 升级后不能被悄悄重新打开。
-    const auto radical_mode_id = MakeTomlAssignmentId("utility", "radical_mode");
-    const auto unicode_mode = user_values.find(MakeTomlAssignmentId("utility", "unicode_mode"));
-    if (unicode_mode != user_values.end() && user_values.find(radical_mode_id) == user_values.end())
-    {
-        user_values[radical_mode_id] = unicode_mode->second;
     }
     // 顿号自定义加 / 时，老配置里没有这个键：升级用户保持原来只有 \ 出顿号，/ 默认开只给新装用户。
     const auto enumeration_comma_slash_id = MakeTomlAssignmentId("input", "enumeration_comma_slash");

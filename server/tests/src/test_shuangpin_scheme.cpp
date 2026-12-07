@@ -68,20 +68,6 @@ TEST_CASE(ShuangpinSchemeBuildRequestPreservesCaseAndNormalizesQuery)
     REQUIRE_EQ(request.normalized_input, std::string("xi"));
 }
 
-TEST_CASE(ShuangpinDoubleHelpcodesRemainAnUnsegmentedPreeditSuffix)
-{
-    ImeSession session(SchemeType::Shuangpin);
-    session.set_shuangpin_helpcode_enabled(true);
-    InputSessionKeys(session, "yakP");
-    REQUIRE_EQ(session.get_request().raw_segmentation, std::string("ya'kP"));
-    REQUIRE_EQ(session.get_request().normalized_segmentation, std::string("ya'kP"));
-
-    session.reset();
-    InputSessionKeys(session, "yaKp");
-    REQUIRE_EQ(session.get_request().raw_segmentation, std::string("ya'Kp"));
-    REQUIRE_EQ(session.get_request().normalized_segmentation, std::string("ya'Kp"));
-}
-
 TEST_CASE(ShuangpinSchemeSpaceDoesNotResetComposition)
 {
     ShuangpinScheme scheme;

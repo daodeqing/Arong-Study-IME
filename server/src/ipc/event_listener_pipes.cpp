@@ -21,7 +21,6 @@
 #include "config/ime_config.h"
 #include "window/window_hook.h"
 #include "log/candidate_diag_log.h"
-#include "statistics/stats_pipe.h"
 #include <cwchar>
 
 using namespace event_listener_detail;
@@ -192,17 +191,6 @@ void SendFocusSessionReady(const PipeClientActivation &activation)
                                             std::to_wstring(activation.focus_token));
 }
 
-void SendTemporaryJapanesePolicy(const PipeClientActivation &activation)
-{
-    if (activation.client_id == 0 || activation.epoch == 0)
-    {
-        return;
-    }
-    SendToTsfWorkerThreadClientViaNamedpipe(activation.client_id, activation.epoch,
-                                            FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged,
-                                            FanyNamedPipe::TemporaryJapanesePolicyPayload());
-}
-
 void SendInputModeState(const PipeClientActivation &activation)
 {
     if (activation.client_id == 0 || activation.epoch == 0)
@@ -211,24 +199,19 @@ void SendInputModeState(const PipeClientActivation &activation)
     }
 
     // Input candidates use the Server's current session/config, whereas the
-    // TSF language-bar icon is cached inside every host process.  Re-send the
-    // authoritative mode at focus/activation boundaries so a background host
-    // that missed the original broadcast cannot retain a stale Japanese or
-    // Chinese icon indefinitely.
+    // TSF language-bar icon is cached inside every host process. Re-send the
+    // authoritative mode at focus/activation boundaries.
     const auto scheme = GetConfiguredActiveInputScheme();
     const bool sentence_enabled =
         GetConfiguredSentenceTranslationEnabled() && (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
     std::vector<WorkerPipeNotification> notifications;
     notifications.reserve(5);
-    notifications.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
-                             GetActiveInputMode() == "japanese" ? L"1" : L"0"});
+    notifications.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged, L"0"});
     notifications.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::OutputLanguageChanged,
                              IsEnglishOutputEnabled() ? L"1" : L"0"});
     notifications.push_back({FanyImeWorkerReplyType::SentenceTranslationChanged, sentence_enabled ? L"1" : L"0"});
-    notifications.push_back(
-        {FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged, FanyNamedPipe::TemporaryJapanesePolicyPayload()});
-    notifications.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged,
-                             GetConfiguredTrilingualCycleEnabled() ? L"1" : L"0"});
+    notifications.push_back({FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged, L"0"});
+    notifications.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged, L"0"});
     SendToTsfWorkerThreadNotificationsViaNamedpipe(activation.client_id, activation.epoch, true, notifications);
 }
 
@@ -259,33 +242,23 @@ void SendInitialWorkerPolicies(uint64_t client_id)
                         FormatHorizontalArrowSelectionWorkerPayload()});
     policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MicrosoftShuangpinChanged,
                         IsConfiguredShuangpinSemicolonFinal() ? L"1" : L"0"});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeChanged,
-                        FormatMidSentenceHelpcodeWorkerPayload()});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeSemicolonChanged,
-                        FormatMidSentenceHelpcodeSemicolonWorkerPayload()});
-    policies.push_back(
-        {Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeChanged, FormatDirectHelpcodeWorkerPayload()});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged, FormatVModeWorkerPayload()});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeUppercaseChanged,
-                        FormatMidSentenceHelpcodeUppercaseWorkerPayload()});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::EndHelpcodeTriggersChanged,
-                        FormatEndHelpcodeTriggersWorkerPayload()});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
-                        GetActiveInputMode() == "japanese" ? L"1" : L"0"});
-    policies.push_back(
-        {FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged, FanyNamedPipe::TemporaryJapanesePolicyPayload()});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged,
-                        GetConfiguredTrilingualCycleEnabled() ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeChanged, L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeSemicolonChanged, L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeChanged, L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged, L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeUppercaseChanged, L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::EndHelpcodeTriggersChanged, L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged, L"0"});
+    policies.push_back({FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged, L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged, L"0"});
     policies.push_back(
         {Global::DataFromServerMsgTypeToTsfWorkerThread::CapsLockChanged, GetServerCapsLockState() != 0 ? L"1" : L"0"});
     policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::TsfDiagnosticLogChanged,
                         GetConfiguredTsfDiagnosticLogEnabled() ? L"1" : L"0"});
     policies.push_back(
         {Global::DataFromServerMsgTypeToTsfWorkerThread::PunctuationLockChanged, FormatPunctuationLockWorkerPayload()});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::StatisticsEnabledChanged,
-                        GetConfiguredStatisticsEnabled() ? L"1" : L"0"});
-    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::AiContextUploadChanged,
-                        GetConfiguredAiAssistant().enabled ? L"1" : L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::StatisticsEnabledChanged, L"0"});
+    policies.push_back({Global::DataFromServerMsgTypeToTsfWorkerThread::AiContextUploadChanged, L"0"});
     SendToTsfWorkerThreadNotificationsViaNamedpipe(client_id, 0, false, policies);
 }
 
@@ -767,11 +740,6 @@ void WakeNamedPipeListenersForShutdown()
     WakePipeListener(FANY_IME_TO_TSF_WORKER_THREAD_NAMED_PIPE);
     WakePipeListener(FANY_IME_AUX_NAMED_PIPE);
     WakePipeListener(FANY_IME_TSF_DIAGNOSTIC_NAMED_PIPE);
-    // The statistics listener blocks in ConnectNamedPipe on a PIPE_WAIT
-    // instance just like the others, but its name carries the session id.
-    // Without this wake a Server that never saw a statistics client would hang
-    // in stats_pipe_listener.join() forever.
-    WakePipeListener(MsimeStats::BuildStatsPipeName(MsimeStats::CurrentStatsSessionId()).c_str());
 }
 
 void NotifyReversePipeMonitor()
@@ -1008,10 +976,6 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
             if (pipeData.event_type == FanyImePipeEventType::FocusRestored)
             {
                 SendInputModeState(activation);
-            }
-            else if (activation.changed)
-            {
-                SendTemporaryJapanesePolicy(activation);
             }
             SendFocusSessionReady(activation);
             if (activation.changed)

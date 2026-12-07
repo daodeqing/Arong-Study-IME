@@ -1,5 +1,5 @@
 #include "../../core/input_session.h"
-#include "../../common/helpcode_utils.h"
+#include "../../common/string_utils.h"
 #include "../../core/data_path.h"
 #include "../../user_dictionary/user_dictionary_journal.h"
 #include "test_directory_cleanup.h"
@@ -88,17 +88,6 @@ void require(bool condition, const char *message)
     }
 }
 
-void write_file(const std::filesystem::path &path, const std::string &contents)
-{
-    std::filesystem::create_directories(path.parent_path());
-    std::ofstream stream(path);
-    stream << contents;
-    if (!stream)
-    {
-        throw std::runtime_error("Failed to prepare an input-session helpcode fixture.");
-    }
-}
-
 void set_data_directory(const std::filesystem::path &directory)
 {
 #ifdef _WIN32
@@ -134,17 +123,6 @@ void prepare_shuangpin_frequency_fixture(const std::filesystem::path &directory)
                      "CREATE TABLE tbl_2_n(key TEXT, jp TEXT, value TEXT, weight INTEGER);"
                      "INSERT INTO tbl_2_n VALUES('ni''hao', 'nh', '你好', 100);"
                      "INSERT INTO tbl_2_n VALUES('ni''hao', 'nh', '拟好', 50);"
-                     "COMMIT;");
-}
-
-void prepare_wubi_frequency_fixture(const std::filesystem::path &directory)
-{
-    std::filesystem::create_directories(directory);
-    Database database(directory / "msime.db");
-    database.execute("BEGIN;"
-                     "CREATE TABLE wubi86(key TEXT, value TEXT, weight INTEGER);"
-                     "INSERT INTO wubi86 VALUES('aaaa', '工', 100);"
-                     "INSERT INTO wubi86 VALUES('aaaa', '或', 50);"
                      "COMMIT;");
 }
 
@@ -240,7 +218,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
     {
         for (const auto mask : {0u, both})
         {
-            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, false, paths);
+            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, false, paths);
             type(session, test.alias);
             require(session.get_pinyin_segmentation_with_cases() == test.alias && session.preedit() == test.alias,
                     "An umlaut alias must stay a single syllable with the original preedit.");
@@ -252,11 +230,9 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
             require(session.select_candidate(index).commit == test.word && !session.has_composition(),
                     "Selecting an umlaut alias must consume the whole syllable.");
         }
-        require(quanpin::to_google_spelling(test.alias) == test.canonical,
-                "Decoder spelling must canonicalize complete umlaut aliases.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, false, paths);
         type(session, "xv'an");
         require(session.preedit() == "xv'an" && find_candidate_index(session, "选") == session.candidates().size(),
                 "An explicit separator must not be merged into an umlaut syllable.");
@@ -264,7 +240,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
                 "Explicitly separated umlaut syllables must keep their dictionary reading.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, false, paths);
         SentenceAssociationOptions association;
         association.word_lattice = true;
         session.set_sentence_association(association);
@@ -274,13 +250,11 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
                 "The word lattice must compose canonical entries from umlaut aliases.");
         require(session.select_candidate(index).commit == "选群" && !session.has_composition(),
                 "A composed umlaut phrase must consume both syllables.");
-        require(quanpin::to_google_spelling("xvan'qvn") == "xuan'qun",
-                "Decoder spelling must preserve syllable separators.");
     }
 
     // AC1 + preedit 非回归：nue 命中 nve 行并带标记，preedit 仍画原样字母。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "nue");
         require(session.get_pinyin_segmentation_with_cases() == "nue",
                 "The preedit for 'nue' must keep the typed letters, not the alias rewrite.");
@@ -292,7 +266,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
                 "The 'nue' candidate must carry the canonical pinyin 'nve'.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "nve");
         const auto found = find_candidate_index(session, "虐");
         require(found < session.candidates().size() && session.candidates()[found].corrected_from.empty(),
@@ -301,14 +275,14 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
 
     // AC2：lue/lve 同理。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "lue");
         const auto found = find_candidate_index(session, "略");
         require(found < session.candidates().size() && session.candidates()[found].corrected_from == "lue",
                 "The 'lue' candidate for 略 must carry corrected_from='lue'.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "lve");
         const auto found = find_candidate_index(session, "略");
         require(found < session.candidates().size() && session.candidates()[found].corrected_from.empty(),
@@ -318,13 +292,13 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
     // R2 例外：纠错全关时 ü 归一（非手误）仍然生效——nue -> nve、lve 直接命中。
     // 只断言可达（nue 另有 nu'e 读法与它竞争，谁领衔由词频裁决，与开关无关）。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, paths);
         type(session, "nue");
         require(find_candidate_index(session, "虐") < session.candidates().size(),
                 "The ü alias rewrite must stay active for 'nue' with autocorrection off.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, paths);
         type(session, "lve");
         require(find_candidate_index(session, "略") < session.candidates().size(),
                 "The standard 'lve' spelling must stay reachable with autocorrection off.");
@@ -332,7 +306,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
 
     // AC3：jqxy 系既有归一从无标变带标（行为变更），标准拼法无标。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "jve");
         require(session.get_pinyin_segmentation_with_cases() == "jve",
                 "The preedit for 'jve' must keep the typed letters.");
@@ -341,7 +315,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
                 "The 'jve' candidate for 决 must carry corrected_from='jve'.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "jue");
         const auto found = find_candidate_index(session, "决");
         require(found < session.candidates().size() && session.candidates()[found].corrected_from.empty(),
@@ -350,7 +324,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
 
     // AC4：nu/nv/lu/lv 真实音节互不串，标准拼法均无标记。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "nu");
         require(find_candidate_index(session, "怒") < session.candidates().size() &&
                     find_candidate_index(session, "女") == session.candidates().size() &&
@@ -358,7 +332,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
                 "'nu' must only offer 怒, never 女/虐.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "nv");
         const auto found = find_candidate_index(session, "女");
         require(found < session.candidates().size() &&
@@ -368,7 +342,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
                 "'nv' must only offer unmarked 女, never 怒/虐.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "lu");
         require(find_candidate_index(session, "路") < session.candidates().size() &&
                     find_candidate_index(session, "绿") == session.candidates().size() &&
@@ -376,7 +350,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
                 "'lu' must only offer 路, never 绿/略.");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "lv");
         const auto found = find_candidate_index(session, "绿");
         require(found < session.candidates().size() &&
@@ -388,7 +362,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
 
     // AC5：手动分隔符 nu'e 切分为 怒+鹅，不触发别名（虐不可见），无标记。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "nu'e");
         require(find_candidate_index(session, "怒鹅") < session.candidates().size() &&
                     find_candidate_index(session, "怒") < session.candidates().size() &&
@@ -401,7 +375,7 @@ void run_umlaut_alias_session_tests(const std::filesystem::path &data_directory)
 
     // AC6：别名命中的候选上屏后，调频数据落在标准拼法键 nve 上。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "nue");
         (void)session.select_candidate(find_candidate_index(session, "虐"));
         require(!session.has_composition(), "Selecting the only candidate must finish the composition.");
@@ -460,7 +434,7 @@ void run_autocorrect_mixed_jianpin_tests(const std::filesystem::path &data_direc
     {
         for (const auto &test : cases)
         {
-            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, false, paths);
+            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, false, paths);
             type(session, test.input);
             require(candidate_index(session, test.word) == 0,
                     "Autocorrection must not displace a mixed-jianpin candidate.");
@@ -611,7 +585,7 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
                 const auto code = quanpin::join_segments(matched);
                 for (const bool delimited : {false, true})
                 {
-                    metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, false, paths);
+                    metasequoia::InputSession session(SchemeType::Quanpin, mask, true, false, paths);
                     for (int repetition = 0; repetition < 2; ++repetition)
                     {
                         type(session, delimited ? code : input);
@@ -622,7 +596,7 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
         }
         for (const char *tail : {"q", "n", "zh", "ch", "sh"})
         {
-            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, false, paths);
+            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, false, paths);
             SentenceAssociationOptions association;
             association.word_lattice = true;
             session.set_sentence_association(association);
@@ -631,7 +605,7 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
         }
         for (const auto &prefix : std::array{Case{"dy", "看"}, Case{"y", "看到"}, Case{"", "看电影"}})
         {
-            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, false, paths);
+            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, false, paths);
             type(session, "kand");
             type(session, "y");
             (void)session.handle_command(metasequoia::Command::Backspace);
@@ -642,12 +616,12 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
                     "Selecting a literal prefix must not consume corrected spans.");
         }
         {
-            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, false, paths);
+            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, false, paths);
             type(session, "kandyq");
             check(session, "kandyq", Case{"kan'dian'ying'qu", "看电影去"}, "kan'd'y'q");
         }
         {
-            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, false, paths);
+            metasequoia::InputSession session(SchemeType::Quanpin, mask, true, false, paths);
             type(session, "gaizenmb");
             session.set_candidate_learning_enabled(false);
             require(session.select_candidate(candidate_index(session, "该怎么")).commit == "该怎么" &&
@@ -682,7 +656,6 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
             for (size_t i = 0; i < phrases.size(); ++i)
             {
                 metasequoia::InputSession session(SchemeType::Shuangpin, *layout.profile, paths);
-                session.set_shuangpin_helpcode_enabled(false);
                 session.set_candidate_learning_enabled(false);
                 session.set_quanpin_autocorrect_types(mask);
                 for (int repetition = 0; repetition < 2; ++repetition)
@@ -700,7 +673,6 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
                 }
             }
             metasequoia::InputSession partial(SchemeType::Shuangpin, *layout.profile, paths);
-            partial.set_shuangpin_helpcode_enabled(false);
             partial.set_candidate_learning_enabled(false);
             partial.set_quanpin_autocorrect_types(mask);
             type_double_pinyin(partial, layout.inputs[1]);
@@ -710,11 +682,10 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
         }
     }
     {
-        metasequoia::InputSession switching(SchemeType::Quanpin, 3u, false, true, false, paths);
+        metasequoia::InputSession switching(SchemeType::Quanpin, 3u, true, false, paths);
         type(switching, "kandy");
         check(switching, "kandy before scheme switch", phrases[1], "kan'd'y");
         switching.switch_scheme(SchemeType::Shuangpin);
-        switching.set_shuangpin_helpcode_enabled(false);
         type_double_pinyin(switching, "kjdmyk");
         require(switching.select_candidate(0).commit == "看电影" && switching.preedit().empty(),
                 "Switching to Shuangpin must discard Quanpin candidate state.");
@@ -722,11 +693,11 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
         type(switching, "zheyzi");
         check(switching, "zheyzi after scheme switch", phrases[3], "zhe'y'zi");
     }
-    metasequoia::InputSession session(SchemeType::Quanpin, 3u, false, true, false, paths);
+    metasequoia::InputSession session(SchemeType::Quanpin, 3u, true, false, paths);
     for (const char *input : {"kandy", "kanwy", "kandy"})
     {
         type(session, input);
-        metasequoia::InputSession fresh(SchemeType::Quanpin, 3u, false, true, false, paths);
+        metasequoia::InputSession fresh(SchemeType::Quanpin, 3u, true, false, paths);
         type(fresh, input);
         require(same_candidate_words(session, fresh), "A correction cache must not leak another input's literal rows.");
         session.reset_state();
@@ -748,7 +719,6 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
     SentenceAssociationOptions association;
     association.word_lattice = true;
     session.set_sentence_association(association);
-    session.set_rescoring_context("请");
     session.recompute_candidates();
     require(session.candidates().front().word == "看电映" && session.candidates().front().corrected_from.empty(),
             "Fuzzy/context reranking must retain original mixed-pinyin priority and metadata.");
@@ -762,14 +732,14 @@ void run_literal_mixed_pinyin_tests(const std::filesystem::path &data_directory)
     require(session.set_candidate_position(candidate_index(session, "看到"), 1).handled &&
                 session.candidates().front().word == "看到",
             "Explicit fixed positions must take precedence over the default mixed-pinyin order.");
-    metasequoia::InputSession cased(SchemeType::Quanpin, 3u, false, true, false, paths);
+    metasequoia::InputSession cased(SchemeType::Quanpin, 3u, true, false, paths);
     cased.handle_engine_key('K', 0, 'K');
     type(cased, "andy");
     require(cased.get_pinyin_segmentation_with_cases() == "Kan'd'y",
             "The literal mixed-pinyin preedit must preserve the original letter cases.");
     for (const char *typo : {"zhogn", "zhng", "bqng"})
     {
-        metasequoia::InputSession corrected(SchemeType::Quanpin, 3u, false, true, false, paths);
+        metasequoia::InputSession corrected(SchemeType::Quanpin, 3u, true, false, paths);
         type(corrected, typo);
         require(candidate_index(corrected, std::string(typo) == "bqng" ? "帮" : "中") < corrected.candidates().size(),
                 "True typos must still produce correction candidates.");
@@ -820,7 +790,7 @@ void run_autocorrect_context_ranking_tests(const std::filesystem::path &data_dir
 
     // 关联关闭 = 现状静态路径：合并池按权重排序，办证系与班长系交错。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "banzhng");
         const auto words = candidate_words(session);
         require(words.size() == 4 && words[0] == "办证" && words[1] == "班长" && words[2] == "搬账" &&
@@ -831,7 +801,7 @@ void run_autocorrect_context_ranking_tests(const std::filesystem::path &data_dir
     // 关联开启：zheng 切分上下文胜出接管领衔——办证系整体前移，辩证从末位
     // 升到第 2 位，班长系整体后移。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         session.set_sentence_association(lattice_only);
         type(session, "banzhng");
         const auto words = candidate_words(session);
@@ -842,9 +812,9 @@ void run_autocorrect_context_ranking_tests(const std::filesystem::path &data_dir
 
     // 单音节纠错无词格可搭（词格要求 >=2 完整音节）：两种状态必须逐位一致。
     {
-        metasequoia::InputSession off(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession off(SchemeType::Quanpin, both, true, true, paths);
         type(off, "shng");
-        metasequoia::InputSession on(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession on(SchemeType::Quanpin, both, true, true, paths);
         on.set_sentence_association(lattice_only);
         type(on, "shng");
         require(same_candidate_words(off, on),
@@ -887,7 +857,7 @@ void run_autocorrect_context_layering_tests(const std::filesystem::path &data_di
     SentenceAssociationOptions lattice_only;
     lattice_only.word_lattice = true;
 
-    metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+    metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
     session.set_sentence_association(lattice_only);
     type(session, "banzhng");
 
@@ -982,7 +952,7 @@ void run_autocorrect_context_user_choice_tests(const std::filesystem::path &data
     SentenceAssociationOptions lattice_only;
     lattice_only.word_lattice = true;
     const auto first_word = [both, &lattice_only](const metasequoia::RuntimePaths &paths) {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         session.set_sentence_association(lattice_only);
         type(session, "banzhng");
         require(!session.candidates().empty(), "The user-choice fixture produced no candidates.");
@@ -1125,7 +1095,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
     // 句中纠错：在这里呀 = 在这里(ln5000+9) + 呀(ln0.5) - 2 = 14.8，字啊这里呀全是单字
     // = -1.6。纠错领衔，原读法的整句紧跟在第 2 位；预编辑按领衔读法分隔。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         session.set_sentence_association(lattice_only);
         type(session, "ziazheliya");
         require(first_two(session, "在这里呀", "字啊这里呀"),
@@ -1143,7 +1113,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
     }
     // 整句开关关着照样纠：判断读音不看显示开关，只是首选退回整键/前缀词。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "ziazheliya");
         require(first_two(session, "在这里", "字"),
                 "With sentence candidates off the corrected prefix word must still lead.");
@@ -1151,7 +1121,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
 
     // jiao 叫 = ln2 - 2 = -1.3，几哦啊 = ln0.8 + ln0.3 + ln0.6 = -1.9：纠错领衔。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "jioa");
         require(first_two(session, "叫", "几"), "jioa must lead with jiao and keep the uncorrected reading second.");
         require(find_candidate_index(session, "教") < session.candidates().size(),
@@ -1163,7 +1133,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
     // 纠错读法 zai'zhe'li 命中「在这里」并带 corrected_from（双击重复键已不算多字
     // 纠错，见 test_pinyin 的 shangg 断言；这里改用邻键插入验长度改变读法的会话链路）。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "zaiozheli");
         const auto found = find_candidate_index(session, "在这里");
         require(found < session.candidates().size() && session.candidates()[found].corrected_from == "zaiozheli",
@@ -1177,7 +1147,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
     // 不出现——少一个音节的句子在真实语言模型里常常分更高，会稳定挂在第 2 位。候选里
     // 不应有任何纠错标记（社 作为 shu 的前缀单字以外不该出现）。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "shue");
         require(session.candidates().front().word == "数额" &&
                     std::none_of(session.candidates().begin(), session.candidates().end(),
@@ -1187,7 +1157,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
     // 被裁掉的纠错读法不能波及原读法：xiee 按多一个 e 读成 xie 被丢掉之后，邪恶 后面的
     // 前缀单字 写/些 读音也是 xie，曾因此全被标成纠错。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "xiee");
         require(!session.candidates().empty() && session.candidates().front().word == "邪恶" &&
                     find_candidate_index(session, "写") < session.candidates().size() &&
@@ -1198,7 +1168,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
 
     // 罕见音节：来这里 = ln3000+9-2 = 15.0，俩这里 = -0.9。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "liazheli");
         require(first_two(session, "来这里", "俩"),
                 "liazheli must lead with 来这里 and keep the uncorrected reading second.");
@@ -1207,7 +1177,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
     // 没有上下文时原读法占优：你啊 = ln0.9 + ln0.6 = -0.6，奶 = ln0.9 - 2 = -2.1。
     // 原读法领衔，分差 1.5 在 3.0 以内，纠错读法占第 2 位。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "nia");
         require(first_two(session, "你", "奶"), "nia must keep 你 first and offer 奶 second.");
         require(session.get_pinyin_segmentation_with_cases() == "ni'a",
@@ -1217,7 +1187,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
     // 两边都是整词：我们俩 = ln2000+9 = 16.6，我们来 = ln2500+9-2 = 14.8。原读法领衔，
     // 纠错第 2 位。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "womenlia");
         require(first_two(session, "我们俩", "我们来"),
                 "A close correction must take the second slot under the leading typed reading.");
@@ -1228,7 +1198,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
         database.execute("UPDATE tbl_3_w SET weight = 20 WHERE value = '我们来';");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "womenlia");
         require(session.candidates().front().word == "我们俩" &&
                     find_candidate_index(session, "我们来") == session.candidates().size(),
@@ -1241,7 +1211,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
         database.execute("UPDATE tbl_3_w SET weight = 50000 WHERE value = '我们来';");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "womenlia");
         require(first_two(session, "我们俩", "我们来"),
                 "A correction must never displace a literal dictionary word from the first slot.");
@@ -1256,7 +1226,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
                          "INSERT INTO tbl_2_y VALUES('yong''gan', 'yg', '勇敢', 100000);");
     }
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "yongan");
         require(session.candidates().front().word == "永安",
                 "An alias reading that rewrites the letters must not displace the literal dictionary word.");
@@ -1264,7 +1234,7 @@ void run_legal_input_correction_tests(const std::filesystem::path &data_director
 
     // 纠错关闭：合法输入照原样查。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         type(session, "ziazheli");
         require(find_candidate_index(session, "在这里") == session.candidates().size(),
                 "The legal-input correction must stay off with autocorrection disabled.");
@@ -1302,7 +1272,7 @@ void run_autocorrect_costlier_context_tests(const std::filesystem::path &data_di
     lattice_only.word_lattice = true;
 
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         session.set_sentence_association(lattice_only);
         type(session, "sahngna");
         require(!session.candidates().empty() && session.candidates().front().word == "桑拿",
@@ -1310,30 +1280,16 @@ void run_autocorrect_costlier_context_tests(const std::filesystem::path &data_di
         require(session.get_pinyin_segmentation_with_cases() == "sahng'na",
                 "The preedit must follow the promoted costlier correction.");
     }
-    // 只开万象来源行、不显示 Trigram 整句（用户实际配置）：上下文消解照样生效。fixture
-    // 没有 .gram，出不了〔万象〕整句行，贵档胜者由它的最长前缀词「桑拿」领衔。
-    {
-        SentenceAssociationOptions collocation_only;
-        collocation_only.collocation_rerank = true;
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
-        session.set_sentence_association(collocation_only);
-        type(session, "sahngna");
-        require(!session.candidates().empty() && session.candidates().front().word == "桑拿",
-                "The context rerank must run whenever any sentence source is on, not only the Trigram row.");
-    }
-
     std::filesystem::remove_all(directory);
 }
 
 // 纠错开关关掉后，查询之外的几条路径也必须按字面切分，否则它们和查询落在不同的键上：
 // - 写回：选中后调频要把字面键 hao'yong'a 的行改掉，而不是别名重切出的 hao'yong'ga；
-// - 辅助码：带辅助码的输入自己切底串，不能让 haoyonga 经别名层变成 hao'yong'ga（辅助码只在底串是完整拼音时生效）；
 // - 固定位置：laing 的上下文 key 不能被切成 liang，和真正输入 liang 的那组混到一起。
 void run_autocorrect_off_consistency_tests(const std::filesystem::path &data_directory)
 {
     const std::filesystem::path directory = data_directory / "autocorrect-off-consistency";
     std::filesystem::create_directories(directory);
-    write_file(directory / "helpcodes" / "helpcode.txt", "好=ef\n用=gh\n啊=ij\n阿=kl\n");
     {
         Database database(directory / "msime.db");
         database.execute("CREATE TABLE tbl_3_h(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
@@ -1353,7 +1309,7 @@ void run_autocorrect_off_consistency_tests(const std::filesystem::path &data_dir
     paths.dictionaries = directory;
 
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, paths);
         type(session, "haoyonga");
         require(session.select_candidate(candidate_index(session, "好用啊")).commit == "好用啊",
                 "The literal reading of haoyonga must be selectable with autocorrection off.");
@@ -1363,18 +1319,7 @@ void run_autocorrect_off_consistency_tests(const std::filesystem::path &data_dir
     }
 
     {
-        metasequoia::InputSession helpcode(SchemeType::Quanpin, 0u, true, true, true, paths);
-        helpcode.set_quanpin_helpcode_enabled(true);
-        require(helpcode.set_helpcode_schema("lantian"), "The helpcode fixture was not selected.");
-        type(helpcode, "haoyongaK");
-        require(find_candidate_index(helpcode, "好用啊") < helpcode.candidates().size(),
-                "With autocorrection off a helpcode must still offer the literal reading hao'yong'a.");
-        require(find_candidate_index(helpcode, "好用嘎") == helpcode.candidates().size(),
-                "With autocorrection off a helpcode must not query the alias re-cut hao'yong'ga.");
-    }
-
-    {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, paths);
         session.enable_fixed_positions();
         type(session, "laing");
         const auto index = candidate_index(session, "来");
@@ -1456,7 +1401,7 @@ void run_literal_segmentation_arbitration_tests(const std::filesystem::path &dat
 
     // 另一种切分的整句分高出一截：它领衔，预编辑跟着它分；原切分的整句分差太远，不占第 2 位。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         session.set_sentence_association(lattice_only);
         type(session, "yibananzhao");
         require(!session.candidates().empty() && session.candidates().front().word == "一般按照",
@@ -1471,14 +1416,14 @@ void run_literal_segmentation_arbitration_tests(const std::filesystem::path &dat
     }
     // 整句来源全关：没有整句可比，与改造前一致，仍按最少音节切分。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         type(session, "yibananzhao");
         require(session.get_pinyin_segmentation_with_cases() == "yi'ba'nan'zhao" && !has_word(session, "一般按照"),
                 "Without any sentence source the segmentation must not be re-arbitrated.");
     }
     // 主切领衔、另一读法分差以内：它的整句紧跟在第 2 位。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         session.set_sentence_association(lattice_only);
         type(session, "fanganhao");
         const auto &candidates = session.candidates();
@@ -1550,7 +1495,7 @@ void run_autocorrect_selection_consumption_tests(const std::filesystem::path &da
 
     // 多打一个 u：整词上屏后不能剩下 i。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "buuhui");
         const auto committed = session.select_candidate(candidate_index(session, "不会"));
         require(committed.commit == "不会" && !session.has_composition(),
@@ -1558,7 +1503,7 @@ void run_autocorrect_selection_consumption_tests(const std::filesystem::path &da
     }
     // 只选前缀「不」：剩下的部分（hui 或 uhui）仍要能出「会」。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "buuhui");
         (void)session.select_candidate(candidate_index(session, "不"));
         require(session.has_composition() && (session.preedit() == "hui" || session.preedit() == "uhui") &&
@@ -1567,7 +1512,7 @@ void run_autocorrect_selection_consumption_tests(const std::filesystem::path &da
     }
     // 漏打一个 a：选「张」只消耗 zhng，剩下 guo。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "zhngguo");
         (void)session.select_candidate(candidate_index(session, "张"));
         require(session.has_composition() && session.preedit() == "guo",
@@ -1575,7 +1520,7 @@ void run_autocorrect_selection_consumption_tests(const std::filesystem::path &da
     }
     // 合法输入照旧按读音长度消耗。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "nihao");
         (void)session.select_candidate(candidate_index(session, "你"));
         require(session.has_composition() && session.preedit() == "hao",
@@ -1583,7 +1528,7 @@ void run_autocorrect_selection_consumption_tests(const std::filesystem::path &da
     }
     // 要回溯才切得开的合法输入不进纠错：预编辑按字面切分，选「再」剩 jinuta。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, all_types, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, all_types, true, true, paths);
         type(session, "zaijinuta");
         require(session.get_pinyin_segmentation_with_cases() == "zai'ji'nu'ta",
                 "A legal input must be displayed by its literal segmentation.");
@@ -1665,7 +1610,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
 
     // 远键替换：shatg → shang（生成对，贵档 15）。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "shatg");
         const auto found = find_candidate_index(session, "上");
         require(found < session.candidates().size() && session.candidates()[found].corrected_from == "shatg",
@@ -1675,7 +1620,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
     // 远键插入（③）已随本任务移除：schang（c 既非 s 的邻键也非 h 的邻键，且不是
     // 任何合法音节的远键替换）必须不再有纠错读法。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "schang");
         require(quanpin::autocorrect_cut("schang", both).empty(),
                 "Far-key insertions were removed: schang must have no correction cut.");
@@ -1688,7 +1633,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
     // chng→cang（生成远键替换 h→a，15）。最优切分为纯静态时生成切分整体丢弃：
     // 仓不出现（混表加权仲裁依赖训练权重，方向阶段 3），长照常领衔。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "chng");
         require(candidate_index(session, "长") == 0, "The in-table cheaper deletion reading must lead for chng.");
         require(
@@ -1701,7 +1646,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
     // 生成式插入已随本任务移除，shang 读法（旧生成插入 15）不再存在。静态读法的
     // 沙汤扎（sha'tang'zh 精确键）在场，上周（shang+zh）不得出现。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both, true, true, paths);
         type(session, "shatngzh");
         require(find_candidate_index(session, "沙汤扎") < session.candidates().size(),
                 "The head-composition path must still correct shatng to sha+tang.");
@@ -1717,8 +1662,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
     {
         const unsigned transposition_only_product =
             quanpin::kAutocorrectTransposition | quanpin::kAutocorrectDeletion | quanpin::kAutocorrectInsertion;
-        metasequoia::InputSession session(SchemeType::Quanpin, both | transposition_only_product, true, true, true,
-                                          paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, both | transposition_only_product, true, true, paths);
         type(session, "shabgz");
         const auto composed = find_candidate_index(session, "上周");
         require(composed == 0 && session.candidates()[composed].pinyin == "shang'z" &&
@@ -1728,8 +1672,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
                     .c_str());
 
         // 邻键位关掉则 head 无读法，组合不发生：只剩 'sha' 前缀扫出的上，不带纠错标记。
-        metasequoia::InputSession without_neighbor(SchemeType::Quanpin, transposition_only_product, true, true, true,
-                                                   paths);
+        metasequoia::InputSession without_neighbor(SchemeType::Quanpin, transposition_only_product, true, true, paths);
         type(without_neighbor, "shabgz");
         require(std::none_of(without_neighbor.candidates().begin(), without_neighbor.candidates().end(),
                              [](const WordItem &item) { return !item.corrected_from.empty(); }),
@@ -1750,7 +1693,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
         {
             for (const unsigned mask : {neighbor_product, both | neighbor_product})
             {
-                metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, true, paths);
+                metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, paths);
                 type(session, spelled);
                 const auto plain = find_candidate_index(session, "欢");
                 require(plain < session.candidates().size() && session.candidates()[plain].corrected_from.empty() &&
@@ -1800,7 +1743,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
                         (std::string("A self-consistent plain reading must survive the tail path (") + test.input +
                          " -> " + dictionary.get_pinyin_segmentation() + ").")
                             .c_str());
-                metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, true, paths);
+                metasequoia::InputSession session(SchemeType::Quanpin, mask, true, true, paths);
                 type(session, test.input);
                 const auto plain = find_candidate_index(session, test.plain_word);
                 require(plain < session.candidates().size() && session.candidates()[plain].corrected_from.empty(),
@@ -1888,7 +1831,7 @@ void run_autocorrect_generated_space_tests(const std::filesystem::path &data_dir
     // 守卫与合法输入：尾位插入（shangv 类）受简拼尾守卫——纠错不触发由
     // test_pinyin 的 zheg 用例与输入门不变式覆盖，此处不重复；合法拼写原样直出。
     {
-        metasequoia::InputSession legal(SchemeType::Quanpin, both, true, true, true, paths);
+        metasequoia::InputSession legal(SchemeType::Quanpin, both, true, true, paths);
         type(legal, "shang");
         require(candidate_index(legal, "上") == 0 && legal.candidates()[0].corrected_from.empty(),
                 "A legal spelling must stay uncorrected.");
@@ -1940,7 +1883,7 @@ void run_autocorrect_pure_jianpin_guard_tests(const std::filesystem::path &data_
     for (const Case &test : {Case{"nbn", "能不能", "n'b'n", "难"}, Case{"nqn", "女青年", "n'q'n", "难"},
                              Case{"bqng", "并且能够", "b'q'n'g", "帮"}, Case{"bng", "不能够", "b'n'g", "帮"}})
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, all, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, all, true, true, paths);
         type(session, test.input);
         require(!session.candidates().empty() && session.candidates().front().word == test.word &&
                     session.candidates().front().corrected_from.empty(),
@@ -1956,7 +1899,7 @@ void run_autocorrect_pure_jianpin_guard_tests(const std::filesystem::path &data_
 
     // 选纯简拼的前缀单字只消耗它自己的声母，后面的 bn 留着继续输入。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, all, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, all, true, true, paths);
         type(session, "nbn");
         const auto committed = session.select_candidate(candidate_index(session, "能"));
         require(committed.commit == "能" && session.has_composition() && session.preedit() == "bn",
@@ -1965,7 +1908,7 @@ void run_autocorrect_pure_jianpin_guard_tests(const std::filesystem::path &data_
 
     // 含双字母切分的输入不是纯简拼，漏字纠错照旧命中「上」并记下敲入的字母。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, all, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, all, true, true, paths);
         type(session, "shng");
         const auto found = find_candidate_index(session, "上");
         require(found < session.candidates().size() && session.candidates()[found].corrected_from == "shng",
@@ -1974,7 +1917,7 @@ void run_autocorrect_pure_jianpin_guard_tests(const std::filesystem::path &data_
 
     // 纠错关时逐位不变：纯简拼输入仍由字面简拼读法领衔，且无纠错标记。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, true, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0u, true, true, paths);
         type(session, "bqng");
         require(!session.candidates().empty() && session.candidates().front().word == "并且能够" &&
                     session.candidates().front().corrected_from.empty(),
@@ -2003,9 +1946,6 @@ void run_caret_prefix_session_tests(const std::filesystem::path &data_directory)
         database.execute("CREATE TABLE tbl_1_y(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
                          "INSERT INTO tbl_1_y VALUES('ya','y','呀',100);"
                          "INSERT INTO tbl_1_y VALUES('ya','y','压',90);");
-        database.execute("CREATE TABLE wubi86(key TEXT,value TEXT,weight INTEGER);"
-                         "INSERT INTO wubi86 VALUES('aaaa','工',100);"
-                         "INSERT INTO wubi86 VALUES('aaaa','或',50);");
     }
 
     metasequoia::RuntimePaths paths;
@@ -2036,12 +1976,12 @@ void run_caret_prefix_session_tests(const std::filesystem::path &data_directory)
     // caret 未设置或落在末尾时与现状整串解码零差异。
     const std::string sentence = "ni'hao'shi'jie";
     const auto quanpin_words = [&](const std::string &typed) {
-        metasequoia::InputSession other(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession other(SchemeType::Quanpin, 0, true, false, paths);
         type(other, typed);
         return words_of(other);
     };
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, false, paths);
         type(session, sentence);
         require(session.has_composition() && session.prefix_end() == sentence.size() &&
                     session.pending_suffix().empty(),
@@ -2118,7 +2058,7 @@ void run_caret_prefix_session_tests(const std::filesystem::path &data_directory)
     // 只有一个单元时首单元内侧向上取整就是整串：按整串解码而非空前缀，
     // 候选窗不被 IsCaretPrefixEmpty 收起。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, false, paths);
         type(session, "ya");
         require(session.prefix_end() == 2 && !session.candidates().empty(),
                 "The unset 'ya' caret must decode the whole string");
@@ -2131,14 +2071,13 @@ void run_caret_prefix_session_tests(const std::filesystem::path &data_directory)
                 "An intra-first-unit caret must decode exactly like the whole 'ya'");
     }
 
-    // pending_suffix 保留原始大小写：大写字母从光标处插入后原样留在后缀里。
+    // pending_suffix 保留原始大小写：混合大小写原串在光标清零后原样留在后缀里。
     {
-        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, false, paths);
-        type(session, "ni'hao");
-        session.handle_command(metasequoia::Command::MoveHome);
-        require(session.handle_character('H').handled, "The uppercase insert at the caret was rejected");
-        require(session.editing_text() == "Hni'hao" && session.caret_position() == 1,
-                "The uppercase insert lost its case or position");
+        metasequoia::InputSession session(SchemeType::Quanpin, 0, true, false, paths);
+        session.set_pinyin_sequence("hni'hao");
+        session.set_pinyin_sequence_with_cases("Hni'hao");
+        session.recompute_candidates();
+        require(session.editing_text() == "Hni'hao", "The cased input lost its original casing.");
         session.set_caret(0);
         session.recompute_candidates();
         require(session.prefix_end() == 0 && session.pending_suffix() == "Hni'hao",
@@ -2146,23 +2085,6 @@ void run_caret_prefix_session_tests(const std::filesystem::path &data_directory)
         session.set_caret(std::nullopt);
         session.recompute_candidates();
         require(session.editing_text() == "Hni'hao", "Restoring the end caret altered the raw text");
-    }
-
-    // 无单元模型（五笔）：segment_raw_boundaries 为空 → caret 移动不量化，候选零变化。
-    {
-        metasequoia::InputSession session(SchemeType::Wubi, 0, true, true, false, paths);
-        type(session, "aaaa");
-        require(session.has_composition() && candidate_index(session, "工") < session.candidates().size(),
-                "The wubi fixture lost its candidates");
-        const auto native = words_of(session);
-        for (const std::size_t caret : {std::size_t(0), std::size_t(2)})
-        {
-            session.set_caret(caret);
-            session.recompute_candidates();
-            require(same_word_list(session, native), "A scheme without the unit model must not re-decode by caret");
-            require(session.prefix_end() == 4 && session.pending_suffix().empty(),
-                    "Without a unit model the caret never shortens the decode");
-        }
     }
 
     // 双拼贪心配对（engine spec #187）：nihkb; → {0,2,4,6}、nihcb; → {0,2,3,5,6}，
@@ -2232,13 +2154,6 @@ int run_test()
 
 #ifndef METASEQUOIA_FREQUENCY_TESTS_ONLY
     {
-        const std::filesystem::path helpcode_directory = data_directory / "helpcodes";
-        write_file(helpcode_directory / "helpcode.txt", "你=ab\n拟=cd\n好=ef\n");
-        write_file(helpcode_directory / "zrm_helpcode_big_unique.txt", "你=cb\n拟=ad\n好=ef\n");
-        write_file(helpcode_directory / "shouyou2_0_helpcode.txt", "你=ab\n拟=cd\n好=ef\n");
-        write_file(helpcode_directory / "shouyouplus_helpcode.txt", "你=ab\n拟=cd\n好=ef\n");
-        write_file(helpcode_directory / "xiaohe_helpcode.txt", "你=ab\n拟=cd\n好=ef\n");
-
         Database database(data_directory / "msime.db");
         database.execute("CREATE TABLE tbl_2_n(key TEXT, jp TEXT, value TEXT, weight INTEGER)");
         database.execute("INSERT INTO tbl_2_n VALUES('ni''hao', 'nh', '你好', 200)");
@@ -2268,7 +2183,7 @@ int run_test()
         database.execute("INSERT INTO tbl_2_t VALUES('te''le','tl','特乐',100)");
         database.execute("CREATE TABLE tbl_3_x(key TEXT,jp TEXT,value TEXT,weight INTEGER)");
         {
-            metasequoia::InputSession portable(SchemeType::Quanpin, true, false);
+            metasequoia::InputSession portable(SchemeType::Quanpin, 1u);
             type(portable, "xi'te'le");
             const auto first = portable.select_candidate(candidate_index(portable, "西"));
             require(first.commit == "西" && portable.has_composition() && portable.preedit() == "te'le",
@@ -2298,7 +2213,7 @@ int run_test()
                     "A phrase abandoned by Backspace was learned together with the next composition.");
         }
         {
-            metasequoia::InputSession unlearned(SchemeType::Quanpin, true, false, true, false);
+            metasequoia::InputSession unlearned(SchemeType::Quanpin, 1u, true, false);
             type(unlearned, "xi'te'le");
             (void)unlearned.select_candidate(candidate_index(unlearned, "西"));
             const auto punctuation = unlearned.handle_punctuation(',');
@@ -2306,9 +2221,8 @@ int run_test()
                     "Punctuation failed to finish the remaining portable composition atomically.");
         }
 
-        // 整句候选（词格 / Google 解码器）在词库里没有对应的行，调频无处落笔：用户
-        // 选中一条整句多少次，它下次仍然要靠猜，排序也跟着重算。选中即落成用户词组，
-        // 之后同样的输入就由词库那一行来回答。
+        // 整句候选（词格）在词库里没有对应的行，调频无处落笔：用户选中一条整句多少次，它
+        // 下次仍然要靠猜，排序也跟着重算。选中即落成用户词组，之后同样的输入就由词库那一行来回答。
         database.execute("CREATE TABLE tbl_1_n(key TEXT,jp TEXT,value TEXT,weight INTEGER)");
         database.execute("INSERT INTO tbl_1_n VALUES('na','n','那',100)");
         database.execute("INSERT INTO tbl_1_y VALUES('yi','y','一',100)");
@@ -2317,15 +2231,14 @@ int run_test()
         database.execute("CREATE TABLE tbl_3_n(key TEXT,jp TEXT,value TEXT,weight INTEGER)");
         {
             metasequoia::InputSession sentence(SchemeType::Quanpin);
-            // 整句联想默认全关，这一段考的就是整句候选，得先把造句那两条打开。
+            // 整句联想默认全关，这一段考的就是整句候选，得先把词格打开。
             SentenceAssociationOptions association;
             association.word_lattice = true;
-            association.google = true;
             sentence.set_sentence_association(association);
             type(sentence, "na'yi'tiao");
             const auto guessed = candidate_index(sentence, "那一条");
             const auto guessed_source = sentence.candidates()[guessed].source;
-            require(guessed_source == CandidateSource::Generated || guessed_source == CandidateSource::Fallback,
+            require(guessed_source == CandidateSource::Generated,
                     "The sentence under test must be a guess, not a dictionary row.");
             require(sentence.select_candidate(guessed).commit == "那一条" && !sentence.has_composition(),
                     "Selecting a whole-sentence candidate did not commit it.");
@@ -2335,18 +2248,16 @@ int run_test()
 
             type(sentence, "na'yi'tiao");
             const auto learned = candidate_index(sentence, "那一条");
-            require(sentence.candidates()[learned].source != CandidateSource::Generated &&
-                        sentence.candidates()[learned].source != CandidateSource::Fallback,
+            require(sentence.candidates()[learned].source != CandidateSource::Generated,
                     "The learned sentence did not come back as a dictionary row.");
             require(learned == 0, "The learned sentence did not outrank the guessed ones.");
             (void)sentence.select_candidate(learned);
         }
         {
             // 学习整句是造词，不是调频：关掉候选学习的会话一条也不该落库。
-            metasequoia::InputSession unlearned(SchemeType::Quanpin, 0, true, true, false);
+            metasequoia::InputSession unlearned(SchemeType::Quanpin, 0u, true, false);
             SentenceAssociationOptions association;
             association.word_lattice = true;
-            association.google = true;
             unlearned.set_sentence_association(association);
             type(unlearned, "na'yi'na");
             const auto guessed = candidate_index(unlearned, "那一那");
@@ -2409,7 +2320,6 @@ int run_test()
             {
                 type(session, input);
             }
-            const auto query_before_selection = session.online_query();
             const auto first = session.advance_composition_after_selection("xi", "西", "xi");
             require(first.continues_composition && session.get_pinyin_sequence() == "te'le",
                     "Partial selection lost the remaining manually delimited input.");
@@ -2418,14 +2328,6 @@ int run_test()
             const auto progress = session.update_creating_word_progress("", "", "西", first);
             require(!progress.completed && progress.pinyin == "xi" && progress.preedit == "西te'le",
                     "Partial selection produced the wrong phrase progress.");
-            require(query_before_selection && !session.apply_online_candidate(*query_before_selection, "旧",
-                                                                              CandidateSource::CloudSuggestion),
-                    "Partial selection accepted a result for the previous composition.");
-            const auto modern_query = session.online_query();
-            const auto host_query = session.get_cloud_query_state();
-            require(modern_query && modern_query->query_text == host_query.query_text &&
-                        modern_query->cache_key == host_query.cache_key,
-                    "Portable and asynchronous hosts produced different online queries.");
             const auto last = session.advance_composition_after_selection("te'le", "特乐", "te'le");
             require(!last.continues_composition && last.consumed_raw_input_with_cases == "te'le",
                     "The final selection did not report the raw input it consumed.");
@@ -2467,7 +2369,6 @@ int run_test()
                 "The default input scheme should be full pinyin.");
         require(default_session.quanpin_autocorrect_types() == 0,
                 "Pinyin autocorrection should default to off (no type bits set).");
-        require(default_session.helpcode_enabled(), "Helpcode should be enabled by default.");
         require(default_session.chinese_punctuation_enabled(), "Chinese punctuation should be enabled by default.");
         require(default_session.candidate_learning_enabled(), "Candidate learning should be enabled by default.");
 
@@ -2577,36 +2478,20 @@ int run_test()
         no_autocorrect_session.set_quanpin_autocorrect_types(both_types);
         require(no_autocorrect_session.quanpin_autocorrect_types() == both_types,
                 "The requested pinyin autocorrect mask was not retained.");
-        metasequoia::InputSession no_helpcode_session(SchemeType::Quanpin, true, false);
-        require(!no_helpcode_session.helpcode_enabled(), "The requested helpcode setting was not retained.");
-        type(no_helpcode_session, "ni");
-        require(!no_helpcode_session.handle_character('H').handled && no_helpcode_session.preedit() == "ni",
-                "A constructor-disabled Quanpin helpcode key was swallowed.");
 
         metasequoia::InputSession shuangpin_session(SchemeType::Shuangpin);
         require(shuangpin_session.scheme_type() == SchemeType::Shuangpin,
                 "The requested double-pinyin scheme was not retained.");
         require(shuangpin_session.handle_character('n').handled && shuangpin_session.preedit() == "n",
                 "A valid Shuangpin letter was rejected.");
-        metasequoia::InputSession japanese_session(SchemeType::JapaneseRomaji);
-        require(japanese_session.handle_character('k').handled && japanese_session.preedit() == "k",
-                "A valid Japanese romaji letter was rejected.");
-        metasequoia::InputSession wubi_session(SchemeType::Wubi);
-        require(!wubi_session.handle_character('z').handled && wubi_session.preedit().empty(),
-                "An unsupported Wubi letter was swallowed.");
-        type(wubi_session, "abcd");
-        require(!wubi_session.handle_character('e').handled && wubi_session.preedit() == "abcd",
-                "A Wubi letter beyond the four-code limit was swallowed.");
-        require(!wubi_session.handle_character('\'').handled && wubi_session.preedit() == "abcd",
-                "An unsupported Wubi apostrophe was swallowed.");
 
-        metasequoia::InputSession ascii_punctuation_session(SchemeType::Quanpin, true, true, false);
+        metasequoia::InputSession ascii_punctuation_session(SchemeType::Quanpin, 1u, false);
         require(!ascii_punctuation_session.chinese_punctuation_enabled(),
                 "The requested punctuation setting was not retained.");
         require(!ascii_punctuation_session.handle_punctuation('.').handled,
                 "Disabled Chinese punctuation swallowed ASCII punctuation.");
 
-        metasequoia::InputSession no_learning_session(SchemeType::Quanpin, true, true, true, false);
+        metasequoia::InputSession no_learning_session(SchemeType::Quanpin, 1u, true, false);
         require(!no_learning_session.candidate_learning_enabled(),
                 "The requested candidate-learning setting was not retained.");
         type(no_learning_session, "buhao");
@@ -2625,8 +2510,8 @@ int run_test()
         require(!uppercase_session.handle_character('N').handled,
                 "An uppercase letter was swallowed while no composition was active.");
         type(uppercase_session, "ni");
-        require(uppercase_session.handle_character('H').handled && uppercase_session.preedit() == "niH",
-                "An uppercase helpcode was rejected from an active pinyin composition.");
+        require(!uppercase_session.handle_character('H').handled && uppercase_session.preedit() == "ni",
+                "An uppercase letter was swallowed inside a pinyin composition.");
         uppercase_session.handle_command(metasequoia::Command::Cancel);
 
         metasequoia::InputSession duplicate_apostrophe_session;
@@ -2637,7 +2522,7 @@ int run_test()
                     duplicate_apostrophe_session.preedit() == "ni'",
                 "A duplicate Pinyin apostrophe was swallowed.");
 
-        metasequoia::InputSession session(SchemeType::Quanpin, true, true, true, false);
+        metasequoia::InputSession session(SchemeType::Quanpin, 1u, true, false);
         type(session, "nihao");
         require(session.preedit() == "nihao", "The preedit did not mirror the raw pinyin.");
         require(session.raw_segmentation() == "ni'hao" && session.normalized_segmentation() == "ni'hao",
@@ -2759,363 +2644,14 @@ int run_test()
                 "Cancel did not discard the composition.");
 
         type(session, "nihao");
-        session.switch_scheme(SchemeType::Wubi);
-        require(session.scheme() == SchemeType::Wubi, "Switching to Wubi did not update the active scheme.");
+        session.switch_scheme(SchemeType::Shuangpin);
+        require(session.scheme() == SchemeType::Shuangpin, "Switching to Shuangpin did not update the active scheme.");
         require(!session.has_composition() && session.candidates().empty(),
                 "Switching schemes did not discard the old composition.");
 
-        session.switch_scheme(SchemeType::JapaneseRomaji);
-        require(session.scheme() == SchemeType::JapaneseRomaji,
-                "Switching without a composition did not update the active scheme.");
         session.switch_scheme(SchemeType::Quanpin);
-
-        const std::vector<std::string> supported_helpcode_schemas{"lantian",     "ziranma", "shouyou2_0",
-                                                                  "shouyouplus", "xiaohe",  "jiajia"};
-        for (const std::string &schema : supported_helpcode_schemas)
-        {
-            require(metasequoia::InputSession::is_supported_helpcode_schema(schema) &&
-                        metasequoia::InputSession::select_helpcode_schema(schema),
-                    "A Windows-supported helpcode schema was rejected.");
-        }
-        require(!metasequoia::InputSession::is_supported_helpcode_schema("unknown") &&
-                    !metasequoia::InputSession::select_helpcode_schema("unknown"),
-                "An unknown helpcode schema was accepted.");
-        // User tables in helpcodes/custom: UTF-8 file names, a BOM, CRLF and a full-width colon in the header.
-        const std::filesystem::path custom_directory = data_directory / "helpcodes" / "custom";
-        write_file(custom_directory / std::filesystem::u8path("我的码.txt"),
-                   "\xEF\xBB\xBF# name\xEF\xBC\x9A 我的辅助码\n# name_en: Mine\n你=cb\n拟=ab\n好=ef\n");
-        write_file(custom_directory / "plain.txt", "你=ab\n");
-        write_file(custom_directory / "README.md", "# name: not a schema\n");
-        const auto custom_schemas = HelpcodeUtils::list_custom_helpcode_schemas(data_directory);
-        require(custom_schemas.size() == 2 && custom_schemas[0].schema == "custom/plain" &&
-                    custom_schemas[0].name.empty() && custom_schemas[0].name_en.empty() &&
-                    custom_schemas[1].schema == "custom/我的码" && custom_schemas[1].name == "我的辅助码" &&
-                    custom_schemas[1].name_en == "Mine",
-                "Custom helpcode schemas were not discovered with their header names.");
-        require(HelpcodeUtils::is_helpcode_schema_available(data_directory, "custom/我的码") &&
-                    HelpcodeUtils::is_helpcode_schema_available(data_directory, "lantian") &&
-                    !HelpcodeUtils::is_helpcode_schema_available(data_directory, "custom/missing"),
-                "Custom helpcode availability did not follow the files on disk.");
-        for (const std::string schema : {"custom/", "custom/../helpcode", "custom/a\\b", "custom/.hidden"})
-        {
-            require(!metasequoia::InputSession::is_supported_helpcode_schema(schema),
-                    "A custom helpcode schema escaping its directory was accepted.");
-        }
-        const auto custom_keymap = HelpcodeUtils::load_helpcode_keymap(data_directory, "custom/我的码");
-        require(custom_keymap->size() == 3 && custom_keymap->at("你") == "cb",
-                "A custom helpcode table was not loaded past its header and BOM.");
-        {
-            metasequoia::InputSession custom_helpcode(SchemeType::Quanpin);
-            custom_helpcode.set_quanpin_helpcode_enabled(true);
-            require(custom_helpcode.set_helpcode_schema("custom/我的码"), "A custom helpcode schema was not selected.");
-            type(custom_helpcode, "nihaoC");
-            require(!custom_helpcode.candidates().empty() && custom_helpcode.candidates().front().word == "你好",
-                    "A custom helpcode table did not drive candidate reordering.");
-        }
-
-        metasequoia::InputSession quanpin_helpcode(SchemeType::Quanpin);
-        quanpin_helpcode.set_quanpin_helpcode_enabled(true);
-        require(quanpin_helpcode.set_helpcode_schema("lantian"), "The Lantian helpcode fixture was not selected.");
-        type(quanpin_helpcode, "nihaoC");
-        require(!quanpin_helpcode.candidates().empty() && quanpin_helpcode.candidates().front().word == "拟好",
-                "Quanpin helpcode did not reorder candidates after a complete spelling.");
-        quanpin_helpcode.handle_command(metasequoia::Command::Cancel);
-        type(quanpin_helpcode, "nihC");
-        metasequoia::InputSession quanpin_without_helpcode(SchemeType::Quanpin);
-        quanpin_without_helpcode.set_quanpin_helpcode_enabled(false);
-        require(!quanpin_without_helpcode.helpcode_enabled(),
-                "Disabling Quanpin helpcode was not reflected by the session.");
-        type(quanpin_without_helpcode, "nih");
-        require(!quanpin_without_helpcode.handle_character('C').handled && quanpin_without_helpcode.preedit() == "nih",
-                "A setter-disabled Quanpin helpcode key was swallowed.");
-        require(same_candidate_words(quanpin_helpcode, quanpin_without_helpcode),
-                "Quanpin helpcode changed candidates after an incomplete base spelling.");
-
-        metasequoia::InputSession shuangpin_helpcode(SchemeType::Shuangpin);
-        shuangpin_helpcode.set_shuangpin_helpcode_enabled(true);
-        type(shuangpin_helpcode, "nihcc");
-        require(shuangpin_helpcode.raw_segmentation() == "ni'hc'c" &&
-                    shuangpin_helpcode.normalized_segmentation() == "ni'hao'c" &&
-                    !shuangpin_helpcode.candidates().empty() && shuangpin_helpcode.candidates().front().word == "拟好",
-                "Shuangpin helpcode or exposed segmentation did not match the complete base spelling.");
-
-        metasequoia::InputSession shuangpin_delimited_helpcode(SchemeType::Shuangpin);
-        shuangpin_delimited_helpcode.set_shuangpin_helpcode_enabled(true);
-        type(shuangpin_delimited_helpcode, "nihcAB'");
-        require(shuangpin_delimited_helpcode.raw_segmentation() == "ni'hc'AB" &&
-                    shuangpin_delimited_helpcode.normalized_segmentation() == "ni'hao'AB",
-                "A manual delimiter next to the Shuangpin help codes leaked into the exposed segmentation.");
-
-        metasequoia::InputSession shuangpin_without_helpcode(SchemeType::Shuangpin);
-        shuangpin_without_helpcode.set_shuangpin_helpcode_enabled(false);
-        require(!shuangpin_without_helpcode.helpcode_enabled(),
-                "Disabling Shuangpin helpcode was not reflected by the session.");
-        type(shuangpin_without_helpcode, "ni");
-        require(!shuangpin_without_helpcode.handle_character('H').handled &&
-                    shuangpin_without_helpcode.preedit() == "ni",
-                "A setter-disabled Shuangpin helpcode key was swallowed.");
-
-        // 句中辅助码：反引号后的第一码筛它前面那个音节上的字（lantian 夹具：你=ab、拟=cd、好=ef）。
-        {
-            const auto has_word = [](const metasequoia::InputSession &target, const std::string &word) {
-                const auto &items = target.candidates();
-                return std::any_of(items.begin(), items.end(), [&](const WordItem &item) { return item.word == word; });
-            };
-            const auto enabled_session = []() {
-                auto session = std::make_unique<metasequoia::InputSession>(SchemeType::Shuangpin);
-                session->set_mid_sentence_helpcode_enabled(true);
-                require(session->set_helpcode_schema("lantian"), "The Lantian helpcode fixture was not selected.");
-                return session;
-            };
-
-            metasequoia::InputSession disabled(SchemeType::Shuangpin);
-            type(disabled, "ni");
-            require(!disabled.handle_character('`').handled && disabled.preedit() == "ni",
-                    "A backquote entered the composition while mid-sentence helpcode was off.");
-
-            auto first_code_session = enabled_session();
-            auto &first_code = *first_code_session;
-            type(first_code, "n");
-            require(!first_code.handle_character('`').handled,
-                    "A backquote was accepted after an incomplete shuangpin syllable.");
-            type(first_code, "i`c");
-            require(!first_code.handle_character('`').handled,
-                    "A second backquote was accepted right after a helpcode block.");
-            type(first_code, "hc");
-            require(first_code.preedit() == "ni`chc" && first_code.get_pinyin_sequence_with_cases() == "ni`chc" &&
-                        first_code.get_pinyin_sequence() == "ni'hc",
-                    "The mid-sentence helpcode block was not kept in the raw input.");
-            require(first_code.get_pinyin_segmentation_with_cases() == "ni`c'hc",
-                    "The mid-sentence helpcode block was not shown after its syllable.");
-            require(has_word(first_code, "拟好") && !has_word(first_code, "你好"),
-                    "The mid-sentence first code did not filter the constrained syllable.");
-
-            auto second_code_session = enabled_session();
-            auto &second_code = *second_code_session;
-            type(second_code, "ni`cDhc");
-            require(has_word(second_code, "拟好") && !has_word(second_code, "你好"),
-                    "A matching uppercase second code filtered the constrained syllable away.");
-            auto wrong_second_code_session = enabled_session();
-            auto &wrong_second_code = *wrong_second_code_session;
-            type(wrong_second_code, "ni`cEhc");
-            require(!has_word(wrong_second_code, "拟好") && !has_word(wrong_second_code, "你好"),
-                    "An uppercase second code did not take part in filtering.");
-
-            // 约束挂在后面的音节上：前面的短候选不受影响，选掉之后约束随剩余部分留下来。
-            auto carried_session = enabled_session();
-            auto &carried = *carried_session;
-            type(carried, "nihcbuhc`x");
-            require(has_word(carried, "你好"), "A constraint on a later syllable filtered a shorter candidate.");
-            const auto committed = carried.select_candidate(candidate_index(carried, "你好"));
-            require(committed.commit == "你好" && carried.preedit() == "buhc`x",
-                    "Selecting a prefix dropped the helpcode block of the remaining syllables.");
-            require(!has_word(carried, "不好") && !has_word(carried, "补好"),
-                    "The carried mid-sentence helpcode no longer filtered the remaining syllables.");
-            require(carried.handle_command(metasequoia::Command::Backspace).handled && carried.preedit() == "buhc`",
-                    "Backspace did not remove the helpcode letter.");
-            require(has_word(carried, "不好") && has_word(carried, "补好"),
-                    "A bare backquote still filtered candidates.");
-
-            // 光标移回句中补辅助码：反引号和它后面的码按光标前的部分判断，插在光标处。
-            auto caret_session = enabled_session();
-            auto &caret = *caret_session;
-            type(caret, "nihc");
-            require(caret.handle_command(metasequoia::Command::MoveLeft).handled && caret.caret_position() == 3,
-                    "The caret did not move into the composition.");
-            require(!caret.handle_character('`').handled && caret.preedit() == "nihc",
-                    "A backquote was accepted in the middle of a shuangpin syllable.");
-            require(caret.handle_command(metasequoia::Command::MoveLeft).handled && caret.caret_position() == 2,
-                    "The caret did not move back to the syllable boundary.");
-            require(caret.handle_character('`').handled && caret.preedit() == "ni`hc" && caret.caret_position() == 3,
-                    "A backquote at a mid-composition syllable boundary was not inserted at the caret.");
-            require(!caret.handle_character('`').handled && caret.preedit() == "ni`hc",
-                    "A second backquote was accepted right after a mid-composition marker.");
-            type(caret, "cD");
-            require(caret.preedit() == "ni`cDhc" && caret.caret_position() == 5,
-                    "The mid-composition helpcode letters were not inserted at the caret.");
-            // 辅码段是音节后面单独的一个单元：按段删除、按段跳光标都能只落在它上面。
-            require(caret.segment_raw_boundaries() == std::vector<std::size_t>({0, 2, 5, 7}),
-                    "The mid-sentence helpcode block was not a unit of its own.");
-            // 光标停在辅码段后面：候选跟着光标前缀走，不再是整串的词；回到串尾再按整串解码。
-            require(!has_word(caret, "拟好") && !has_word(caret, "你好"),
-                    "The caret prefix after a mid-sentence helpcode block was not decoded on its own.");
-            require(caret.handle_command(metasequoia::Command::MoveEnd).handled, "The caret did not move to the end.");
-            require(has_word(caret, "拟好") && !has_word(caret, "你好"),
-                    "A helpcode inserted in the middle did not filter its syllable.");
-            for (int step = 0; step < 2; ++step)
-                require(caret.handle_command(metasequoia::Command::MoveLeft).handled, "The caret did not move left.");
-            for (int step = 0; step < 3; ++step)
-                require(caret.handle_command(metasequoia::Command::MoveLeft).handled, "The caret did not move left.");
-            require(caret.caret_position() == 2 && !caret.handle_character('`').handled && caret.preedit() == "ni`cDhc",
-                    "A backquote was accepted in front of an existing helpcode block.");
-        }
-
-        // 句中辅助码的大写触发：完整音节后的大写字母相当于「反引号 + 这个字母」，第二码仍要大写。
-        {
-            const auto has_word = [](const metasequoia::InputSession &target, const std::string &word) {
-                const auto &items = target.candidates();
-                return std::any_of(items.begin(), items.end(), [&](const WordItem &item) { return item.word == word; });
-            };
-            const auto uppercase_session = [](bool uppercase, const ShuangpinProfile &profile) {
-                auto session = std::make_unique<metasequoia::InputSession>(SchemeType::Shuangpin, profile,
-                                                                           metasequoia::RuntimePaths::legacy());
-                session->set_shuangpin_helpcode_enabled(false);
-                session->set_mid_sentence_helpcode_enabled(true);
-                session->set_mid_sentence_uppercase_trigger_enabled(uppercase);
-                require(session->set_helpcode_schema("lantian"), "The Lantian helpcode fixture was not selected.");
-                return session;
-            };
-
-            auto first_session = uppercase_session(true, GetXiaoheShuangpinProfile());
-            auto &first = *first_session;
-            type(first, "niChc");
-            require(first.preedit() == "niChc" && first.get_pinyin_sequence_with_cases() == "niChc" &&
-                        first.get_pinyin_sequence() == "ni'hc",
-                    "An uppercase letter after a complete syllable did not open a mid-sentence helpcode block.");
-            require(first.get_pinyin_segmentation_with_cases() == "niC'hc",
-                    "The uppercase helpcode block was not shown after its syllable.");
-            require(first.segment_raw_boundaries() == std::vector<std::size_t>({0, 2, 3, 5}),
-                    "The uppercase helpcode block was not a unit of its own.");
-            require(has_word(first, "拟好") && !has_word(first, "你好"),
-                    "The uppercase first code did not filter the constrained syllable.");
-            // 大写段之后照样能接反引号段，这一节从大写段之后算起。
-            require(first.handle_character('`').handled && first.preedit() == "niChc`",
-                    "A backquote was rejected after an uppercase helpcode block.");
-
-            auto second_session = uppercase_session(true, GetXiaoheShuangpinProfile());
-            type(*second_session, "niCDhc");
-            require(has_word(*second_session, "拟好") && !has_word(*second_session, "你好"),
-                    "A matching uppercase second code after an uppercase block filtered the syllable away.");
-            auto wrong_second_session = uppercase_session(true, GetXiaoheShuangpinProfile());
-            type(*wrong_second_session, "niCEhc");
-            require(!has_word(*wrong_second_session, "拟好") && !has_word(*wrong_second_session, "你好"),
-                    "An uppercase second code after an uppercase block did not take part in filtering.");
-
-            // 只有在完整音节后才开段：音节中间的大写字母不收（辅助码开关关着时）。
-            auto middle_session = uppercase_session(true, GetXiaoheShuangpinProfile());
-            type(*middle_session, "n");
-            require(!middle_session->handle_character('C').handled && middle_session->preedit() == "n",
-                    "An uppercase letter in the middle of a syllable was accepted as a helpcode.");
-
-            // 勾选关着：大写字母不开段，原来的规则不变。
-            auto off_session = uppercase_session(false, GetXiaoheShuangpinProfile());
-            type(*off_session, "ni");
-            require(!off_session->handle_character('C').handled && off_session->preedit() == "ni",
-                    "An uppercase letter opened a block while the uppercase trigger was off.");
-
-            // 约束挂在后面的音节上：选掉前面的词，大写段随剩余部分留下来。
-            auto carried_session = uppercase_session(true, GetXiaoheShuangpinProfile());
-            auto &carried = *carried_session;
-            type(carried, "nihcbuhcX");
-            require(has_word(carried, "你好"), "An uppercase block on a later syllable filtered a shorter candidate.");
-            const auto committed = carried.select_candidate(candidate_index(carried, "你好"));
-            require(committed.commit == "你好" && carried.preedit() == "buhcX",
-                    "Selecting a prefix dropped the uppercase block of the remaining syllables.");
-            require(!has_word(carried, "不好") && !has_word(carried, "补好"),
-                    "The carried uppercase block no longer filtered the remaining syllables.");
-
-            // 微软双拼的 ; 韵母：大写段不算这一节的键，nihkXb; 里 b; 是一个音节。
-            auto microsoft_session = uppercase_session(true, GetMicrosoftShuangpinProfile());
-            type(*microsoft_session, "nihkXb");
-            require(microsoft_session->handle_character(';').handled && microsoft_session->preedit() == "nihkXb;",
-                    "The semicolon final was rejected after an uppercase helpcode block.");
-        }
-
-        // 双拼末尾辅助码关掉直接触发：辅码改由引导键（输入串里的 |，宿主把反引号或分号换成它）或大写字母
-        // 引出，一码按首末字重排、两码按首末字筛选（lantian 夹具：你=ab、拟=cd、好=ef）。
-        {
-            const auto has_word = [](const metasequoia::InputSession &target, const std::string &word) {
-                const auto &items = target.candidates();
-                return std::any_of(items.begin(), items.end(), [&](const WordItem &item) { return item.word == word; });
-            };
-            const auto indirect_session = [](bool uppercase, const ShuangpinProfile &profile) {
-                auto session = std::make_unique<metasequoia::InputSession>(SchemeType::Shuangpin, profile,
-                                                                           metasequoia::RuntimePaths::legacy());
-                session->set_shuangpin_helpcode_enabled(true);
-                session->set_shuangpin_helpcode_triggers(false, uppercase);
-                require(session->set_helpcode_schema("lantian"), "The Lantian helpcode fixture was not selected.");
-                return session;
-            };
-
-            // 关着直接触发：完整音节后多出来的键不再当单码。
-            auto plain_session = indirect_session(false, GetXiaoheShuangpinProfile());
-            type(*plain_session, "nihcc");
-            require(!plain_session->has_active_helpcode(),
-                    "A trailing letter was read as a helpcode while the end helpcode was indirect.");
-
-            auto single_session = indirect_session(false, GetXiaoheShuangpinProfile());
-            auto &single = *single_session;
-            type(single, "n");
-            require(!single.handle_character('|').handled && single.preedit() == "n",
-                    "An end helpcode marker was accepted after an incomplete shuangpin syllable.");
-            type(single, "ihc");
-            require(single.handle_character('|').handled && single.preedit() == "nihc|",
-                    "The end helpcode marker was not accepted after complete syllables.");
-            require(!single.handle_character('|').handled, "A second end helpcode marker was accepted.");
-            type(single, "c");
-            require(single.get_pinyin_sequence_with_cases() == "nihc|c" && single.get_pinyin_sequence() == "nihc" &&
-                        single.has_active_helpcode(),
-                    "The end helpcode block was not kept apart from the pinyin.");
-            require(single.get_pinyin_segmentation_with_cases() == "ni'hc|c",
-                    "The end helpcode block was not shown after the last syllable.");
-            require(single.segment_raw_boundaries() == std::vector<std::size_t>({0, 2, 4, 6}),
-                    "The end helpcode block was not a unit of its own.");
-            require(!single.candidates().empty() && single.candidates().front().word == "拟好" &&
-                        has_word(single, "你好"),
-                    "A single indirect end helpcode did not reorder candidates by their first character.");
-
-            auto double_session = indirect_session(false, GetXiaoheShuangpinProfile());
-            type(*double_session, "nihc|cE");
-            require(has_word(*double_session, "拟好") && !has_word(*double_session, "你好"),
-                    "Two indirect end helpcodes did not filter by the first and last characters.");
-
-            // 引导键只在输入末尾收：光标移回句中时仍按标点处理。
-            auto caret_session = indirect_session(false, GetXiaoheShuangpinProfile());
-            type(*caret_session, "nihc");
-            require(caret_session->handle_command(metasequoia::Command::MoveLeft).handled &&
-                        caret_session->handle_command(metasequoia::Command::MoveLeft).handled &&
-                        !caret_session->handle_character('|').handled && caret_session->preedit() == "nihc",
-                    "An end helpcode marker was accepted in the middle of the composition.");
-
-            // 选掉前面的词，末尾段随剩余部分留下来；退格先删辅码。
-            auto carried_session = indirect_session(false, GetXiaoheShuangpinProfile());
-            auto &carried = *carried_session;
-            type(carried, "nihcbuhc|x");
-            require(has_word(carried, "你好"), "A single end helpcode filtered a shorter candidate away.");
-            const auto committed = carried.select_candidate(candidate_index(carried, "你好"));
-            require(committed.commit == "你好" && carried.preedit() == "buhc|x" && carried.has_active_helpcode(),
-                    "Selecting a prefix dropped the end helpcode block of the remaining syllables.");
-            require(carried.handle_command(metasequoia::Command::Backspace).handled && carried.preedit() == "buhc|" &&
-                        !carried.has_active_helpcode(),
-                    "Backspace did not remove the end helpcode letter.");
-
-            // 大写触发：完整音节后的大写字母开一段末尾段，第二码大小写都算。
-            auto upper_session = indirect_session(true, GetXiaoheShuangpinProfile());
-            auto &upper = *upper_session;
-            type(upper, "nihcCe");
-            require(upper.get_pinyin_sequence() == "nihc" && upper.get_pinyin_segmentation_with_cases() == "ni'hcCe",
-                    "An uppercase letter after complete syllables did not open an end helpcode block.");
-            require(has_word(upper, "拟好") && !has_word(upper, "你好"),
-                    "An uppercase end helpcode block did not filter candidates.");
-
-            // 微软双拼：末尾段后面的 ; 不是韵母。
-            auto microsoft_session = indirect_session(false, GetMicrosoftShuangpinProfile());
-            type(*microsoft_session, "nihk|ce");
-            require(!microsoft_session->handle_character(';').handled && microsoft_session->preedit() == "nihk|ce",
-                    "A semicolon after an end helpcode block was taken as the ing final.");
-
-            // 直接触发开着、或直接辅助码（万象式）接管辅码时，引导键不收。
-            auto direct_session = indirect_session(false, GetXiaoheShuangpinProfile());
-            direct_session->set_shuangpin_helpcode_triggers(true, false);
-            type(*direct_session, "nihc");
-            require(!direct_session->handle_character('|').handled,
-                    "An end helpcode marker was accepted while the end helpcode was direct.");
-            auto wanxiang_session = indirect_session(false, GetXiaoheShuangpinProfile());
-            wanxiang_session->set_direct_helpcode_enabled(true);
-            type(*wanxiang_session, "nihc");
-            require(!wanxiang_session->handle_character('|').handled,
-                    "An end helpcode marker was accepted while the direct helpcode took over.");
-        }
+        require(session.scheme() == SchemeType::Quanpin,
+                "Switching without a composition did not update the active scheme.");
 
         require(!session.handle_character('1').handled, "A digit was swallowed instead of passed through.");
         require(!session.handle_command(metasequoia::Command::Backspace).handled,
@@ -3230,46 +2766,6 @@ int run_test()
     require(!reopened_shuangpin.candidates().empty() && reopened_shuangpin.candidates().front().word == "拟好",
             "Shuangpin frequency learning did not persist through the canonical pinyin key.");
 
-    // 句中辅助码筛过的列表里，要的词排第一；直接上屏也要按不带约束的排序调频，下次不敲辅助码
-    // 它就排在前面（lantian 夹具：你=ab、拟=cd）。
-    user_dictionary::close_default_user_database();
-    const std::filesystem::path mid_sentence_directory = data_directory / "frequency-shuangpin-mid-sentence";
-    prepare_shuangpin_frequency_fixture(mid_sentence_directory);
-    write_file(mid_sentence_directory / "helpcodes" / "helpcode.txt", "你=ab\n拟=cd\n好=ef\n");
-    set_data_directory(mid_sentence_directory);
-    {
-        metasequoia::InputSession mid_sentence_learning(SchemeType::Shuangpin);
-        mid_sentence_learning.set_mid_sentence_helpcode_enabled(true);
-        require(mid_sentence_learning.set_helpcode_schema("lantian") &&
-                    mid_sentence_learning.set_frequency_adjustment({metasequoia::FrequencyAdjustmentMode::Pin, 1, 1}),
-                "The mid-sentence frequency fixture could not be configured.");
-        type(mid_sentence_learning, "ni`chc");
-        require(candidate_index(mid_sentence_learning, "拟好") == 0,
-                "The mid-sentence helpcode did not put the constrained phrase first.");
-        const auto learned = mid_sentence_learning.select_candidate(static_cast<std::size_t>(0));
-        require(learned.commit == "拟好" && !learned.diagnostic.has_value(),
-                "Committing a mid-sentence helpcode phrase failed.");
-    }
-    metasequoia::InputSession reopened_mid_sentence(SchemeType::Shuangpin);
-    type(reopened_mid_sentence, "nihc");
-    require(candidate_index(reopened_mid_sentence, "拟好") == 0,
-            "A phrase committed with a mid-sentence helpcode was not promoted for the plain spelling.");
-
-    user_dictionary::close_default_user_database();
-    const std::filesystem::path wubi_directory = data_directory / "frequency-wubi";
-    prepare_wubi_frequency_fixture(wubi_directory);
-    set_data_directory(wubi_directory);
-    metasequoia::InputSession wubi_learning(SchemeType::Wubi);
-    require(wubi_learning.set_frequency_adjustment({metasequoia::FrequencyAdjustmentMode::Pin, 1, 1}),
-            "A valid Wubi frequency configuration was rejected.");
-    type(wubi_learning, "aaaa");
-    require(wubi_learning.select_candidate(std::string("或")).commit == "或",
-            "Wubi frequency learning blocked candidate commit.");
-    metasequoia::InputSession reopened_wubi(SchemeType::Wubi);
-    type(reopened_wubi, "aaaa");
-    require(!reopened_wubi.candidates().empty() && reopened_wubi.candidates().front().word == "或",
-            "Wubi frequency learning did not persist through the Wubi table.");
-
     user_dictionary::close_default_user_database();
     const std::filesystem::path failure_directory = data_directory / "frequency-write-failure";
     prepare_frequency_fixture(failure_directory);
@@ -3329,60 +2825,7 @@ int run_test()
 #endif
 
 #ifndef METASEQUOIA_FREQUENCY_TESTS_ONLY
-    // 拆字查表走数据目录下的 radical/decomposition.txt。写一份最小表，测试不依赖部署数据
-    // 目录里的真实表，字频只用来验证「同前缀内高频在前」。
-    const std::filesystem::path radical_directory = data_directory / "radical-fixture";
-    write_file(radical_directory / "radical" / "decomposition.txt", "# 部件拼音连写<Tab>汉字<Tab>字频\n"
-                                                                    "ririri\t晶\t106\n"
-                                                                    "ririri\t曑\t1\n"
-                                                                    "heng\t一\t18584\n"
-                                                                    "hengheng\t丁\t900\n");
-    set_data_directory(radical_directory);
-
-    metasequoia::InputSession radical_session(SchemeType::Quanpin);
-    require(radical_session.handle_character('U', true).handled &&
-                radical_session.local_input_mode() == metasequoia::LocalInputMode::Radical &&
-                radical_session.preedit() == "U" && radical_session.candidates().empty(),
-            "Shift+U did not enter an empty radical composition.");
-    // 非小写字母（数字）被吞：预编辑保持 "U"、候选不变，也不让给普通拼音。
-    require(radical_session.handle_character('4').handled && radical_session.preedit() == "U" &&
-                radical_session.candidates().empty(),
-            "Radical mode accepted or forwarded a non-lowercase-letter key.");
-    for (const char character : std::string("ririri"))
-    {
-        require(radical_session.handle_character(character).handled, "Radical mode rejected a lowercase letter.");
-    }
-    require(radical_session.preedit() == "Uririri" && !radical_session.candidates().empty() &&
-                radical_session.candidates().front().word == "晶" &&
-                radical_session.candidates().front().source == CandidateSource::Generated,
-            "Radical mode did not rank the highest-frequency decomposition of 晶 first.");
-    const auto radical_commit = radical_session.select_candidate(0);
-    require(radical_commit.handled && radical_commit.commit == "晶" && !radical_session.has_composition() &&
-                radical_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Committing a radical candidate did not leave the local mode.");
-
-    // 前缀收窄：连写码 heng 的最高频命中是 一（18584，高于任何 heng* 的更长码）。
-    require(radical_session.handle_character('U', true).handled, "Radical mode could not be re-entered for prefixing.");
-    type(radical_session, "heng");
-    require(radical_session.preedit() == "Uheng" && !radical_session.candidates().empty() &&
-                radical_session.candidates().front().word == "一",
-            "A radical prefix did not return its highest-frequency character first.");
-    require(radical_session.handle_command(metasequoia::Command::Cancel).handled &&
-                radical_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Cancel did not leave radical mode.");
-
-    // 大写字母与预编辑里的其它按键都被吞、预编辑不变（沿用「非法字符被吞」的语义）。
-    require(radical_session.handle_character('U', true).handled,
-            "Radical mode could not be re-entered for illegal-key coverage.");
-    require(radical_session.handle_character('A').handled && radical_session.handle_character('9').handled &&
-                radical_session.preedit() == "U" && radical_session.candidates().empty(),
-            "Radical mode leaked an uppercase letter or digit into the preedit.");
-    // Segment boundaries are the engine's unit model: quanpin reports one offset
-    // per displayed syllable, and a local mode reports none so the host keeps
-    // single-character editing (PRD R4).
-    require(radical_session.segment_raw_boundaries().empty(), "A local mode must report no pinyin segment boundaries.");
-    require(radical_session.handle_command(metasequoia::Command::Cancel).handled,
-            "Cancel did not leave radical mode after the boundary check.");
+    set_data_directory(data_directory);
 
     metasequoia::InputSession boundary_session(SchemeType::Quanpin);
     for (const char character : std::string("nihaoma"))
@@ -3392,100 +2835,7 @@ int run_test()
     require(boundary_session.segment_raw_boundaries() == std::vector<std::size_t>({0, 2, 5, 7}),
             "Quanpin unit boundaries did not follow the displayed syllables.");
 
-    require(radical_session.handle_character('U', true).handled,
-            "Radical prefix was not handled before Backspace coverage.");
-    require(radical_session.handle_command(metasequoia::Command::Backspace).handled &&
-                !radical_session.has_composition() &&
-                radical_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Backspace on a bare radical prefix did not leave the mode.");
-
-    metasequoia::InputSession plain_uppercase(SchemeType::Quanpin);
-    require(!plain_uppercase.handle_character('U').handled && !plain_uppercase.has_composition() &&
-                plain_uppercase.local_input_mode() == metasequoia::LocalInputMode::None,
-            "An uppercase character without Shift-only was swallowed.");
-    metasequoia::LocalModeOptions disabled_local_modes;
-    disabled_local_modes.radical = false;
-    metasequoia::InputSession disabled_radical(SchemeType::Quanpin);
-    disabled_radical.set_local_mode_options(disabled_local_modes);
-    require(!disabled_radical.handle_character('U', true).handled && !disabled_radical.has_composition() &&
-                disabled_radical.local_input_mode() == metasequoia::LocalInputMode::None,
-            "A disabled radical shortcut swallowed Shift+U.");
-
-    metasequoia::InputSession wubi_radical(SchemeType::Wubi);
-    require(!wubi_radical.handle_character('U', true).handled && !wubi_radical.has_composition() &&
-                wubi_radical.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Shift+U was swallowed outside a pinyin scheme.");
-    metasequoia::InputSession switch_clears_radical(SchemeType::Shuangpin);
-    require(switch_clears_radical.handle_character('U', true).handled &&
-                switch_clears_radical.local_input_mode() == metasequoia::LocalInputMode::Radical,
-            "Shuangpin could not enter radical mode.");
-    switch_clears_radical.switch_scheme(SchemeType::Quanpin);
-    require(!switch_clears_radical.has_composition() &&
-                switch_clears_radical.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Switching schemes did not clear radical mode.");
-
-    metasequoia::InputSession date_time_session(SchemeType::Quanpin);
-    date_time_session.set_local_date_time_provider(
-        [] { return metasequoia::local_modes::LocalDateTime{2026, 8, 9, 0, 14, 30, 0}; });
-    require(date_time_session.handle_character('T', true).handled &&
-                date_time_session.local_input_mode() == metasequoia::LocalInputMode::DateTime &&
-                date_time_session.preedit() == "T" && date_time_session.candidates().empty(),
-            "Shift+T did not enter an empty date/time composition.");
-    type(date_time_session, "rq");
-    require(date_time_session.preedit() == "Trq" && date_time_session.candidates().size() == 17 &&
-                date_time_session.candidates().front().word == "2026年8月9日" &&
-                date_time_session.candidates().back().word == "丙午年六月二十七日",
-            "Date/time mode did not expose deterministic date candidates.");
-    const auto date_commit = date_time_session.select_candidate(0);
-    require(date_commit.handled && date_commit.commit == "2026年8月9日" &&
-                date_time_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Committing a date candidate did not leave date/time mode.");
-
-    require(date_time_session.handle_character('T', true).handled,
-            "Date/time mode could not be re-entered for incomplete-input coverage.");
-    type(date_time_session, "r");
-    require(date_time_session.candidates().empty(), "An incomplete date keyword produced candidates.");
-    const std::string incomplete_date_preedit = date_time_session.preedit();
-    require(date_time_session.handle_character('1').handled && date_time_session.preedit() == incomplete_date_preedit,
-            "Invalid date/time input leaked into normal composition or changed preedit.");
-    require(date_time_session.handle_command(metasequoia::Command::Cancel).handled &&
-                date_time_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Cancel did not leave date/time mode.");
-
-    require(date_time_session.handle_character('T', true).handled &&
-                date_time_session.handle_command(metasequoia::Command::Backspace).handled &&
-                date_time_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Backspace on a bare date/time prefix did not leave the mode.");
-
-    // 指定的日期时间：数字、/ 和 : 接得上形状才收，接不上的吞掉，预编辑保持原样。
-    require(date_time_session.handle_character('T', true).handled, "Date/time mode could not be re-entered.");
-    type(date_time_session, "2024/12/25");
-    require(date_time_session.preedit() == "T2024/12/25" && date_time_session.candidates().size() == 15 &&
-                date_time_session.candidates().front().word == "2024年12月25日",
-            "A specific date did not produce candidates for that day.");
-    require(date_time_session.handle_character('1').handled && date_time_session.handle_character(':').handled &&
-                date_time_session.preedit() == "T2024/12/25",
-            "A key that cannot extend the date leaked into the preedit.");
-    require(date_time_session.handle_command(metasequoia::Command::MoveLeft).handled &&
-                date_time_session.handle_command(metasequoia::Command::MoveLeft).handled &&
-                date_time_session.handle_command(metasequoia::Command::MoveLeft).handled &&
-                date_time_session.handle_command(metasequoia::Command::Backspace).handled &&
-                date_time_session.preedit() == "T2024/1/25" && date_time_session.handle_character('1').handled &&
-                date_time_session.preedit() == "T2024/11/25" &&
-                date_time_session.candidates().front().word == "2024年11月25日",
-            "Editing a specific date in the middle did not follow the shared shape rule.");
-    const auto specific_commit = date_time_session.select_candidate(1);
-    require(specific_commit.handled && specific_commit.commit == "2024-11-25" &&
-                date_time_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Committing a specific date candidate did not leave date/time mode.");
-    require(date_time_session.handle_character('T', true).handled, "Date/time mode could not be re-entered.");
-    type(date_time_session, "9:05");
-    require(date_time_session.preedit() == "T9:05" && date_time_session.candidates().front().word == "09:05",
-            "A specific time did not produce candidates.");
-    require(date_time_session.handle_command(metasequoia::Command::Cancel).handled,
-            "Cancel did not leave the specific time.");
-
-    // V 模式由 Server 按原串识别，引擎照常收到整串：运算符和括号混在拼音原串里也不能出错。
+    // Operators and parentheses mixed in raw sequence must not crash Quanpin or Shuangpin.
     for (const SchemeType scheme : {SchemeType::Quanpin, SchemeType::Shuangpin})
     {
         metasequoia::InputSession v_mode_raw(scheme);
@@ -3497,247 +2847,6 @@ int run_test()
             (void)v_mode_raw.get_candidates();
         }
     }
-
-    metasequoia::LocalModeOptions disabled_date_time_options;
-    disabled_date_time_options.date_time = false;
-    metasequoia::InputSession disabled_date_time(SchemeType::Quanpin);
-    disabled_date_time.set_local_mode_options(disabled_date_time_options);
-    require(!disabled_date_time.handle_character('T', true).handled && !disabled_date_time.has_composition() &&
-                disabled_date_time.local_input_mode() == metasequoia::LocalInputMode::None,
-            "A disabled date/time shortcut swallowed Shift+T.");
-
-    metasequoia::InputSession wubi_date_time(SchemeType::Wubi);
-    require(!wubi_date_time.handle_character('T', true).handled && !wubi_date_time.has_composition() &&
-                wubi_date_time.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Shift+T was swallowed outside a pinyin scheme.");
-
-    // 五笔保留原样串：Server 端的 T/V 形状判定（大写 T 前缀、V＋数字）读的是宿主回读的原样串，
-    // 而五笔码表查询和自动上屏用的是归一后的码。宿主把 T/V 模式的串标成字面输入，原样串才
-    // 留全用户敲的字符；普通码的原样串就是带大小写的码，与查询码逐位对应、一起截断。
-    const std::filesystem::path wubi_raw_directory = data_directory / "wubi-raw";
-    std::filesystem::create_directories(wubi_raw_directory);
-    {
-        Database database(wubi_raw_directory / "msime.db");
-        database.execute("CREATE TABLE wubi86(key TEXT, value TEXT, weight INTEGER)");
-    }
-    set_data_directory(wubi_raw_directory);
-    for (const bool mixed_pinyin : {false, true})
-    {
-        metasequoia::WubiInputOptions wubi_options;
-        wubi_options.mixed_pinyin = mixed_pinyin;
-
-        metasequoia::InputSession v_mode_wubi(SchemeType::Wubi);
-        v_mode_wubi.set_wubi_input_options(wubi_options);
-        v_mode_wubi.set_pinyin_sequence("V1+2");
-        v_mode_wubi.set_pinyin_sequence_with_cases("V1+2");
-        v_mode_wubi.set_wubi_literal_input(true);
-        v_mode_wubi.recompute_candidates();
-        require(v_mode_wubi.get_pinyin_sequence_with_cases() == "V1+2" && v_mode_wubi.get_pinyin_sequence() == "v",
-                "Wubi did not keep the raw-case V-mode prefix apart from the query code.");
-
-        // 不标字面输入时同一串就是普通码：数字不是码字，回读里也不能有。
-        metasequoia::InputSession v_code_wubi(SchemeType::Wubi);
-        v_code_wubi.set_wubi_input_options(wubi_options);
-        v_code_wubi.set_pinyin_sequence("V1+2");
-        v_code_wubi.set_pinyin_sequence_with_cases("V1+2");
-        v_code_wubi.recompute_candidates();
-        require(v_code_wubi.get_pinyin_sequence_with_cases() == "V" && v_code_wubi.get_pinyin_sequence() == "v",
-                "A wubi code kept characters that are not code letters in its raw-case string.");
-
-        metasequoia::InputSession t_mode_wubi(SchemeType::Wubi);
-        t_mode_wubi.set_wubi_input_options(wubi_options);
-        t_mode_wubi.set_pinyin_sequence("T2024/12/25");
-        t_mode_wubi.set_pinyin_sequence_with_cases("T2024/12/25");
-        t_mode_wubi.set_wubi_literal_input(true);
-        t_mode_wubi.recompute_candidates();
-        require(t_mode_wubi.get_pinyin_sequence_with_cases() == "T2024/12/25" &&
-                    t_mode_wubi.get_pinyin_sequence() == "t" && t_mode_wubi.preedit() == "t",
-                "Wubi did not keep the raw-case date/time prefix apart from the query code.");
-
-        // 反向保护：普通小写码字两个 getter 逐字节相同，预编辑也照旧。
-        metasequoia::InputSession plain_wubi(SchemeType::Wubi);
-        plain_wubi.set_wubi_input_options(wubi_options);
-        plain_wubi.set_pinyin_sequence("wqaa");
-        plain_wubi.set_pinyin_sequence_with_cases("wqaa");
-        plain_wubi.recompute_candidates();
-        require(plain_wubi.get_pinyin_sequence_with_cases() == "wqaa" && plain_wubi.get_pinyin_sequence() == "wqaa" &&
-                    plain_wubi.preedit() == "wqaa",
-                "A plain wubi code no longer round-trips unchanged.");
-
-        // z 不是码字时（混输与通配都关）必须从原样串里也丢掉：Server 按原样串长度数四码，
-        // 留着它会比码多一格，顶字提前一个键触发。混输开启时 z 是合法码字，照旧保留。
-        metasequoia::InputSession z_wubi(SchemeType::Wubi);
-        z_wubi.set_wubi_input_options(wubi_options);
-        z_wubi.set_pinyin_sequence("wqaz");
-        z_wubi.set_pinyin_sequence_with_cases("wqaz");
-        z_wubi.recompute_candidates();
-        require(z_wubi.get_pinyin_sequence_with_cases() == (mixed_pinyin ? "wqaz" : "wqa") &&
-                    z_wubi.get_pinyin_sequence() == (mixed_pinyin ? "wqaz" : "wqa"),
-                "A dropped wubi z did not stay dropped in the raw-case string.");
-    }
-
-    const std::filesystem::path quick_phrase_directory = data_directory / "quick-phrase";
-    std::filesystem::create_directories(quick_phrase_directory);
-    {
-        Database database(quick_phrase_directory / "msime.db");
-        database.execute("CREATE TABLE quick_parases(key TEXT,value TEXT,weight INTEGER)");
-        database.execute("INSERT INTO quick_parases VALUES('ab','快捷短语一',20)");
-        database.execute("INSERT INTO quick_parases VALUES('aa','快捷短语二',10)");
-    }
-    set_data_directory(quick_phrase_directory);
-    metasequoia::InputSession quick_phrase_session(SchemeType::Quanpin);
-    require(quick_phrase_session.handle_character('K', true).handled &&
-                quick_phrase_session.local_input_mode() == metasequoia::LocalInputMode::QuickPhrase &&
-                quick_phrase_session.preedit() == "K" && quick_phrase_session.candidates().empty(),
-            "Shift+K did not enter an empty quick-phrase composition.");
-    const auto quick_phrase_query = quick_phrase_session.handle_character('a');
-    require(quick_phrase_query.handled && !quick_phrase_query.diagnostic.has_value() &&
-                quick_phrase_session.preedit() == "Ka" && quick_phrase_session.candidates().size() == 2 &&
-                quick_phrase_session.candidates().front().word == "快捷短语一" &&
-                quick_phrase_session.candidates().front().source == CandidateSource::QuickPhrase,
-            "Quick-phrase mode did not expose prefix candidates.");
-    const auto quick_phrase_commit = quick_phrase_session.select_candidate(1);
-    require(quick_phrase_commit.handled && quick_phrase_commit.commit == "快捷短语二" &&
-                quick_phrase_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Committing a quick phrase did not leave the local mode.");
-
-    require(quick_phrase_session.handle_character('K', true).handled,
-            "Quick-phrase mode could not be re-entered for invalid-input coverage.");
-    const std::string quick_phrase_prefix = quick_phrase_session.preedit();
-    require(quick_phrase_session.handle_character('1').handled && quick_phrase_session.preedit() == quick_phrase_prefix,
-            "Invalid quick-phrase input leaked into normal composition or changed preedit.");
-    require(quick_phrase_session.handle_command(metasequoia::Command::Backspace).handled &&
-                quick_phrase_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Backspace on a bare quick-phrase prefix did not leave the mode.");
-
-    metasequoia::LocalModeOptions disabled_quick_phrase_options;
-    disabled_quick_phrase_options.quick_phrase = false;
-    metasequoia::InputSession disabled_quick_phrase(SchemeType::Quanpin);
-    disabled_quick_phrase.set_local_mode_options(disabled_quick_phrase_options);
-    require(!disabled_quick_phrase.handle_character('K', true).handled && !disabled_quick_phrase.has_composition() &&
-                disabled_quick_phrase.local_input_mode() == metasequoia::LocalInputMode::None,
-            "A disabled quick-phrase shortcut swallowed Shift+K.");
-
-    const std::filesystem::path missing_quick_phrase_directory = data_directory / "quick-phrase-missing";
-    std::filesystem::create_directories(missing_quick_phrase_directory);
-    set_data_directory(missing_quick_phrase_directory);
-    metasequoia::InputSession missing_quick_phrase(SchemeType::Quanpin);
-    require(missing_quick_phrase.handle_character('K', true).handled,
-            "Quick-phrase mode could not start with a missing database.");
-    const auto missing_quick_phrase_result = missing_quick_phrase.handle_character('a');
-    require(missing_quick_phrase_result.handled && missing_quick_phrase_result.diagnostic.has_value() &&
-                missing_quick_phrase.candidates().empty(),
-            "A missing quick-phrase database did not report a non-blocking diagnostic.");
-
-    const std::filesystem::path corrupt_quick_phrase_directory = data_directory / "quick-phrase-corrupt";
-    std::filesystem::create_directories(corrupt_quick_phrase_directory);
-    write_file(corrupt_quick_phrase_directory / "msime.db", "not a sqlite database");
-    set_data_directory(corrupt_quick_phrase_directory);
-    metasequoia::InputSession corrupt_quick_phrase(SchemeType::Quanpin);
-    require(corrupt_quick_phrase.handle_character('K', true).handled,
-            "Quick-phrase mode could not start with a corrupt database.");
-    const auto corrupt_quick_phrase_result = corrupt_quick_phrase.handle_character('a');
-    require(corrupt_quick_phrase_result.handled && corrupt_quick_phrase_result.diagnostic.has_value() &&
-                corrupt_quick_phrase.candidates().empty(),
-            "A corrupt quick-phrase database did not report a non-blocking diagnostic.");
-
-    const std::filesystem::path expressive_directory = data_directory / "expressive-modes";
-    std::filesystem::create_directories(expressive_directory);
-    {
-        Database database(expressive_directory / "others.db");
-        database.execute("CREATE TABLE emoji_pinyin(key TEXT,emoji TEXT,sort_order INTEGER)");
-        database.execute("INSERT INTO emoji_pinyin VALUES('xiaolian','😀',10)");
-        database.execute("INSERT INTO emoji_pinyin VALUES('xiao''lian','😄',20)");
-        database.execute("CREATE TABLE kaomoji(pinyin TEXT,jianpin TEXT,kaomoji TEXT,sort_order INTEGER)");
-        database.execute("INSERT INTO kaomoji VALUES('haixiu','hx','(*/ω＼*)',10)");
-    }
-    set_data_directory(expressive_directory);
-
-    metasequoia::InputSession emoji_session(SchemeType::Quanpin);
-    require(emoji_session.handle_character('E', true).handled &&
-                emoji_session.local_input_mode() == metasequoia::LocalInputMode::Emoji &&
-                emoji_session.preedit() == "E" && emoji_session.candidates().empty(),
-            "Shift+E did not enter an empty Emoji composition.");
-    type(emoji_session, "XIAOLIAN");
-    require(emoji_session.preedit() == "EXIAOLIAN" && emoji_session.candidates().size() == 1 &&
-                emoji_session.candidates().front().word == "😀" &&
-                emoji_session.candidates().front().source == CandidateSource::Emoji,
-            "Emoji mode did not accept uppercase input or expose its candidate.");
-    const auto emoji_commit = emoji_session.handle_command(metasequoia::Command::CommitCandidate);
-    require(emoji_commit.handled && emoji_commit.commit == "😀" &&
-                emoji_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Committing an Emoji candidate did not leave Emoji mode.");
-
-    require(emoji_session.handle_character('E', true).handled,
-            "Emoji mode could not be re-entered for apostrophe coverage.");
-    type(emoji_session, "xiao'lian");
-    require(emoji_session.preedit() == "Exiao'lian" && emoji_session.candidates().size() == 1 &&
-                emoji_session.candidates().front().word == "😄",
-            "Emoji mode did not retain and query an apostrophe.");
-    const std::string emoji_preedit = emoji_session.preedit();
-    require(emoji_session.handle_character('1').handled && emoji_session.preedit() == emoji_preedit,
-            "Invalid Emoji input changed the local composition.");
-    require(emoji_session.handle_command(metasequoia::Command::Backspace).handled &&
-                emoji_session.preedit() == "Exiao'lia",
-            "Emoji-mode Backspace did not edit and refresh the composition.");
-    require(emoji_session.handle_command(metasequoia::Command::Cancel).handled &&
-                emoji_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Cancel did not leave Emoji mode.");
-
-    metasequoia::InputSession kaomoji_session(SchemeType::Shuangpin);
-    require(kaomoji_session.handle_character('M', true).handled &&
-                kaomoji_session.local_input_mode() == metasequoia::LocalInputMode::Kaomoji,
-            "Shift+M did not enter kaomoji mode in Shuangpin.");
-    type(kaomoji_session, "hx");
-    require(kaomoji_session.candidates().size() == 1 && kaomoji_session.candidates().front().word == "(*/ω＼*)" &&
-                kaomoji_session.candidates().front().source == CandidateSource::Kaomoji,
-            "Kaomoji mode did not expose its Shuangpin-expanded candidate.");
-    const auto kaomoji_commit = kaomoji_session.select_candidate(0);
-    require(kaomoji_commit.handled && kaomoji_commit.commit == "(*/ω＼*)" &&
-                kaomoji_session.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Committing a kaomoji did not leave kaomoji mode.");
-
-    metasequoia::LocalModeOptions disabled_expressive_options;
-    disabled_expressive_options.emoji = false;
-    disabled_expressive_options.kaomoji = false;
-    metasequoia::InputSession disabled_expressive(SchemeType::Quanpin);
-    disabled_expressive.set_local_mode_options(disabled_expressive_options);
-    require(!disabled_expressive.handle_character('E', true).handled && !disabled_expressive.has_composition() &&
-                disabled_expressive.local_input_mode() == metasequoia::LocalInputMode::None,
-            "A disabled Emoji shortcut swallowed Shift+E.");
-    require(!disabled_expressive.handle_character('M', true).handled && !disabled_expressive.has_composition() &&
-                disabled_expressive.local_input_mode() == metasequoia::LocalInputMode::None,
-            "A disabled kaomoji shortcut swallowed Shift+M.");
-
-    metasequoia::InputSession disabling_active_expressive(SchemeType::Quanpin);
-    require(disabling_active_expressive.handle_character('E', true).handled &&
-                disabling_active_expressive.local_input_mode() == metasequoia::LocalInputMode::Emoji,
-            "Emoji mode could not start before option-reset coverage.");
-    auto disable_active_options = disabling_active_expressive.local_mode_options();
-    disable_active_options.emoji = false;
-    disabling_active_expressive.set_local_mode_options(disable_active_options);
-    require(!disabling_active_expressive.has_composition() &&
-                disabling_active_expressive.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Disabling an active Emoji mode did not reset it.");
-
-    metasequoia::InputSession wubi_expressive(SchemeType::Wubi);
-    require(!wubi_expressive.handle_character('E', true).handled && !wubi_expressive.has_composition() &&
-                wubi_expressive.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Shift+E was swallowed outside a pinyin scheme.");
-    require(!wubi_expressive.handle_character('M', true).handled && !wubi_expressive.has_composition() &&
-                wubi_expressive.local_input_mode() == metasequoia::LocalInputMode::None,
-            "Shift+M was swallowed outside a pinyin scheme.");
-
-    const std::filesystem::path missing_expressive_directory = data_directory / "expressive-missing";
-    std::filesystem::create_directories(missing_expressive_directory);
-    set_data_directory(missing_expressive_directory);
-    metasequoia::InputSession missing_emoji_session(SchemeType::Quanpin);
-    require(missing_emoji_session.handle_character('E', true).handled,
-            "Emoji mode could not start with a missing database.");
-    const auto missing_emoji_result = missing_emoji_session.handle_character('x');
-    require(missing_emoji_result.handled && missing_emoji_result.diagnostic.has_value() &&
-                missing_emoji_session.candidates().empty(),
-            "A missing Emoji database did not report a non-blocking diagnostic.");
 #endif
 
     return 0;

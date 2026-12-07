@@ -115,49 +115,12 @@ add_executable(msimeui-demo WIN32
 target_link_libraries(msimeui-demo PRIVATE msimeui)
 target_compile_definitions(msimeui-demo PRIVATE MSIMEUI_ASSET_DIR=L\"${CMAKE_CURRENT_SOURCE_DIR}/assets\")
 
-add_executable(msimeui-emoji-panel WIN32
-    demos/msimeui-emoji-panel/EmojiPanel.cpp
-    demos/msimeui-emoji-panel/EmojiPanel.h
-    demos/msimeui-emoji-panel/main.cpp
-    demos/msimeui-emoji-panel/msimeui-emoji-panel.rc
-    demos/msimeui-emoji-panel/resource.h
-)
-
-target_link_libraries(msimeui-emoji-panel PRIVATE msimeui)
-
-add_executable(msimeui-keyboard-demo WIN32
-    demos/msimeui-keyboard-demo/KeyboardPanel.cpp
-    demos/msimeui-keyboard-demo/KeyboardPanel.h
-    demos/msimeui-keyboard-demo/main.cpp
-    demos/msimeui-keyboard-demo/msimeui-keyboard-demo.rc
-    demos/msimeui-keyboard-demo/resource.h
-)
-
-target_link_libraries(msimeui-keyboard-demo PRIVATE msimeui)
-
-add_executable(msimeui-handwriting-demo WIN32
-    demos/msimeui-handwriting-demo/HandwritingPanel.cpp
-    demos/msimeui-handwriting-demo/HandwritingPanel.h
-    demos/msimeui-handwriting-demo/main.cpp
-    demos/msimeui-handwriting-demo/msimeui-handwriting-demo.rc
-    demos/msimeui-handwriting-demo/resource.h
-)
-
-target_link_libraries(msimeui-handwriting-demo PRIVATE msimeui windowsapp.lib)
-
-# C++/WinRT needs C++20 coroutines. Under C++17 it falls back to
-# <experimental/coroutine>, which recent MSVC STL versions reject outright.
-target_compile_features(msimeui-handwriting-demo PRIVATE cxx_std_20)
-
 if(MSVC)
     # include/msimeui/Controls.h is UTF-8 without a BOM, so every consumer of msimeui has to read
     # it as UTF-8 too; otherwise a CJK-locale build (code page 936) swallows lines and fails.
     target_compile_options(msimeui PUBLIC /utf-8)
     target_compile_options(msimeui PRIVATE /W4 /permissive-)
     target_compile_options(msimeui-demo PRIVATE /W4 /permissive-)
-    target_compile_options(msimeui-emoji-panel PRIVATE /W4 /permissive-)
-    target_compile_options(msimeui-keyboard-demo PRIVATE /W4 /permissive-)
-    target_compile_options(msimeui-handwriting-demo PRIVATE /W4 /permissive-)
 endif()
 
 if(BUILD_TESTING)

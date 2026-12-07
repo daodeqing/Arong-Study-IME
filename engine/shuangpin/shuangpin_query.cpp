@@ -1,6 +1,6 @@
 #include "shuangpin_query.h"
 
-#include "../common/helpcode_utils.h"
+#include "../common/string_utils.h"
 #include "shuangpin_utils.h"
 #include <algorithm>
 #include <boost/algorithm/string/replace.hpp>
@@ -168,27 +168,6 @@ std::string trim_trailing_letters_preserve_delimiters(const std::string &raw_inp
     return {};
 }
 
-size_t detect_active_double_helpcode_length(const std::string &raw_input, const std::string &raw_input_with_cases,
-                                            const ShuangpinProfile &profile)
-{
-    const std::string effective_input = remove_manual_delimiters(raw_input);
-    const std::string effective_input_with_cases =
-        remove_manual_delimiters(raw_input_with_cases.empty() ? raw_input : raw_input_with_cases);
-    if (!ShuangpinUtil::IsFullHelpMode(effective_input_with_cases, profile))
-    {
-        return 0;
-    }
-
-    const size_t base_length = effective_input.size() - 2;
-    const size_t raw_base_length = raw_length_for_effective_prefix(raw_input, base_length);
-    if (raw_base_length < raw_input.size() && raw_input[raw_base_length] == '\'')
-    {
-        return 0;
-    }
-
-    return is_complete_input(raw_input.substr(0, raw_base_length), profile) ? 2 : 0;
-}
-
 bool is_complete_input(const std::string &raw_input, const ShuangpinProfile &profile)
 {
     if (raw_input.empty() || raw_input.front() == '\'' || raw_input.back() == '\'' ||
@@ -283,12 +262,12 @@ std::string apply_segmentation_cases(const std::string &segmented_input, const s
 
 std::string get_first_han_char(const std::string &words)
 {
-    return HelpcodeUtils::get_first_han_char(words);
+    return CommonUtils::get_first_han_char(words);
 }
 
 std::string get_last_han_char(const std::string &words)
 {
-    return HelpcodeUtils::get_last_han_char(words);
+    return CommonUtils::get_last_han_char(words);
 }
 
 std::string::size_type count_utf8_chars(const std::string &text)
@@ -298,189 +277,7 @@ std::string::size_type count_utf8_chars(const std::string &text)
 
 std::string::size_type count_han_chars(const std::string &text)
 {
-    return HelpcodeUtils::count_han_chars(text);
-}
-
-namespace
-{
-char to_ascii_lower(char ch)
-{
-    return FanyImeMidSentenceHelpcode::IsAsciiUpper(ch) ? static_cast<char>(ch + ('a' - 'A')) : ch;
-}
-
-std::size_t count_segments(const std::string &segmentation)
-{
-    return segmentation.empty()
-               ? 0
-               : static_cast<std::size_t>(std::count(segmentation.begin(), segmentation.end(), '\'')) + 1;
-}
-
-struct MidSentenceBlock
-{
-    std::size_t begin = 0;
-    std::size_t end = 0;
-    // 第一码的位置：反引号段、末尾段是标记后一位，大写段就是段首。
-    std::size_t codes_begin = 0;
-    FanyImeMidSentenceHelpcode::BlockKind kind = FanyImeMidSentenceHelpcode::BlockKind::Mid;
-};
-
-std::vector<MidSentenceBlock> scan_mid_sentence_blocks(const std::string &raw_input, HelpcodeUppercaseTriggers triggers)
-{
-    std::vector<MidSentenceBlock> blocks;
-    FanyImeMidSentenceHelpcode::ScanBlocks(
-        raw_input.data(), raw_input.size(), triggers,
-        [&](std::size_t begin, std::size_t end, std::size_t codes_begin, FanyImeMidSentenceHelpcode::BlockKind kind) {
-            blocks.push_back({begin, end, codes_begin, kind});
-        });
-    return blocks;
-}
-} // namespace
-
-bool has_mid_sentence_helpcode(const std::string &raw_input, HelpcodeUppercaseTriggers triggers)
-{
-    if (raw_input.find(kMidSentenceHelpcodeMarker) != std::string::npos ||
-        raw_input.find(kEndHelpcodeMarker) != std::string::npos)
-    {
-        return true;
-    }
-    return (triggers.mid || triggers.end) && !scan_mid_sentence_blocks(raw_input, triggers).empty();
-}
-
-MidSentenceHelpcodeInput parse_mid_sentence_helpcodes(const std::string &raw_input_with_cases,
-                                                      const ShuangpinProfile &profile,
-                                                      HelpcodeUppercaseTriggers triggers)
-{
-    MidSentenceHelpcodeInput parsed;
-    parsed.input.reserve(raw_input_with_cases.size());
-    parsed.source_index.reserve(raw_input_with_cases.size() + 1);
-    const auto blocks = scan_mid_sentence_blocks(raw_input_with_cases, triggers);
-    auto next_block = blocks.begin();
-    std::size_t index = 0;
-    while (index < raw_input_with_cases.size())
-    {
-        if (next_block == blocks.end() || index != next_block->begin)
-        {
-            parsed.input.push_back(raw_input_with_cases[index]);
-            parsed.source_index.push_back(index);
-            ++index;
-            continue;
-        }
-
-        const std::size_t end = next_block->end;
-        const std::size_t codes_begin = next_block->codes_begin;
-        const bool end_block = next_block->kind == FanyImeMidSentenceHelpcode::BlockKind::End;
-        ++next_block;
-        const std::size_t syllables =
-            count_segments(segment_input(boost::algorithm::to_lower_copy(parsed.input), profile));
-        if (end_block)
-        {
-            // 末尾段：在输入串末尾时按词筛（码交给请求），否则只留显示、当分隔符。
-            if (syllables > 0)
-            {
-                parsed.decorations.emplace_back(syllables - 1, raw_input_with_cases.substr(index, end - index));
-            }
-            if (end == raw_input_with_cases.size())
-            {
-                parsed.end_helpcodes.clear();
-                for (std::size_t code = codes_begin; code < end; ++code)
-                {
-                    parsed.end_helpcodes.push_back(to_ascii_lower(raw_input_with_cases[code]));
-                }
-                index = end;
-                continue;
-            }
-        }
-        else if (syllables > 0)
-        {
-            const std::size_t syllable = syllables - 1;
-            parsed.decorations.emplace_back(syllable, raw_input_with_cases.substr(index, end - index));
-            if (end > codes_begin)
-            {
-                SyllableHelpcode helpcode;
-                helpcode.syllable = syllable;
-                helpcode.first = to_ascii_lower(raw_input_with_cases[codes_begin]);
-                helpcode.second = end > codes_begin + 1 ? to_ascii_lower(raw_input_with_cases[codes_begin + 1]) : 0;
-                // 同一个音节敲了两段，以后一段为准。
-                auto existing = std::find_if(parsed.helpcodes.begin(), parsed.helpcodes.end(),
-                                             [&](const SyllableHelpcode &item) { return item.syllable == syllable; });
-                if (existing != parsed.helpcodes.end())
-                    *existing = helpcode;
-                else
-                    parsed.helpcodes.push_back(helpcode);
-            }
-        }
-        // 反引号段同时是一个确定的音节边界，换成手动分隔符；已经有分隔符就不再叠一个。
-        if (!parsed.input.empty() && parsed.input.back() != '\'')
-        {
-            parsed.input.push_back('\'');
-            parsed.source_index.push_back(index);
-        }
-        index = end;
-    }
-    parsed.source_index.push_back(raw_input_with_cases.size());
-    return parsed;
-}
-
-std::string decorate_mid_sentence_segmentation(const std::string &segmentation, const std::string &raw_input_with_cases,
-                                               const ShuangpinProfile &profile, HelpcodeUppercaseTriggers triggers)
-{
-    if (!has_mid_sentence_helpcode(raw_input_with_cases, triggers) || segmentation.empty())
-    {
-        return segmentation;
-    }
-    return decorate_segmentation(segmentation,
-                                 parse_mid_sentence_helpcodes(raw_input_with_cases, profile, triggers).decorations);
-}
-
-std::string decorate_segmentation(const std::string &segmentation,
-                                  const std::vector<std::pair<std::size_t, std::string>> &decorations)
-{
-    if (decorations.empty() || segmentation.empty())
-    {
-        return segmentation;
-    }
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    while (true)
-    {
-        const std::size_t separator = segmentation.find('\'', start);
-        parts.push_back(
-            segmentation.substr(start, separator == std::string::npos ? std::string::npos : separator - start));
-        if (separator == std::string::npos)
-            break;
-        start = separator + 1;
-    }
-    for (const auto &[syllable, text] : decorations)
-    {
-        if (syllable < parts.size())
-            parts[syllable] += text;
-    }
-    std::string decorated;
-    for (std::size_t i = 0; i < parts.size(); ++i)
-    {
-        if (i > 0)
-            decorated.push_back('\'');
-        decorated += parts[i];
-    }
-    return decorated;
-}
-
-bool accepts_mid_sentence_helpcode_marker(const std::string &raw_input, HelpcodeUppercaseTriggers triggers)
-{
-    return FanyImeMidSentenceHelpcode::AcceptsMarker(raw_input.data(), raw_input.size(), triggers);
-}
-
-bool accepts_mid_sentence_helpcode_marker_at(const std::string &raw_input, std::size_t caret,
-                                             HelpcodeUppercaseTriggers triggers)
-{
-    return FanyImeMidSentenceHelpcode::AcceptsMarkerAt(raw_input.data(), raw_input.size(), caret, triggers);
-}
-
-bool accepts_mid_sentence_second_code(const std::string &raw_input, char ch, HelpcodeUppercaseTriggers triggers)
-{
-    return FanyImeMidSentenceHelpcode::IsAsciiUpper(ch) &&
-           FanyImeMidSentenceHelpcode::AcceptsSecondCodeAt(raw_input.data(), raw_input.size(), raw_input.size(),
-                                                           triggers);
+    return CommonUtils::count_han_chars(text);
 }
 
 } // namespace shuangpin

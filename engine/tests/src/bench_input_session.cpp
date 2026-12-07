@@ -35,25 +35,7 @@ std::vector<Setting> settings()
     SentenceAssociationOptions off;
     SentenceAssociationOptions lattice = off;
     lattice.word_lattice = true;
-    SentenceAssociationOptions lattice_google = lattice;
-    lattice_google.google = true;
-    // The desktop model is downloaded on demand in the product; the bench reads the copy kept
-    // beside the other resources of the data directory it is pointed at.
-    lattice_google.neural_desktop_model = metasequoia::path_to_utf8(
-        metasequoia::RuntimePaths::legacy().resource(metasequoia::assets::neural_model_desktop));
-    SentenceAssociationOptions neural_keyboard = lattice_google;
-    neural_keyboard.neural_keyboard = true;
-    SentenceAssociationOptions neural_desktop = lattice_google;
-    neural_desktop.neural_desktop = true;
-    SentenceAssociationOptions all = lattice_google;
-    all.neural_keyboard = true;
-    all.neural_desktop = true;
-    return {{"off", off},
-            {"lattice", lattice},
-            {"lattice+google", lattice_google},
-            {"+neural_keyboard", neural_keyboard},
-            {"+neural_desktop", neural_desktop},
-            {"all", all}};
+    return {{"off", off}, {"lattice", lattice}};
 }
 
 // Short words, common phrases and a sentence: the cost grows with the input.
@@ -88,7 +70,7 @@ int main(int argc, char **argv)
     metasequoia::InputSession session(SchemeType::Quanpin);
     if (cold)
     {
-        session.set_sentence_association(settings()[3].options);
+        session.set_sentence_association(settings()[1].options);
         const auto beforeKey = Clock::now();
         session.handle_character('n');
         const auto done = Clock::now();
@@ -138,23 +120,16 @@ int main(int argc, char **argv)
     }
     session.reset_state();
 
-    // 双拼直接辅助码的额外代价：同一批小鹤双拼按键（含夹在句中的辅码字母），开关关/开各量一遍，
-    // 整句选项固定为 lattice+google。
     const std::vector<std::string> shuangpin_inputs = {
         "uiui", "uiauiq", "nihcuiui", "uiauiquhlmmyzuiauib", "womfyiqiqu", "jintmtmqibucoaeje",
     };
-    SentenceAssociationOptions lattice_google;
-    lattice_google.word_lattice = true;
-    lattice_google.google = true;
-    std::printf("\n%-18s %10s %10s %10s %10s   (shuangpin, ms per key)\n", "direct helpcode", "median", "p90", "max",
+    SentenceAssociationOptions lattice;
+    lattice.word_lattice = true;
+    std::printf("\n%-18s %10s %10s %10s %10s   (shuangpin, ms per key)\n", "setting", "median", "p90", "max",
                 "per-input");
-    for (const bool direct : {false, true})
     {
         metasequoia::InputSession shuangpin(SchemeType::Shuangpin);
-        shuangpin.set_sentence_association(lattice_google);
-        shuangpin.set_shuangpin_helpcode_enabled(!direct);
-        shuangpin.set_direct_helpcode_enabled(direct);
-        shuangpin.set_helpcode_schema("ziranma");
+        shuangpin.set_sentence_association(lattice);
         std::vector<double> per_key;
         std::vector<double> per_input;
         for (int round = -1; round < repeats; ++round)
@@ -162,7 +137,8 @@ int main(int argc, char **argv)
             for (const std::string &input : shuangpin_inputs)
             {
                 shuangpin.reset_state();
-                shuangpin.reset_cache();
+                if (!warm)
+                    shuangpin.reset_cache();
                 double total = 0.0;
                 for (const char character : input)
                 {
@@ -178,7 +154,7 @@ int main(int argc, char **argv)
                     per_input.push_back(total);
             }
         }
-        std::printf("%-18s %10.2f %10.2f %10.2f %10.2f\n", direct ? "on" : "off", percentile(per_key, 0.5),
+        std::printf("%-18s %10.2f %10.2f %10.2f %10.2f\n", "lattice", percentile(per_key, 0.5),
                     percentile(per_key, 0.9), percentile(per_key, 1.0), percentile(per_input, 0.5));
         shuangpin.reset_state();
     }

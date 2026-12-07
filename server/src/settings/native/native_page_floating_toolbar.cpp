@@ -13,8 +13,7 @@ namespace
 using skinpreview::Band;
 using skinpreview::FlushCard;
 
-const char *const kToolbarItems[6] = {"fullwidth", "punctuation",     "character_set",
-                                      "emoji",     "screen_keyboard", "settings"};
+const char *const kToolbarItems[3] = {"fullwidth", "punctuation", "settings"};
 
 D2D1_COLOR_F DividerColor()
 {
@@ -231,8 +230,8 @@ VisualPtr BuildFloatingToolbarPage(PageContext &context)
     components->Add(MakeRow(L"工具栏组件", L"勾选要显示在悬浮工具栏中的功能", nullptr));
     auto list = std::make_shared<Column>(0.0f);
     list->Add(std::make_shared<RequiredOption>());
-    const wchar_t *labels[6] = {L"全角 / 半角", L"中英文标点", L"简繁切换", L"表情与符号", L"屏幕键盘", L"设置"};
-    for (int i = 0; i < 6; ++i)
+    const wchar_t *labels[3] = {L"全角 / 半角", L"中英文标点", L"设置"};
+    for (int i = 0; i < 3; ++i)
     {
         list->Add(std::make_shared<Divider>(Divider::Kind::Option));
         list->Add(BindCheck(context, labels[i], std::string("general.floating_toolbar_") + kToolbarItems[i]));
@@ -240,10 +239,44 @@ VisualPtr BuildFloatingToolbarPage(PageContext &context)
     components->Add(std::make_shared<Band>(list, Thickness{20.0f, 0.0f, 20.0f, 10.0f}));
     page.AddSection(components);
 
+    // ---- Language bar -------------------------------------------------------------
+    auto lbCard = std::make_shared<FlushCard>();
+    lbCard->Add(SettingBand(std::make_shared<SettingRow>(
+        MakeTitleBlock(
+            L"任务栏语言栏",
+            L"在任务栏语言栏（输入法指示器旁）分别控制中/英模式、全/半角、中文标点三个按钮的显示。修改后需重启生效。"),
+        BindToggle(context, "language_bar.enabled"))));
+    auto lbImeMode =
+        SettingBand(std::make_shared<SettingRow>(OptionTitle(L"中/英模式按钮", L"显示中/英文输入模式切换按钮"),
+                                                 BindToggle(context, "language_bar.show_ime_mode")));
+    lbImeMode->SetTopRule(DividerColor);
+    lbCard->Add(lbImeMode);
+    auto lbDoubleSingle = SettingBand(std::make_shared<SettingRow>(
+        OptionTitle(L"全/半角按钮", L"显示全角/半角切换按钮（只在使用桌面语言栏时才显示）"),
+        BindToggle(context, "language_bar.show_double_single_byte")));
+    lbDoubleSingle->SetTopRule(DividerColor);
+    lbCard->Add(lbDoubleSingle);
+    auto lbPunc = SettingBand(std::make_shared<SettingRow>(
+        OptionTitle(L"中文标点按钮", L"显示中文/英文标点切换按钮（只在使用桌面语言栏时才显示）"),
+        BindToggle(context, "language_bar.show_punctuation")));
+    lbPunc->SetTopRule(DividerColor);
+    lbCard->Add(lbPunc);
+    page.AddRaw(lbCard);
+
     std::weak_ptr<Band> weakDelay = delay;
-    auto sync = [model, toolbar, caret, weakDelay]() {
+    std::weak_ptr<Band> weakLbIme = lbImeMode;
+    std::weak_ptr<Band> weakLbDouble = lbDoubleSingle;
+    std::weak_ptr<Band> weakLbPunc = lbPunc;
+    auto sync = [model, toolbar, caret, weakDelay, weakLbIme, weakLbDouble, weakLbPunc]() {
         if (auto row = weakDelay.lock())
             row->SetDimmed(!model->GetBool("general.floating_toolbar_auto_hide", false));
+        const bool lbEnabled = model->GetBool("language_bar.enabled", true);
+        if (auto row = weakLbIme.lock())
+            row->SetDimmed(!lbEnabled);
+        if (auto row = weakLbDouble.lock())
+            row->SetDimmed(!lbEnabled);
+        if (auto row = weakLbPunc.lock())
+            row->SetDimmed(!lbEnabled);
 
         const std::string skin = model->GetString("appearance.candidate_skin", "fluent");
         skinpreview::ToolbarPreview::Options options;
@@ -253,7 +286,7 @@ VisualPtr BuildFloatingToolbarPage(PageContext &context)
         options.iconSize = iconSize > 0.0 ? static_cast<float>(iconSize) : 24.0f;
         options.shadow = model->GetBool("general.floating_toolbar_shadow", true);
         options.centered = true;
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < 3; ++i)
             options.items[i] =
                 model->GetBool(std::string("general.floating_toolbar_") + kToolbarItems[i], options.items[i]);
         toolbar->Set(skinpreview::ResolveToolbarLook(*model, skin,

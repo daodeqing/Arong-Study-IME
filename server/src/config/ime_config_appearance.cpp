@@ -327,25 +327,6 @@ bool SetConfiguredCandidateFixedBadgeStyle(const std::string &style)
     return true;
 }
 
-std::string GetConfiguredCandidateAiBadgeStyle()
-{
-    return CurrentConfigSnapshot()->candidate_ai_badge_style;
-}
-
-bool SetConfiguredCandidateAiBadgeStyle(const std::string &style)
-{
-    if (!IsValidCandidateAiBadgeStyle(style))
-    {
-        return false;
-    }
-    if (!WriteConfiguredValue("appearance", "candidate_ai_badge_style", EscapeTomlBasicString(style)))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([&style](ImeConfigSnapshot &s) { s.candidate_ai_badge_style = style; });
-    return true;
-}
-
 std::string GetConfiguredSettingsWindowLinger()
 {
     return CurrentConfigSnapshot()->settings_window_linger;
@@ -362,20 +343,5 @@ bool SetConfiguredSettingsWindowLinger(const std::string &linger)
         return false;
     }
     UpdateConfigSnapshot([&linger](ImeConfigSnapshot &s) { s.settings_window_linger = linger; });
-    return true;
-}
-
-bool GetConfiguredSettingsLaunchAnimation()
-{
-    return CurrentConfigSnapshot()->settings_launch_animation;
-}
-
-bool SetConfiguredSettingsLaunchAnimation(bool enabled)
-{
-    if (!WriteConfiguredValue("appearance", "settings_launch_animation", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    UpdateConfigSnapshot([enabled](ImeConfigSnapshot &s) { s.settings_launch_animation = enabled; });
     return true;
 }

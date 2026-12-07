@@ -13,9 +13,6 @@ def function_body(name: str, kind: str = "function") -> str:
 
 
 class CloudChoiceTests(unittest.TestCase):
-    def test_new_install_does_not_enable_google_cloud_candidates(self):
-        self.assertIn("NetworkPage.Values[CloudCandidatesIndex] := False;", SCRIPT)
-
     def test_migration_conflict_is_checked_before_stop_and_migration(self):
         prepare = function_body("PrepareToInstall")
         migrate = function_body("MigrateUserDataDir")
@@ -27,11 +24,6 @@ class CloudChoiceTests(unittest.TestCase):
 
     def test_conflict_is_rejected_on_the_data_dir_page(self):
         self.assertIn("ConfigMigrationProblem(", function_body("NextButtonClick"))
-
-    def test_cloud_choice_runs_after_required_post_install_steps(self):
-        post_install = function_body("CurStepChanged", "procedure")
-        for step in ("CreateWatchdogLogonTask;", "EnsureImeUserDataDir;", "'ArongStudyImeWatchdog'"):
-            self.assertLess(post_install.index(step), post_install.index("ApplyNetworkChoiceToUserConfig;"))
 
 
 if __name__ == "__main__":

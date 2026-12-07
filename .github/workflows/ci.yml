@@ -31,12 +31,6 @@ jobs:
         run: python3 scripts/check-dictionary-contract.py
       - name: Check product-lock contract
         run: python3 scripts/check-product-lock-contract.py
-      # The voice activity detector is committed rather than downloaded, and it is executed inside
-      # the IME process. The engine's own voice.yml used to re-check its digest; that workflow left
-      # with the submodule, so the check moves here rather than disappearing.
-      - name: Check the committed voice model against its recorded digest
-        run: |
-          echo '1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3  engine/voice/assets/models/silero_vad.onnx' | sha256sum --check --strict
       - name: Test rejection of changed or mismatched inputs
         run: python3 -m unittest discover -s tests -p 'test_product_lock.py'
       - name: Test local environment setup in a moved checkout
@@ -312,31 +306,6 @@ jobs:
         shell: pwsh
         run: ctest --no-tests=error --test-dir ui/build -C Release --verbose --timeout 60
 
-  # External skins are plain data, so the checks are the manifest contract the Server catalog
-  # enforces plus the example's installer; both run against the example and the skins/ collection.
-  skins:
-    name: Skins
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.14'
-      - name: Validate the example manifests and referenced assets
-        working-directory: examples/skin-examples
-        run: python -m unittest discover -s tests -v
-      - name: Validate the skins collection against the same contract
-        working-directory: examples/skin-examples
-        env:
-          MSIME_SKINS_DIR: ../../skins
-        run: python -m unittest discover -s tests -v
-      - name: Test install, activation and repeated installation in a temporary user directory
-        working-directory: examples/skin-examples
-        run: ./tests/install.ps1
-
   packaging:
     name: Package contents
     runs-on: windows-2025
@@ -355,8 +324,6 @@ jobs:
         run: python -B ./installer/tests/test_install_paths.py
       - name: Test cloud choice with Inno Setup
         run: ./installer/tests/cloud-choice.ps1
-      - name: Test that upgrades keep the desktop neural model shipped by 0.9.x
-        run: ./installer/tests/retired-desktop-model.ps1
       - name: Stop local packaging after failed component builds
         run: ./installer/tests/build-failures.ps1
       - name: Test local Server test entrypoints in a moved checkout

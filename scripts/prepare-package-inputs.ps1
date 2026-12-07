@@ -1,5 +1,4 @@
 # 打完整测试包（installer\test.ps1）前把仓外输入准备到位：
-#   - neural-model\sentence-model.safetensors / sentence-model-desktop.safetensors
 #   - language-model\sc.lm
 #   - MetasequoiaImeDict\out\ 下的词库：用 build-dictionary.py 从本仓同级的 msime-dictionary 构建，不下载 Release
 # 模型按各自的锁校验 SHA256；全部是幂等的：已就绪就直接跳过。
@@ -12,7 +11,6 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-& (Join-Path $PSScriptRoot 'fetch-neural-model.ps1') -Force:$Force
 & (Join-Path $PSScriptRoot 'build-language-model.ps1') -Force:$Force
 
 # 词库。本地测试包一律从 msime-dictionary 文本源数据构建（默认读本仓同级目录，可用环境变量

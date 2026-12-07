@@ -552,9 +552,6 @@ VisualPtr BuildAboutPage(PageContext &context)
         }));
     }
 
-    page.AddSection(MakeRow(L"启动动画",
-                            L"打开设置窗口时先在窗口中央显示齿轮图标，再淡入主界面。关闭后只短暂显示纯色背景。",
-                            BindToggle(context, "appearance.settings_launch_animation")));
     page.AddSection(
         MakeRow(L"Server 端日志",
                 L"排查 Server "
@@ -568,6 +565,9 @@ VisualPtr BuildAboutPage(PageContext &context)
                             BindToggle(context, "general.tsf_diagnostic_log")));
     // The button's handler only holds the state weakly (the state holds the button), so
     // the page has to own it or the first click finds it gone.
-    return std::make_shared<OwnerBox>(page.Build(), state);
+    auto stack = std::make_shared<Column>(24.0f);
+    stack->Add(page.Build());
+    stack->Add(BuildHelpPage(context));
+    return std::make_shared<OwnerBox>(stack, state);
 }
 } // namespace native_settings

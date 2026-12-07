@@ -11,7 +11,6 @@
 #include "session/input_session.h"
 #include "english/english_ime.h"
 #include "mixed/mixed_candidates.h"
-#include "engine/contracts/temporary_japanese_input.h"
 
 inline std::condition_variable pipe_queueCv;
 inline std::atomic_bool pipe_running = true;
@@ -24,8 +23,6 @@ inline std::atomic<bool> g_candidate_move_msg_pending{false};
 
 namespace FanyNamedPipe
 {
-FanyImeTemporaryJapanese::Policy TemporaryJapanesePolicy();
-std::wstring TemporaryJapanesePolicyPayload();
 enum class CandidateUiAction
 {
     Commit,
@@ -54,11 +51,6 @@ void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch);
 void ClearState();
 void SendSentenceTranslationState(uint64_t client_id, uint64_t activation_epoch);
 void RegisterStatusSnapshotWindow(HWND toolbar_window);
-void EnqueueCloudCandidate(const std::string &candidate, const std::string &pinyin, uint64_t generation);
-void EnqueueAiCandidate(const std::string &candidate, const std::string &identity, uint64_t generation);
-// 神经整句重排的后台线程算完一批后调这个；见 event_listener_async_candidates.cpp 的 ApplyRescoredOrder。
-void EnqueueRescoredCandidates();
-void CancelCloudCandidateRequest();
 void EnqueueEnglishCandidates(std::vector<WordItem> candidates, const std::string &input, uint64_t generation);
 void EnqueueCandidateTranslations(std::vector<EnglishIme::TranslationResult> results, uint64_t generation,
                                   bool merge = false);

@@ -21,9 +21,6 @@ $files = if ($Set -eq 'Payload') {
         'server_exe/ArongStudyImeServer.exe',
         'server_exe/ArongStudyImeWatchdog.exe',
         'server_exe/ArongStudyImeDictionaryReplay.exe',
-        'server_exe/ArongStudyImeEmojiPanel.exe',
-        'server_exe/ArongStudyImeKeyboardPanel.exe',
-        'server_exe/ArongStudyImeHandwritingPanel.exe',
         'server_exe/ArongStudyImeSettings.exe',
         'tsf_dll/32/ArongStudyImeTsf.dll',
         'tsf_dll/64/ArongStudyImeTsf.dll'

@@ -104,7 +104,6 @@ class CandidatePreview : public msimeui::Container
     {
         bool horizontal = false;
         size_t pageSize = 6;
-        bool helpcode = true;
         bool preedit = true;
         // 0 takes the candidate font size.
         float preeditFontSize = 0.0f;
@@ -133,8 +132,8 @@ class ToolbarPreview : public msimeui::Visual
         float scale = 1.0f;
         float iconSize = 24.0f;
         bool shadow = true;
-        // fullwidth, punctuation, character_set, emoji, screen_keyboard, settings
-        bool items[6] = {true, true, true, true, false, true};
+        // fullwidth, punctuation, settings
+        bool items[3] = {true, true, true};
         bool centered = false; // host justify-content: center
     };
 
@@ -246,56 +245,5 @@ class PillButton : public msimeui::Visual
     std::function<void()> onClick_;
 };
 
-// `.screenkb-open-button` / `.handwriting-open-button`: accent fill, 13px text,
-// brightness(1.1) on hover, 1px press offset.
-class AccentButton : public msimeui::Visual
-{
-  public:
-    explicit AccentButton(std::wstring text);
-    void SetOnClick(std::function<void()> handler);
-
-    SizeF Measure(const SizeF &availableSize) override;
-    void Arrange(const RectF &finalRect) override;
-    void Render(msimeui::DeviceResources &dr) override;
-    bool OnMouseDown(const POINT &point, WPARAM keyState) override;
-    bool OnMouseUp(const POINT &point, WPARAM keyState) override;
-    void OnMouseEnter() override;
-    void OnMouseLeave() override;
-    HCURSOR GetCursor() const override;
-
-  private:
-    std::wstring text_;
-    bool hovered_ = false;
-    bool pressed_ = false;
-    std::function<void()> onClick_;
-};
-
-// `<img>` at `width: min(100%, maxWidth)`, height from its aspect ratio, centered,
-// with a radius and a soft drop shadow.
-class PreviewImage : public msimeui::Visual
-{
-  public:
-    PreviewImage(float maxWidth, float radius);
-    void SetPath(std::wstring path);
-    void SetShadowAlpha(float alpha);
-
-    SizeF Measure(const SizeF &availableSize) override;
-    void Arrange(const RectF &finalRect) override;
-    void Render(msimeui::DeviceResources &dr) override;
-
-  private:
-    std::wstring path_;
-    SizeF natural_ = {};
-    float maxWidth_ = 760.0f;
-    float radius_ = 4.0f;
-    float shadowAlpha_ = 0.32f;
-    msimeui::ShadowCache shadow_;
-};
-
-// The edge-to-edge card of the screen keyboard and handwriting pages: an open row on
-// top and a themed image preview below.
-VisualPtr BuildPanelPage(PageContext &context, const wchar_t *pageTitle, const wchar_t *rowTitle,
-                         const wchar_t *description, const char *openMessage, const char *themePath,
-                         const wchar_t *darkImage, const wchar_t *lightImage);
 } // namespace skinpreview
 } // namespace native_settings

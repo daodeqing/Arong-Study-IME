@@ -11,9 +11,6 @@
         <include path="ArongStudyImeServer.exe" />
         <include path="ArongStudyImeWatchdog.exe" />
         <include path="ArongStudyImeDictionaryReplay.exe" />
-        <include path="ArongStudyImeEmojiPanel.exe" />
-        <include path="ArongStudyImeKeyboardPanel.exe" />
-        <include path="ArongStudyImeHandwritingPanel.exe" />
         <include path="ArongStudyImeSettings.exe" />
         <for-each>
           <authenticode-sign />

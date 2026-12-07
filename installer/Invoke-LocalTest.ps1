@@ -63,8 +63,6 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "安装 pypinyin 依赖失败（$LASTEXITCODE）" }
         python (Join-Path $repoRoot 'scripts\build-dictionary.py') --if-stale
         if ($LASTEXITCODE -ne 0) { throw "从 msime-dictionary 构建词库失败（$LASTEXITCODE）" }
-        # 神经整句模型：从 chinese-ime-lm Release 下载。幂等脚本，摘要对上时直接返回。
-        & (Join-Path $repoRoot 'scripts\download-neural-model.ps1')
     }
 
     & (Join-Path $PSScriptRoot 'Prepare-PackageFiles.ps1') -Light:$Light -IncludeSymbols:$IncludeSymbols `

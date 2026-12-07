@@ -1,8 +1,6 @@
 #include <metasequoia/session.h>
 #include "../../core/data_path.h"
 #include "../../core/input_session.h"
-#include "../../core/pinyin_decoder.h"
-#include "../../japanese/japanese_sentence_decoder.h"
 #include "engine/ngram/language_model.h"
 #include "../../contracts/assets/assets.h"
 #include "../../user_dictionary/user_dictionary_journal.h"
@@ -39,51 +37,17 @@ std::string bytes(const std::filesystem::path &path)
     std::ifstream input(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
-void make_japanese_model(const std::filesystem::path &path, const std::string &surface)
-{
-    // One-token MSJPDT1 fixture, with explicit little-endian fields rather than native packing.
-    std::ofstream output(path, std::ios::binary);
-    const auto integer = [&](std::uint64_t value, int width) {
-        for (int i = 0; i < width; ++i)
-            output.put(static_cast<char>((value >> (i * 8)) & 255));
-    };
-    const std::string reading = "かな";
-    output.write("MSJPDT1", 8);
-    integer(1, 4);
-    integer(1, 4);
-    integer(1, 4);
-    integer(0, 4);
-    integer(56, 8);
-    integer(76, 8);
-    integer(78, 8);
-    integer(reading.size() + surface.size(), 8);
-    integer(0, 4);
-    integer(reading.size(), 2);
-    integer(reading.size(), 4);
-    integer(surface.size(), 2);
-    integer(0, 2);
-    integer(0, 2);
-    integer(1, 4);
-    integer(0, 2);
-    output << reading << surface;
-}
 void make_resources(const std::filesystem::path &path, const std::string &word)
 {
-    std::filesystem::create_directories(path / "helpcodes");
+    std::filesystem::create_directories(path);
     execute(path / assets::main_dictionary, "CREATE TABLE tbl_1_n(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
                                             "INSERT INTO tbl_1_n VALUES('ni','n','" +
-                                                word +
-                                                "',10000),('ni','n','拟',9000);"
-                                                "CREATE TABLE quick_parases(key TEXT,value TEXT,weight INTEGER);"
-                                                "INSERT INTO quick_parases VALUES('x','" +
-                                                word + "短语',10);");
+                                                word + "',10000),('ni','n','拟',9000);");
     require(EnglishDictionary::ensure_schema(path_to_utf8(path / assets::english_dictionary)),
             "English fixture failed");
     execute(path / assets::english_dictionary,
             "INSERT INTO english_words(word,display,weight) VALUES('hello','hello',10);");
     std::ofstream(path / assets::translations) << "hello\t" << word << "翻译\n";
-    std::ofstream(path / assets::helpcode_lantian) << word << "=aa\n拟=cc\n";
-    std::ofstream(path / assets::helpcode_xiaohe) << word << "=cc\n拟=aa\n";
 }
 void type(Session &session, const std::string &input)
 {
@@ -102,43 +66,6 @@ void test_runtime_isolation()
     const auto resource_b = root / std::filesystem::u8path("资源乙");
     make_resources(resource_a, "你");
     make_resources(resource_b, "妮");
-    make_japanese_model(resource_a / assets::japanese_model, "甲");
-    make_japanese_model(resource_b / assets::japanese_model, "乙");
-    {
-        const auto path = root / "mapped-japanese.dat";
-        make_japanese_model(path, "甲");
-        japanese::JapaneseSentenceDecoder original(path_to_utf8(path));
-        require(original.ready() && original.ExactLemmas("かな").front().surface == "甲",
-                "Japanese model mapping did not load");
-        const auto replacement = root / "replacement-japanese.dat";
-        make_japanese_model(replacement, "乙");
-        // Publishers replace files, never truncate mapped inodes in place.
-        std::filesystem::remove(path);
-        std::filesystem::rename(replacement, path);
-        japanese::JapaneseSentenceDecoder updated(path_to_utf8(path));
-        require(updated.ready() && updated.ExactLemmas("かな").front().surface == "乙" &&
-                    original.ExactLemmas("かな").front().surface == "甲",
-                "Replacing a model altered an existing decoder");
-        const auto valid = bytes(path);
-        const auto bad = root / "invalid-japanese.dat";
-        const auto rejected = [&](const std::string &data) {
-            {
-                std::ofstream output(bad, std::ios::binary);
-                output.write(data.data(), data.size());
-            }
-            japanese::JapaneseSentenceDecoder decoder(path_to_utf8(bad));
-            require(!decoder.ready() && decoder.ExactLemmas("かな").empty(), "Invalid Japanese model accepted");
-        };
-        for (size_t length : {size_t(0), size_t(55), size_t(77), valid.size() - 1})
-            rejected(valid.substr(0, length));
-        auto invalid_offset = valid;
-        invalid_offset.replace(24, 8, 8, char(0xff));
-        rejected(invalid_offset);
-        auto invalid_reading = valid;
-        invalid_reading[60] = char(0xff);
-        invalid_reading[61] = char(0xff);
-        rejected(invalid_reading);
-    }
     const auto reject_overlap = [&](const std::filesystem::path &resources, const std::filesystem::path &user,
                                     const std::filesystem::path &cache) {
         bool rejected = false;
@@ -214,8 +141,6 @@ void test_runtime_isolation()
         const auto ing = session.character(';');
         require(ing.handled && !ing.commit && session.snapshot().preedit == "n;",
                 "Public Session rejected Microsoft ing final");
-        const auto query = session.online_query();
-        require(query && query->query_text == "ning", "Microsoft ing lost its canonical query");
         require(!session.character(';').handled && session.snapshot().preedit == "n;",
                 "Microsoft semicolon accepted outside the final position");
         session.command(Command::Backspace);
@@ -251,13 +176,9 @@ void test_runtime_isolation()
         require(!session.command(Command::MoveLeft).handled, "Empty caret movement consumed host input");
         type(session, "ni");
         type(other, "ni");
-        const auto query = session.online_query();
-        require(query.has_value(), "Missing pre-edit online request");
         session.command(Command::MoveHome);
         require(session.snapshot().caret_position == 0 && other.snapshot().caret_position == 2,
                 "Caret movement leaked between sessions");
-        require(session.online_query()->generation == query->generation,
-                "Caret-only movement invalidated unchanged candidates");
         session.command(Command::Backspace);
         require(session.snapshot().editing_text == "ni", "Home backspace removed input");
         session.command(Command::DeleteForward);
@@ -271,8 +192,6 @@ void test_runtime_isolation()
         session.command(Command::MoveEnd);
         require(session.snapshot().candidates.front().word == "你",
                 "Moving back to the end did not restore the full-string decode");
-        require(!session.apply_online_candidate(*query, "旧响应", CandidateSource::CloudSuggestion),
-                "Editing back to the same text accepted an old online response");
         session.command(Command::MoveLeft);
         session.character('\'');
         session.character('\'');
@@ -293,29 +212,7 @@ void test_runtime_isolation()
         type(session, "ni");
         require(session.snapshot().caret_position == 2, "New composition inherited the old caret");
     }
-    for (const char marker : {'Y', 'J', 'E', 'M', 'K', 'U', 'R'})
-    {
-        SessionOptions options;
-        options.paths = paths_a;
-        options.learning = false;
-        Session session(options);
-        session.character(marker, true);
-        // U 模式是部件拆字：受理小写字母，数字会被吞，所以这里用字母载荷。
-        const std::string payload = marker == 'U' ? "ri" : "ka";
-        type(session, payload);
-        session.command(Command::MoveHome);
-        require(session.snapshot().caret_position == 1, "Local-mode caret crossed its marker");
-        session.command(Command::Backspace);
-        session.command(Command::DeleteForward);
-        session.character(payload.front());
-        require(session.snapshot().editing_text == std::string(1, marker) + payload &&
-                    session.snapshot().caret_position == 2,
-                "Local-mode middle edit lost its source text");
-        session.command(Command::Cancel);
-        require(session.snapshot().editing_text.empty() && session.snapshot().caret_position == 0,
-                "Cancel retained local-mode editing state");
-    }
-    for (const auto scheme : {SchemeType::Shuangpin, SchemeType::Wubi, SchemeType::JapaneseRomaji})
+    for (const auto scheme : {SchemeType::Shuangpin})
     {
         SessionOptions options;
         options.paths = paths_a;
@@ -389,20 +286,7 @@ void test_runtime_isolation()
         type(b, "ni");
         require(a.snapshot().candidates.front().word == "你", "Session A used another resource directory");
         require(b.snapshot().candidates.front().word == "妮", "Session B used another resource directory");
-        const auto query_a = a.online_query();
-        require(query_a.has_value(), "No online request for complete pinyin");
-        require(!b.apply_online_candidate(*query_a, "跨会话建议", CandidateSource::CloudSuggestion),
-                "Another session's online response was accepted");
-        require(a.apply_online_candidate(*query_a, "本会话建议", CandidateSource::CloudSuggestion),
-                "Own online response was rejected");
-        a.command(Command::Cancel);
-        b.command(Command::Cancel);
-        require(a.set_helpcode_schema("lantian") && b.set_helpcode_schema("xiaohe"), "Cannot select helpcodes");
-        type(a, "niC");
-        type(b, "niC");
-        require(a.snapshot().candidates.front().word == "拟", "Session A helpcode changed with B");
-        require(b.snapshot().candidates.front().word == "妮", "Session B helpcode was not isolated");
-        require(a.punctuation('"').commit == "拟“", "Punctuation did not flush composition");
+        require(a.punctuation('"').commit == "你“", "Punctuation did not flush composition");
         b.command(Command::Cancel);
         require(b.punctuation('"').commit == "“", "Quotation state leaked across sessions");
         const auto run_session = [](Session &session, const std::string &expected) {
@@ -419,13 +303,6 @@ void test_runtime_isolation()
         auto second_session = std::async(std::launch::async, run_session, std::ref(b), "妮");
         first_session.get();
         second_session.get();
-        a.command(Command::Cancel);
-        a.character('K', true);
-        a.character('x');
-        require(a.snapshot().candidates.front().word == "你短语", "Local mode ignored runtime paths");
-        a.command(Command::Cancel);
-        a.character('x');
-        require(a.snapshot().candidates.front().word == "你短语", "Mixed quick phrases ignored runtime paths");
     }
     {
         SessionOptions options;
@@ -444,12 +321,6 @@ void test_runtime_isolation()
         type(session, "ni");
         require(session.finish(9999).commit == "ni", "Invalid highlight did not preserve raw input");
 
-        session.set_helpcode_enabled(false);
-        type(session, "ni");
-        require(!session.character('C').handled, "Disabled helpcode still consumed uppercase input");
-        session.set_helpcode_enabled(true);
-        require(session.character('C').handled && session.snapshot().candidates.front().word == "拟",
-                "Re-enabling helpcode did not update this composition");
         session.command(Command::Cancel);
         session.set_dedicated_english(true);
         require(session.snapshot().dedicated_english, "Empty dedicated English mode was lost in the snapshot");
@@ -460,37 +331,17 @@ void test_runtime_isolation()
         require(!session.snapshot().dedicated_english && session.snapshot().preedit.empty(),
                 "Leaving dedicated English left stale snapshot state");
     }
-    {
-        SessionOptions options_a;
-        options_a.paths = paths_a;
-        options_a.scheme = SchemeType::JapaneseRomaji;
-        SessionOptions options_b;
-        options_b.paths = paths_b;
-        options_b.scheme = SchemeType::JapaneseRomaji;
-        Session a(options_a), b(options_b);
-        type(a, "kana");
-        type(b, "kana");
-        const auto has = [](const Session &session, const std::string &word) {
-            const auto snapshot = session.snapshot();
-            return std::any_of(snapshot.candidates.begin(), snapshot.candidates.end(),
-                               [&](const auto &candidate) { return candidate.word == word; });
-        };
-        require(has(a, "甲") && !has(a, "乙"), "Japanese session A used another model");
-        require(has(b, "乙") && !has(b, "甲"), "Japanese session B reused the first model");
-    }
     // Explicit pinning must use the selected canonical key, preserve input, and survive replay.
     const auto pin_resources = root / "pin-resources";
     make_resources(pin_resources, "你");
     execute(pin_resources / assets::main_dictionary,
             "CREATE TABLE tbl_2_n(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
-            "INSERT INTO tbl_2_n VALUES('ni''hao','nh','你好',10000),('ni''hao','nh','拟好',9000);"
-            "CREATE TABLE wubi86(key TEXT,value TEXT,weight INTEGER);"
-            "INSERT INTO wubi86 VALUES('wq','你好',10000),('wq','拟好',9000);");
+            "INSERT INTO tbl_2_n VALUES('ni''hao','nh','你好',10000),('ni''hao','nh','拟好',9000);");
     execute(pin_resources / assets::english_dictionary,
             "INSERT INTO english_words(word,display,weight) VALUES('help','help',5);");
     const auto pin_main_bytes = bytes(pin_resources / assets::main_dictionary);
     const auto pin_english_bytes = bytes(pin_resources / assets::english_dictionary);
-    for (const auto scheme : {SchemeType::Quanpin, SchemeType::Shuangpin, SchemeType::Wubi})
+    for (const auto scheme : {SchemeType::Quanpin, SchemeType::Shuangpin})
     {
         const auto suffix = std::to_string(static_cast<int>(scheme));
         const auto user = root / ("position-user-" + suffix);
@@ -499,7 +350,7 @@ void test_runtime_isolation()
         options.paths = prepare_runtime_paths(pin_resources, user, cache, "v1");
         options.scheme = scheme;
         options.learning = false;
-        const auto input = scheme == SchemeType::Quanpin ? "nihao" : (scheme == SchemeType::Shuangpin ? "nihc" : "wq");
+        const auto input = scheme == SchemeType::Quanpin ? "nihao" : "nihc";
         {
             Session session(options);
             type(session, input);
@@ -542,7 +393,7 @@ void test_runtime_isolation()
                     replayed.snapshot().candidates.front().word == "你好",
                 "Clearing slot did not restore dictionary order");
     }
-    for (const int mode : {0, 1, 2})
+    for (const int mode : {0, 2})
     {
         SessionOptions options;
         options.paths = prepare_runtime_paths(pin_resources, root / ("fixed-english-" + std::to_string(mode)),
@@ -550,9 +401,7 @@ void test_runtime_isolation()
         options.learning = false;
         options.english.mixed_candidates = mode == 2;
         Session session(options);
-        if (mode == 1)
-            session.character('Y', true);
-        else if (mode == 0)
+        if (mode == 0)
             session.set_dedicated_english(true);
         type(session, "he");
         const auto before = session.snapshot();
@@ -579,7 +428,7 @@ void test_runtime_isolation()
                 "Pin did not refresh dictionary candidate order");
         require(!session.pin(before.candidates.size() + 100).handled, "Invalid pin index was accepted");
     };
-    for (const auto scheme : {SchemeType::Quanpin, SchemeType::Shuangpin, SchemeType::Wubi})
+    for (const auto scheme : {SchemeType::Quanpin, SchemeType::Shuangpin})
     {
         const auto suffix = std::to_string(static_cast<int>(scheme));
         const auto user = root / ("pin-user-" + suffix);
@@ -588,8 +437,7 @@ void test_runtime_isolation()
         options.paths = prepare_runtime_paths(pin_resources, user, cache, "v1");
         options.scheme = scheme;
         options.learning = false;
-        const std::string input =
-            scheme == SchemeType::Quanpin ? "nihao" : (scheme == SchemeType::Shuangpin ? "nihc" : "wq");
+        const std::string input = scheme == SchemeType::Quanpin ? "nihao" : "nihc";
         {
             Session session(options);
             require(!session.pin(0).handled, "Empty session accepted pin");
@@ -602,20 +450,16 @@ void test_runtime_isolation()
         type(replayed, input);
         require(replayed.snapshot().candidates.front().word == "拟好", "Pin did not survive generation replay");
     }
-    for (const bool temporary : {false, true})
     {
         SessionOptions options;
-        const std::string suffix = temporary ? "temporary" : "dedicated";
+        const std::string suffix = "dedicated";
         const auto user = root / ("pin-english-user-" + suffix);
         const auto cache = root / ("pin-english-cache-" + suffix);
         options.paths = prepare_runtime_paths(pin_resources, user, cache, "v1");
         options.learning = false;
         {
             Session session(options);
-            if (temporary)
-                session.character('Y', true);
-            else
-                session.set_dedicated_english(true);
+            session.set_dedicated_english(true);
             type(session, "he");
             pin_word(session, "help");
         }
@@ -709,75 +553,6 @@ void test_runtime_isolation()
             "Failed replay replaced working data");
     require(!std::filesystem::exists(paths_a.user_data / "dictionaries/v3"), "Failed generation was published");
     require(!std::filesystem::exists(paths_a.user_data / "dictionaries/v3.incoming"), "Failed staging was retained");
-
-    // Use the real pinned decoder model. Interleave independent users, invalid model loading,
-    // destruction, and concurrent calls; candidate contents must equal isolated decoding.
-    const auto model = resource_a / assets::pinyin_model;
-    std::filesystem::copy_file(path_from_utf8(METASEQUOIA_TEST_PINYIN_MODEL), model);
-    {
-        PinyinDecoder decoder_a(model, resource_a / "decoder-a.dat"), decoder_b(model, resource_b / "decoder-b.dat");
-        const auto expected_a = decoder_a.sentence("nihao");
-        const auto expected_b = decoder_b.sentence("zhongguo");
-        require(!expected_a.empty() && !expected_b.empty(), "Real decoder model did not load");
-        {
-            PinyinDecoder missing(root / "missing.dat", root / "missing-user.dat");
-            require(missing.sentence("nihao").empty(), "Missing model used another session's decoder");
-        }
-        require(decoder_a.sentence("nihao") == expected_a, "Failed model load damaged existing session");
-        const auto run = [](const PinyinDecoder &decoder, const std::string &input, const std::string &expected) {
-            for (int i = 0; i < 12; ++i)
-                require(decoder.sentence(input) == expected, "Concurrent decoder result leaked across sessions");
-        };
-        auto first = std::async(std::launch::async, run, std::cref(decoder_a), "nihao", expected_a);
-        auto second = std::async(std::launch::async, run, std::cref(decoder_b), "zhongguo", expected_b);
-        first.get();
-        second.get();
-
-        // 解码器沿用上一次的公共前缀增量搜索。逐字母打、退格、改中间字母、换一串输入，
-        // 每一步的结果都必须与从头搜一样。从头搜的办法是先搜一个首字母不同的串：upstream
-        // 发现公共前缀为零时会整段重置，与 im_reset_search 走的是同一个 reset_search0。
-        std::vector<std::string> typed;
-        const std::string long_input = "womenxianzaizaixiedaimaceshi";
-        for (std::size_t length = 1; length <= long_input.size(); ++length)
-            typed.push_back(long_input.substr(0, length));
-        for (std::size_t length = long_input.size(); length-- > 12;)
-            typed.push_back(long_input.substr(0, length));
-        for (const char *input : {"womenxianzaizai", "womenxianzhaizai", "womenxianzaizai", "nihao", "nihaoma",
-                                  "nihaom", "nihaoya", "zhongguoren", "zhangguoren", "zhongguoren", "zhongguo"})
-            typed.emplace_back(input);
-        std::vector<std::string> incremental;
-        for (const auto &input : typed)
-            incremental.push_back(decoder_a.sentence(input));
-        for (std::size_t index = 0; index < typed.size(); ++index)
-        {
-            (void)decoder_a.sentence(typed[index].front() == 'a' ? "e" : "a");
-            require(decoder_a.sentence(typed[index]) == incremental[index],
-                    "Incremental decoder search diverged from a fresh search");
-        }
-
-        // 末尾半音节让同一个词经两种读音各出一次（zan'l 的「赞了」= zan'le / zan'liao），且第一份
-        // 恰是整句候选时，upstream 的去重曾在一个都没留下时写 lma_buf[-1]，Server 随即崩溃。
-        // Debug 构建里由 matrixsearch.cpp 的 remain_num > 0 断言拦住。
-        for (const char *input : {"zan'l", "zanl", "zan'le", "zan'l"})
-            (void)decoder_a.sentence(input);
-
-        // 句中辅助码：约束在解码器建格子时生效，被锁住的字带着上下文重新整句解码；约束不能
-        // 漏到之后不带约束的增量搜索里。
-        const std::string plain = decoder_a.sentence("ni'hao");
-        require(plain.size() == 6, "Plain two-syllable decode failed");
-        std::vector<DecoderCharConstraint> constraints;
-        constraints.push_back({0, [](const std::string &hanzi) { return hanzi == "泥"; }});
-        const std::string first_pinned = decoder_a.sentence("ni'hao", constraints);
-        require(first_pinned.size() == 6 && first_pinned.substr(0, 3) == "泥",
-                "Decoder ignored the first-syllable constraint");
-        constraints = {{3, [](const std::string &hanzi) { return hanzi == "号"; }}};
-        const std::string second_pinned = decoder_a.sentence("ni'hao", constraints);
-        require(second_pinned.size() == 6 && second_pinned.substr(3) == "号",
-                "Decoder ignored the second-syllable constraint");
-        require(decoder_a.sentence("ni'hao") == plain, "A decoder constraint leaked into the next search");
-        require(decoder_a.sentence("ni'haoma") == decoder_b.sentence("ni'haoma"),
-                "Incremental search after a constrained one diverged from a fresh search");
-    }
 
     // 词格打分用的三元模型：按路径共享一份实例，缺模型时退化成可用的空模型。
     // 出货的 sc.lm 不在仓库里，这里只覆盖共享语义和缺模型时的降级路径——后者

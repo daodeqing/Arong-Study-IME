@@ -13,7 +13,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -107,13 +106,6 @@ struct ConfigValueUpdate
     std::string value;
 };
 
-enum class ActiveInputMode
-{
-    Configured,
-    Chinese,
-    Japanese
-};
-
 inline InputStateShortcutValues DefaultInputStateShortcuts()
 {
     InputStateShortcutValues values;
@@ -124,20 +116,16 @@ inline InputStateShortcutValues DefaultInputStateShortcuts()
 }
 
 // Immutable configuration snapshot published atomically on reload/write so concurrent readers across
-// UI, IPC worker, stats, and voice threads never observe half-mutated strings, vectors, or maps.
+// UI and IPC worker threads never observe half-mutated strings, vectors, or maps.
 struct ImeConfigSnapshot
 {
     std::string session_backend = "engine";
     SchemeType input_scheme = SchemeType::Quanpin;
-    std::string input_mode = "chinese";
-    std::string japanese_schema = "romaji";
-    std::string character_set = "simplified";
     std::string default_ime_mode = "chinese";
     std::string ime_mode_scope = "app";
     bool switch_language_shift_enabled = true;
     bool switch_language_ctrl_enabled = false;
     bool switch_language_ctrl_alt_space_enabled = true;
-    bool character_set_shortcut_enabled = true;
     InputStateShortcutValues input_state_shortcuts = DefaultInputStateShortcuts();
     int candidate_page_size = 6;
     std::string candidate_font = "Noto Sans SC";
@@ -146,35 +134,14 @@ struct ImeConfigSnapshot
     std::vector<std::string> candidate_fallback_fonts = {"Noto Sans SC", "Microsoft YaHei"};
     int candidate_font_size = 18;
     int candidate_window_preedit_font_size = 15;
-    std::string statistics_retention = "forever";
     std::string candidate_text_color = "auto";
     std::string shuangpin_schema = "xiaohe";
-    std::string wubi_schema = "wubi86";
-    bool wubi_mixed_pinyin = false;
     bool escape_keeps_selected_word = false;
     bool enter_learns_english_word = true;
-    std::string wubi_z_mode = "off";
-    bool wubi_four_code_auto_commit = true;
-    bool wubi_fifth_code_top_commit = true;
     std::string shuangpin_preedit_mode = "shuangpin";
     std::string tsf_preedit_style = "raw";
     bool tsf_preedit_shuangpin_quanpin = false;
     bool candidate_window_preedit_shuangpin_quanpin = false;
-    bool shuangpin_helpcode_direct = true;
-    bool shuangpin_helpcode_trigger_backtick = false;
-    bool shuangpin_helpcode_trigger_semicolon = true;
-    bool shuangpin_helpcode_trigger_uppercase = false;
-    bool shuangpin_mid_sentence_helpcode_enabled = false;
-    bool shuangpin_mid_sentence_helpcode_backtick = true;
-    bool shuangpin_mid_sentence_helpcode_semicolon = false;
-    bool shuangpin_mid_sentence_helpcode_uppercase = false;
-    bool shuangpin_direct_helpcode_enabled = false;
-    bool shuangpin_direct_helpcode_slash = true;
-    bool shuangpin_direct_helpcode_uppercase = false;
-    std::string shuangpin_helpcode_schema = "lantian";
-    std::string quanpin_helpcode_schema = "ziranma";
-    bool show_shuangpin_helpcode_in_candidate_window = true;
-    bool show_quanpin_helpcode_in_candidate_window = false;
     bool quanpin_autocorrect_transposition = false;
     bool quanpin_autocorrect_neighbor = false;
     bool quanpin_autocorrect_marker = true;
@@ -195,41 +162,9 @@ struct ImeConfigSnapshot
     bool candidate_translations_enabled = false;
     int english_mixed_input_min_chars = kEnglishMixedInputMinCharsDefault;
     int english_mixed_input_first_page_count = kEnglishMixedInputFirstPageCountDefault;
-    bool cloud_candidates_enabled = false;
     bool assoc_sentence_wordlattice = true;
-    bool assoc_sentence_google = true;
-    bool assoc_sentence_neural_desktop = false;
-    bool assoc_sentence_neural_keyboard = true;
     bool assoc_sentence_show_next_on_duplicate = false;
     bool assoc_sentence_source_badge = false;
-    bool assoc_sentence_collocation_enabled = false;
-    std::string assoc_sentence_collocation_model;
-    double assoc_sentence_collocation_weight = 1.0;
-    int assoc_sentence_collocation_max_length = 6;
-    int assoc_sentence_collocation_min_length = 2;
-    double assoc_sentence_collocation_penalty = -14.0;
-    double assoc_sentence_collocation_non_penalty = -6.0;
-    double assoc_sentence_collocation_weak_penalty = -100.0;
-    double assoc_sentence_collocation_rear_penalty = -18.0;
-    bool emoji_mixed_input_enabled = false;
-    bool kaomoji_mixed_input_enabled = false;
-    bool symbol_mixed_input_enabled = false;
-    bool radical_mode_enabled = false;
-    bool quick_phrase_enabled = false;
-    bool quick_phrase_candidates_enabled = false;
-    bool quick_phrase_frequency_enabled = true;
-    bool mixed_candidates_enabled = true;
-    bool date_time_candidates_enabled = false;
-    bool date_time_menu_enabled = true;
-    bool date_time_mode_enabled = false;
-    bool emoji_mode_enabled = false;
-    bool kaomoji_mode_enabled = false;
-    bool symbol_mode_enabled = false;
-    bool jianpin_mode_enabled = false;
-    bool y_mode_enabled = false;
-    bool r_mode_enabled = false;
-    bool v_mode_enabled = false;
-    bool clipboard_history_enabled = false;
     bool language_bar_enabled = true;
     bool language_bar_show_ime_mode = true;
     bool language_bar_show_double_single_byte = true;
@@ -261,23 +196,15 @@ struct ImeConfigSnapshot
     std::string candidate_window_preedit_style = "pinyin";
     bool candidate_fixed_badge = true;
     std::string candidate_fixed_badge_style = "paperclip";
-    std::string candidate_ai_badge_style = "robot";
     std::string settings_window_linger = "off";
-    bool settings_launch_animation = true;
     std::string theme_mode = "system";
     std::string theme_settings = "follow";
     std::string theme_cand = "follow";
     std::string theme_ftb = "follow";
     std::string theme_menu = "follow";
-    std::string theme_emoji = "follow";
-    std::string theme_screen_keyboard = "follow";
-    std::string theme_handwriting = "follow";
-    std::string theme_voice = "follow";
     AiAssistantConfig ai_assistant;
-    TencentTmtConfig tencent_tmt;
-    CustomTranslationConfig custom_translation;
-    NiuTransConfig niutrans;
-    std::string translation_provider = "tencent";
+    std::string translation_provider = "ai";
+    std::string translation_target_language = "en";
     FrequencyAdjustmentConfig frequency_adjustment;
 };
 
@@ -286,28 +213,18 @@ std::shared_ptr<const ImeConfigSnapshot> CurrentConfigSnapshot();
 void PublishConfigSnapshot(std::shared_ptr<const ImeConfigSnapshot> snapshot);
 std::shared_ptr<const ImeConfigSnapshot> UpdateConfigSnapshot(const std::function<void(ImeConfigSnapshot &)> &mutator);
 
-// Hot lock-free atomics (also read by key thread, logger, stats pipe, and tests).
-extern std::atomic<bool> g_configured_input_mode_japanese;
-extern std::atomic<ActiveInputMode> g_active_input_mode;
-extern std::atomic<bool> g_trilingual_cycle_enabled;
+// Hot lock-free atomics (also read by key thread, logger, and tests).
 extern std::atomic_bool g_diagnostic_log_enabled;
 extern std::atomic_bool g_tsf_diagnostic_log_enabled;
-extern std::atomic_bool g_statistics_enabled;
 extern std::atomic_bool g_sentence_translation_enabled;
 extern std::atomic_bool g_sentence_vocabulary_enabled;
 extern std::atomic_bool g_candidate_translation_show_pos;
 extern std::atomic_bool g_candidate_translation_single_sense;
-// Kept as atomics in ime_config_detail so test_engine_shuangpin_session.cpp can toggle them in memory safely.
-extern std::atomic_bool g_shuangpin_helpcode_enabled;
-extern std::atomic_bool g_quanpin_helpcode_enabled;
 
-extern std::shared_mutex g_voice_input_mutex;
-extern VoiceInputConfig g_voice_input; // guarded by g_voice_input_mutex
 extern std::mutex g_network_proxy_mutex;
 extern NetworkProxyConfig g_network_proxy; // guarded by g_network_proxy_mutex
 extern std::filesystem::path g_config_path;
 
-bool IsHelpcodeSchemaAvailable(const std::string &schema);
 // ime_config_input.cpp：按用户选的行内预编辑样式、「双拼显示全拼」开关和当前方案算出 TSF 实际
 // 使用的样式，写进 GlobalSettings。
 void RefreshEffectiveTsfPreeditStyle();
@@ -315,15 +232,11 @@ void RefreshEffectiveTsfPreeditStyle(const ImeConfigSnapshot &snapshot);
 // ime_config_shuangpin.cpp：内置方案直接返回 true；自定义方案重新读文件、解析并登记给引擎，
 // 文件缺失或写错时返回 false，调用方据此回落到小鹤。
 bool LoadShuangpinSchema(const std::string &schema);
-VoiceInputConfig SnapshotVoiceInput();
 bool IsValidCandidateSkinId(const std::string &skin);
 bool IsValidCandidateFixedBadgeStyle(const std::string &style);
-bool IsValidCandidateAiBadgeStyle(const std::string &style);
 bool IsValidSettingsWindowLinger(const std::string &linger);
 bool IsValidTranslationTargetLanguage(const std::string &language);
 std::string AiAssistantTokenSlotKey(std::string_view provider);
-// ime_config_services.cpp：按给定配置快照重建候选词翻译快照。改动 provider、腾讯云、
-// 自定义翻译、小牛翻译或 AI 辅助服务商配置的地方，改完都要调一次。
 void PublishTranslationConfig(const ImeConfigSnapshot &snapshot);
 void RememberConfigWriteTime();
 // 记下 ai_providers.json 当前的修改时间。本进程自己保存注册表后调用，免得把自己的写入当成外部变更重载。

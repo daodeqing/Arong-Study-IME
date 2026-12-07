@@ -426,7 +426,7 @@ width_dip = 40
 height_dip = 40
 z_index = "high"
 )toml";
-    for (const char *base : {"fluent", "wechat", "paper"})
+    for (const char *base : {"fluent", "graphite", "paper"})
     {
         const auto root = WriteV2Skin(L"v2-fluent", base, window);
         std::string error;
@@ -541,9 +541,8 @@ handle = "#123456"
 
     REQUIRE(CandidateSkinCatalog::IsOfficialPackage("green_leaf"));
     REQUIRE(!CandidateSkinCatalog::IsOfficialPackage("fluent"));
-    // 微信绿(卷轴) 是内置皮肤，有自己的出厂清单，不是官方皮肤包。
-    REQUIRE(CandidateSkinCatalog::IsBuiltIn("wechat_scroll"));
-    REQUIRE(!CandidateSkinCatalog::IsOfficialPackage("wechat_scroll"));
+    REQUIRE(CandidateSkinCatalog::IsBuiltIn("graphite"));
+    REQUIRE(!CandidateSkinCatalog::IsOfficialPackage("graphite"));
     REQUIRE(!CandidateSkinCatalog::IsBuiltIn("green_leaf"));
 }
 

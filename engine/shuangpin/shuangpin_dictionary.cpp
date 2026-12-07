@@ -1,8 +1,6 @@
 #include "shuangpin_dictionary.h"
-#include "../core/query_request.h"
-#include "../direct_helpcode/direct_resolver.h"
 #include "../user_dictionary/user_dictionary_journal.h"
-#include "../common/helpcode_utils.h"
+#include "../common/string_utils.h"
 #include "../quanpin/quanpin_query.h"
 #include "../quanpin/quanpin_utils.h"
 #include "shuangpin_query.h"
@@ -25,12 +23,6 @@ using namespace std;
 
 namespace
 {
-std::string double_helpcode_cache_key(const std::string &pinyin, const std::string &help_codes)
-{
-    // The same lowercase input can carry normal or reversed auxiliary codes.
-    return pinyin + ":" + help_codes;
-}
-
 std::string remove_delimiters(const std::string &segmented)
 {
     std::string normalized = segmented;
@@ -66,14 +58,10 @@ constexpr std::int64_t kManagedWeightCeiling = 100000000LL;
 } // namespace
 
 ShuangpinDictionary::ShuangpinDictionary(const ShuangpinProfile &profile, metasequoia::RuntimePaths paths)
-    : profile_(profile), paths_(std::move(paths)), decoder_(paths_.resource(metasequoia::assets::pinyin_model),
-                                                            paths_.user(metasequoia::assets::pinyin_user_dictionary)),
+    : profile_(profile), paths_(std::move(paths)),
       language_model_(&ngram::shared_language_model(paths_.resource(metasequoia::assets::language_model))),
-      neural_keyboard_model_(metasequoia::path_to_utf8(paths_.resource(metasequoia::assets::neural_model_keyboard))),
-      helpcodes_(HelpcodeUtils::load_helpcode_keymap(paths_.resources, HelpcodeUtils::selected_helpcode_schema())),
       _kb_input_sequence(100), _cached_buffer(128, kCandidateCacheBudget),
-      _cached_buffer_sgl(128, kCandidateCacheBudget), _cached_buffer_sgl_reversed(128, kCandidateCacheBudget),
-      _cached_buffer_dbl(128, kCandidateCacheBudget), _cached_buffer_series(128, kCandidateCacheBudget)
+      _cached_buffer_series(128, kCandidateCacheBudget)
 {
     // 最多可以输出 64 个汉字，拼音最多可以接受 128 个字符
 
@@ -173,9 +161,7 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::generateSeries( //
     }
     else
     {
-        // 句中辅助码约束改变整句来源的结果，签名必须进键。
-        const std::string effective_cache_key =
-            (cache_key.empty() ? pinyin_sequence : cache_key) + syllable_helpcodes_signature_;
+        const std::string &effective_cache_key = cache_key.empty() ? pinyin_sequence : cache_key;
         // 先看一下缓存里有没有
         if (_cached_buffer_series.find(effective_cache_key))
         {
@@ -188,28 +174,10 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::generateSeries( //
 
         // 查询当前的拼音严格对应的数据
         vector<ShuangpinDictionary::WordItem> cur_pinyin_cand =
-            generate(pinyin_sequence, pinyin_segmentation, cache_key.empty() ? pinyin_sequence : cache_key);
+            generate(pinyin_sequence, pinyin_segmentation, effective_cache_key);
         if (cur_pinyin_cand.size() > 0)
         {
             candidate_list.insert(candidate_list.end(), cur_pinyin_cand.begin(), cur_pinyin_cand.end());
-        }
-        else
-        { /* 可能数据库查询的结果是空，这时就需要联想，这个只适合在此处联想 */
-            if (candidate_list.size() == 0 && sentence_association_.google)
-            {
-                string quanpin_str =
-                    ShuangpinUtil::convert_seg_shuangpin_to_seg_complete_pinyin(pinyin_segmentation, profile_);
-                // 只有送进解码器的那一份换 ü 写法，quanpin_str 仍是词库那侧的
-                // canonical 拼写，候选要靠它落库。
-                string res = decode_google_sentence(quanpin_str);
-                if (res.size() > 0)
-                {
-                    // 整句 fallback 必须带上 canonical quanpin，否则以它结尾的造词无法落库：
-                    // update_creating_word_progress 依赖 canonical_pinyin 才能拼出完整读音。
-                    candidate_list.emplace_back(pinyin_sequence, res, 1, CandidateSource::Fallback, quanpin_str);
-                    candidate_list.back().sentence_association = true;
-                }
-            }
         }
 
         // 查询当前的拼音子串对应的数据
@@ -231,94 +199,19 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::generateSeries( //
             }
         }
 
-        const std::string quanpin_segmentation =
-            ShuangpinUtil::convert_seg_shuangpin_to_seg_complete_pinyin(pinyin_segmentation, profile_);
-        // 次序与全拼一致：词格（kenlm 三元模型打分）在前，Google 解码器在后。两边都
-        // 只出一句，免得近似重复的整句把候选页挤满。两条都插在
-        // generated_sentence_insert_position 给的位置上，也就是开头那串整串拼音精确
-        // 命中词库的候选之后；merge_lattice_candidates 算出的位置就是这条 Fallback
-        // 所在的下标，词格随后会落在它上面。
-        const auto quanpin_syllables = quanpin::split_segments(quanpin_segmentation);
-        if (sentence_association_.google && quanpin_syllables.size() >= 2 &&
-            quanpin_segmentation.find('\'') != std::string::npos)
+        if (sentence_association_.word_lattice)
         {
-            // 同上：解码器认 nue/lue，词库与下面的 canonical 读音认 nve/lve。
-            const std::string google_sentence = decode_google_sentence(quanpin_segmentation);
-            const bool duplicate = std::any_of(candidate_list.begin(), candidate_list.end(),
-                                               [&](const WordItem &item) { return item.word == google_sentence; });
-            if (!google_sentence.empty() && !duplicate)
-            {
-                // 整句 fallback 必须带上 canonical quanpin，否则以它结尾的造词无法落库。
-                const size_t insert_at = quanpin::generated_sentence_insert_position(candidate_list, quanpin_syllables);
-                WordItem sentence(pinyin_sequence, google_sentence, 1, CandidateSource::Fallback, quanpin_segmentation);
-                sentence.sentence_association = true;
-                candidate_list.insert(candidate_list.begin() + static_cast<std::ptrdiff_t>(insert_at),
-                                      std::move(sentence));
-            }
-        }
-        // 词格给 Trigram 候选和神经模型共用；只开神经时仍在内部解出 n-best，但不显示词格首选。
-        // 与全拼同构，见 QuanpinDictionary::query_series。
-        std::vector<quanpin::SourcedLatticeReranker> neural_rerankers;
-        if (sentence_association_.neural_keyboard)
-        {
-            if (auto model = neural_keyboard_model_.shared())
-            {
-                neural_rerankers.push_back({quanpin::make_neural_reranker(std::move(model), rescoring_context_),
-                                            CandidateSource::NeuralKeyboard});
-            }
-        }
-        if (sentence_association_.neural_desktop)
-        {
-            if (auto model = neural_desktop_model_.shared())
-            {
-                neural_rerankers.push_back({quanpin::make_neural_reranker(std::move(model), rescoring_context_),
-                                            CandidateSource::NeuralDesktop});
-            }
-        }
-        // 万象语法模型不再单独重排，与全拼同构，见 QuanpinDictionary::query_series。
-        quanpin::WordLatticeOptions lattice_options;
-        const bool has_collocation =
-            collocation_db_ != nullptr && collocation_db_->valid() && sentence_association_.collocation_weight != 0.0;
-        const bool needs_alternatives = !neural_rerankers.empty() || (sentence_association_.word_lattice &&
-                                                                      sentence_association_.show_next_on_duplicate);
-        lattice_options.nbest = needs_alternatives ? static_cast<int>(neural::RerankOptions{}.max_paths) : 1;
-        lattice_options.include_lattice_best = sentence_association_.word_lattice;
-        lattice_options.include_collocation_best = sentence_association_.collocation_rerank && has_collocation;
-        lattice_options.show_next_on_duplicate = sentence_association_.show_next_on_duplicate;
-        lattice_options.language_model = language_model_;
-        if (has_collocation)
-        {
-            lattice_options.collocation_scorer = [db = collocation_db_,
-                                                  config = sentence_association_.collocation_grammar](
-                                                     std::string_view tail, std::string_view word, bool is_rear) {
-                return db->query(std::string(tail), std::string(word), is_rear, config) * quanpin::kLnToLog10;
-            };
-            lattice_options.collocation_weight = sentence_association_.collocation_weight;
-        }
-        // 句中辅助码：词格建图时按约束筛边，受约束的跨度不截断地查词库（生僻字才筛得出来）。
-        // 音节序号与 quanpin_syllables 一一对应：两者都按同一份双拼切分逐段换算。
-        for (const auto &helpcode : syllable_helpcodes_)
-        {
-            lattice_options.char_constraints.push_back({helpcode.syllable, [this, helpcode](const std::string &hanzi) {
-                                                            return accepts_syllable_char(helpcode, hanzi);
-                                                        }});
-        }
-        // 直接辅助码的解析器选切分时已经按同一套打分解出了这串输入的最优整句：只要一条首选（没有重排器要
-        // n-best），就直接用它，不再把同一张词格解第二遍。
-        if (lattice_options.nbest == 1 && direct_sentence_ && direct_sentence_->first == effective_cache_key)
-        {
-            lattice_options.precomputed_paths = {direct_sentence_->second};
-        }
-        if (!lattice_options.char_constraints.empty())
-        {
-            constexpr int kConstrainedSpanLimit = 4096;
-            lattice_options.constrained_lookup = lattice_lookup(kConstrainedSpanLimit);
-        }
-        if (sentence_association_.word_lattice || !neural_rerankers.empty() || lattice_options.include_collocation_best)
-        {
+            const std::string quanpin_segmentation =
+                ShuangpinUtil::convert_seg_shuangpin_to_seg_complete_pinyin(pinyin_segmentation, profile_);
+            const auto quanpin_syllables = quanpin::split_segments(quanpin_segmentation);
+            quanpin::WordLatticeOptions lattice_options;
+            lattice_options.nbest = sentence_association_.show_next_on_duplicate ? 12 : 1;
+            lattice_options.include_lattice_best = true;
+            lattice_options.show_next_on_duplicate = sentence_association_.show_next_on_duplicate;
+            lattice_options.language_model = language_model_;
             quanpin::merge_lattice_candidates(candidate_list, quanpin_syllables,
                                               lattice_lookup(lattice_options.span_limit), pinyin_sequence,
-                                              lattice_options, neural_rerankers);
+                                              lattice_options);
         }
 
         /* 缓存起来 */
@@ -326,183 +219,6 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::generateSeries( //
     }
 
     return candidate_list;
-}
-
-/**
- * @brief Filter with single help code
- *
- * Not only the first Hanzi part, but also the last one that will be considered.
- *   - For single Hanzi, we consider its first and last part
- *   - For Multi Hanzi, we consider first Hanzi's first part and last Hanzi's first part
- *
- * e.g. 阿: 阿's helpcode is ek, when we type aae or aak, 阿 will both be filtered.
- *      阿姨: 阿's helpcode is ek, 姨's helpcode is nr, when we type aayie or aayin, 阿姨 will both be filtered.
- *
- * 此外，单码辅助的情况，需要把原始拼音的候选列表加到辅助码模式的候选列表后面，这里的指的是不将最后一个字符看成是辅助码的情况下得到的候选项的结果
- *
- * @param candidate_list
- * @param filtered_list
- * @param help_code
- * @param pinyin_sequence 原始的拼音序列
- */
-void ShuangpinDictionary::filter_with_single_helpcode(           //
-    const vector<ShuangpinDictionary::WordItem> &candidate_list, //
-    vector<ShuangpinDictionary::WordItem> &result_list,          //
-    const string &help_code,                                     //
-    const string &pinyin_sequence                                //
-)
-{
-    if (candidate_list.empty() || help_code.size() != 1)
-        return;
-    const bool prefer_last_helpcode = help_code[0] >= 'A' && help_code[0] <= 'Z';
-    const string normalized_help_code(1, static_cast<char>(std::tolower(static_cast<unsigned char>(help_code[0]))));
-    vector<ShuangpinDictionary::WordItem> first_helpcode_matched_list;
-    vector<ShuangpinDictionary::WordItem> last_helpcode_matched_list;
-    vector<ShuangpinDictionary::WordItem> left_helpcode_matched_list; // 被筛完之后剩下的
-
-    for (const auto &cand : candidate_list)
-    {
-        switch (HelpcodeUtils::match_single_helpcode(cand.word, normalized_help_code, helpcodes_.get()))
-        {
-        case HelpcodeUtils::SingleHelpcodeMatch::First:
-            first_helpcode_matched_list.push_back(cand);
-            break;
-        case HelpcodeUtils::SingleHelpcodeMatch::Last:
-            last_helpcode_matched_list.push_back(cand);
-            break;
-        case HelpcodeUtils::SingleHelpcodeMatch::Both:
-            (prefer_last_helpcode ? last_helpcode_matched_list : first_helpcode_matched_list).push_back(cand);
-            break;
-        case HelpcodeUtils::SingleHelpcodeMatch::None:
-            left_helpcode_matched_list.push_back(cand);
-            break;
-        }
-    }
-
-    /* 辅助码筛出来的候选列表 */
-    if (prefer_last_helpcode)
-    {
-        result_list.insert(result_list.end(), last_helpcode_matched_list.begin(), last_helpcode_matched_list.end());
-        result_list.insert(result_list.end(), first_helpcode_matched_list.begin(), first_helpcode_matched_list.end());
-    }
-    else
-    {
-        result_list.insert(result_list.end(), first_helpcode_matched_list.begin(), first_helpcode_matched_list.end());
-        result_list.insert(result_list.end(), last_helpcode_matched_list.begin(), last_helpcode_matched_list.end());
-    }
-    /* 把原始拼音的候选列表加到辅助码模式的候选列表后面 */
-    const std::string original_segmentation = ShuangpinUtil::pinyin_segmentation(pinyin_sequence, profile_);
-    auto original_candidate_list = generateSeries(pinyin_sequence, original_segmentation);
-    result_list.insert(result_list.end(), original_candidate_list.begin(), original_candidate_list.end());
-    /* 把剩下的候选列表加到辅助码模式的候选列表后面 */
-    result_list.insert(result_list.end(), left_helpcode_matched_list.begin(), left_helpcode_matched_list.end());
-}
-
-/**
- * @brief Filter with double help codes
- *
- * Rules:
- *   - For single Hanzi, we consider its first and last part
- *   - For Multi Hanzi, we consider first Hanzi's first part and last Hanzi's first part
- *
- * e.g. 阿: 阿's helpcode is ek, when we type aaek, 阿 will be filtered.
- *      阿姨: 阿's helpcode is ek, 姨's helpcode is nr, when we type aayien, 阿姨 will be filtered.
- *
- * @param candidate_list
- * @param result_list
- * @param help_codes
- */
-void ShuangpinDictionary::filter_with_double_helpcodes(               //
-    const std::vector<ShuangpinDictionary::WordItem> &candidate_list, //
-    std::vector<ShuangpinDictionary::WordItem> &result_list,          //
-    const std::string &help_codes                                     //
-)
-{
-    if (candidate_list.empty())
-        return;
-
-    for (const auto &cand : candidate_list)
-    {
-        if (HelpcodeUtils::matches_double_helpcodes(cand.word, help_codes, helpcodes_.get()))
-        {
-            result_list.push_back(cand);
-        }
-    }
-}
-
-/**
- * @brief
- *
- * Note: Use the help code only in standard cases—that is, when the shuangpin part is complete.
- *
- * @param pure_pinyin
- * @param pure_pinyin_segmentation
- * @param pinyin_sequence
- * @param help_codes
- * @return vector<ShuangpinDictionary::WordItem>
- */
-vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::generate_with_helpcodes( //
-    const string &pure_pinyin,                                                      //
-    const string &pure_pinyin_segmentation,                                         //
-    const string &pinyin_sequence,                                                  //
-    const string &help_codes                                                        //
-)
-{
-    vector<WordItem> candidate_list;
-    const bool reversed_single_helpcode = help_codes.size() == 1 && help_codes[0] >= 'A' && help_codes[0] <= 'Z';
-    // 句中辅助码约束同样进键，理由见 generateSeries。
-    const std::string single_cache_key = pinyin_sequence + syllable_helpcodes_signature_;
-    // Check cache first
-    if (help_codes.size() == 1)
-    {
-        auto &single_helpcode_cache = reversed_single_helpcode ? _cached_buffer_sgl_reversed : _cached_buffer_sgl;
-        if (single_helpcode_cache.find(single_cache_key))
-        {
-            reset_cache_if_database_changed();
-            if (const auto *refreshed = single_helpcode_cache.find(single_cache_key))
-            {
-                return *refreshed;
-            }
-        }
-    }
-    else if (help_codes.size() == 2)
-    {
-        const auto cache_key = double_helpcode_cache_key(pinyin_sequence, help_codes) + syllable_helpcodes_signature_;
-        if (_cached_buffer_dbl.find(cache_key))
-        {
-            reset_cache_if_database_changed();
-            if (const auto *cached = _cached_buffer_dbl.find(cache_key))
-            {
-                return *cached;
-            }
-        }
-    }
-
-    candidate_list = generateSeries(pure_pinyin, pure_pinyin_segmentation);
-    vector<WordItem> result_list;
-    // Filter with help codes
-    if (help_codes.size() == 1)
-    {
-        filter_with_single_helpcode( //
-            candidate_list,          //
-            result_list,             //
-            help_codes,              //
-            pinyin_sequence          //
-        );
-        auto &single_helpcode_cache = reversed_single_helpcode ? _cached_buffer_sgl_reversed : _cached_buffer_sgl;
-        single_helpcode_cache.insert(single_cache_key, result_list);
-    }
-    else if (help_codes.size() == 2)
-    {
-        filter_with_double_helpcodes( //
-            candidate_list,           //
-            result_list,              //
-            help_codes                //
-        );
-        _cached_buffer_dbl.insert(
-            double_helpcode_cache_key(pinyin_sequence, help_codes) + syllable_helpcodes_signature_, result_list);
-    }
-    return result_list;
 }
 
 std::string VkCodeToChar(ImeKeyCode vk)
@@ -678,68 +394,12 @@ int ShuangpinDictionary::handleVkCode(ImeKeyCode vk, ImeModifierMask modifiers_d
     // We do not handle other keys currently
     //
 
-    /* 初始状态 */
-    _pure_pinyin_sequence = _pinyin_sequence;
-
-    /* Whether in full help mode */
-    _is_full_help_mode = ShuangpinUtil::IsFullHelpMode(_pinyin_sequence_with_cases, profile_);
-    if (_is_full_help_mode)
-    {
-        _help_mode_raw_pos = _pinyin_sequence.size() - 2;
-    }
-    else
-    {
-        _help_mode_raw_pos = 0;
-    }
-
     /* Generate candidate list */
-    if (_is_full_help_mode)
-    { // 全码辅助，结果只包含根据辅助码筛出来的候选词部分
-        _pure_pinyin_sequence = _pinyin_sequence.substr(0, _help_mode_raw_pos);
-        _pinyin_segmentation = ShuangpinUtil::pinyin_segmentation(_pure_pinyin_sequence, profile_);
-        _pinyin_helpcodes = ShuangpinUtil::GetFullHelpCodes(_pinyin_sequence_with_cases);
-        _cur_candidate_list = generate_with_helpcodes( //
-            _pure_pinyin_sequence,                     //
-            _pinyin_segmentation,                      //
-            _pinyin_sequence,                          //
-            _pinyin_helpcodes                          //
-        );
-    }
-    else
-    {
-        // 不是全码辅助的情况：
-        //   1. 奇数长度拼音序列，且双拼部分是完整的拼音，需要触发辅助码
-        //   2. 偶数长度拼音序列，不需要触发辅助码
-        if (_pinyin_sequence.size() % 2 == 1 && _pinyin_sequence.size() > 1)
-        { /* 1. 奇数长度拼音序列 */
-            _pure_pinyin_sequence = _pinyin_sequence.substr(0, _pinyin_sequence.size() - 1);
-            _pinyin_segmentation = ShuangpinUtil::pinyin_segmentation(_pure_pinyin_sequence, profile_);
-            if (ShuangpinUtil::is_all_complete_pinyin(_pure_pinyin_sequence, _pinyin_segmentation))
-            { /* 双拼部分是完整的拼音，需要触发辅助码 */
-                _pure_pinyin_sequence = _pinyin_sequence.substr(0, _pinyin_sequence.size() - 1);
-                _pinyin_segmentation = ShuangpinUtil::pinyin_segmentation(_pure_pinyin_sequence, profile_);
-                _pinyin_helpcodes = _pinyin_sequence_with_cases.substr(_pinyin_sequence_with_cases.size() - 1, 1);
-                _cur_candidate_list = generate_with_helpcodes( //
-                    _pure_pinyin_sequence,                     //
-                    _pinyin_segmentation,                      //
-                    _pinyin_sequence,                          //
-                    _pinyin_helpcodes                          //
-                );
-            }
-            else
-            { /* 依然使用纯拼音，不触发辅助码模式 */
-                _pinyin_segmentation = ShuangpinUtil::pinyin_segmentation(_pinyin_sequence, profile_);
-                _cur_candidate_list = generateSeries(_pinyin_sequence, _pinyin_segmentation);
-            }
-        }
-        else
-        { /* 偶数长度拼音序列，不需要触发辅助码 */
-            _pinyin_segmentation = ShuangpinUtil::pinyin_segmentation(_pinyin_sequence, profile_);
-            _cur_candidate_list = generateSeries(_pinyin_sequence, _pinyin_segmentation);
-        }
-    }
-
+    _pure_pinyin_sequence = _pinyin_sequence;
+    _is_full_help_mode = false;
+    _help_mode_raw_pos = 0;
     _pinyin_segmentation = ShuangpinUtil::pinyin_segmentation(_pinyin_sequence, profile_);
+    _cur_candidate_list = generateSeries(_pinyin_sequence, _pinyin_segmentation);
 
     return 0;
 }
@@ -771,7 +431,7 @@ int ShuangpinDictionary::create_word(string pinyin, string word)
 int ShuangpinDictionary::create_word_from_quanpin(string pinyin, string word)
 {
     const auto segments = quanpin::split_segments(pinyin);
-    const size_t han_count = HelpcodeUtils::count_han_chars(word);
+    const size_t han_count = CommonUtils::count_han_chars(word);
     if (segments.empty() || segments.size() != han_count ||
         std::any_of(segments.begin(), segments.end(), [](const std::string &segment) {
             return segment.empty() || !quanpin::is_complete_pinyin_input(segment);
@@ -861,7 +521,7 @@ int ShuangpinDictionary::update_weight_by_pinyin_and_word(string pinyin, string 
     if (cuts.empty())
         return ERROR_CODE;
     auto segments = cuts.front();
-    const size_t han_count = HelpcodeUtils::count_han_chars(word);
+    const size_t han_count = CommonUtils::count_han_chars(word);
     if (segments.size() > han_count)
         segments.resize(han_count);
     const std::string normalized = quanpin::join_segments(segments);
@@ -886,7 +546,7 @@ int ShuangpinDictionary::delete_by_pinyin_and_word(string pinyin, string word)
     const auto direct_cuts = quanpin::cut_pinyin_by_mode(remove_delimiters(pinyin), "correction", true);
     const auto normalized_shuangpin = normalize_shuangpin_to_quanpin_input(pinyin);
     const auto shuangpin_cuts = quanpin::cut_pinyin_by_mode(normalized_shuangpin, "correction", true);
-    const size_t han_count = HelpcodeUtils::count_han_chars(word);
+    const size_t han_count = CommonUtils::count_han_chars(word);
     const bool direct_key_matches_word = !direct_cuts.empty() && direct_cuts.front().size() == han_count;
     const bool shuangpin_key_matches_word = !shuangpin_cuts.empty() && shuangpin_cuts.front().size() == han_count;
     if ((!direct_key_matches_word && shuangpin_key_matches_word) ||
@@ -1255,7 +915,7 @@ std::string ShuangpinDictionary::build_quanpin_sql_for_updating_word(std::string
         return "";
     }
 
-    size_t han_cnt = HelpcodeUtils::count_han_chars(word);
+    size_t han_cnt = CommonUtils::count_han_chars(word);
     auto segments = cuts.front();
     if (segments.size() > han_cnt)
     {
@@ -1303,7 +963,7 @@ bool ShuangpinDictionary::do_validate(string key, string jp, string value) const
         return false;
     }
 
-    const size_t han_count = HelpcodeUtils::count_han_chars(value);
+    const size_t han_count = CommonUtils::count_han_chars(value);
     if (jp.size() != han_count)
     {
         return false;
@@ -1316,11 +976,6 @@ bool ShuangpinDictionary::do_validate(string key, string jp, string value) const
     }
 
     return pure_key.size() % 2 == 0 && pure_key.size() == han_count * 2;
-}
-
-string ShuangpinDictionary::search_sentence_from_ime_engine(const string &user_pinyin)
-{
-    return decoder_.sentence(user_pinyin);
 }
 
 void ShuangpinDictionary::reset_state()
@@ -1340,15 +995,7 @@ void ShuangpinDictionary::reset_state()
 void ShuangpinDictionary::reset_cache()
 {
     _cached_buffer.clear();
-    _cached_buffer_sgl.clear();
-    _cached_buffer_sgl_reversed.clear();
-    _cached_buffer_dbl.clear();
     _cached_buffer_series.clear();
-    direct_span_cache_.clear();
-    if (direct_resolver_)
-    {
-        direct_resolver_->reset_cache();
-    }
 }
 
 void ShuangpinDictionary::set_fuzzy_pinyin(metasequoia::FuzzyPinyinOptions options)
@@ -1363,114 +1010,11 @@ void ShuangpinDictionary::set_fuzzy_pinyin(metasequoia::FuzzyPinyinOptions optio
 
 quanpin::WordLatticeLookup ShuangpinDictionary::lattice_lookup(int limit)
 {
-    auto lookup = quanpin::make_lattice_db_lookup(quanpin_db_, quanpin_statement_cache_, limit, fuzzy_pinyin_);
-    if (!direct_span_cache_enabled_)
-    {
-        return lookup;
-    }
-    return [this, lookup = std::move(lookup), limit](const quanpin::Segments &span) {
-        // 超过上限整体清掉，免得一次长时间输入把内存撑大。
-        constexpr std::size_t kDirectSpanCacheLimit = 8192;
-        std::string key = quanpin::join_segments(span);
-        key.push_back('#');
-        key += std::to_string(limit);
-        auto found = direct_span_cache_.find(key);
-        if (found == direct_span_cache_.end())
-        {
-            if (direct_span_cache_.size() >= kDirectSpanCacheLimit)
-            {
-                direct_span_cache_.clear();
-            }
-            found = direct_span_cache_.emplace(std::move(key), lookup(span)).first;
-        }
-        return found->second;
-    };
-}
-
-bool ShuangpinDictionary::resolve_direct_helpcode(QueryRequest &request)
-{
-    reset_cache_if_database_changed();
-    if (!direct_resolver_)
-    {
-        direct_resolver_ = std::make_unique<direct_helpcode::Resolver>(profile_);
-    }
-    // 与 generateSeries 的词格同一套查询：普通跨度在 SQL 里截到 32 行，带辅码约束的跨度不截，
-    // 筛完约束再截（生僻字才筛得出来）。
-    constexpr int kSpanLimit = 32;
-    constexpr int kConstrainedSpanLimit = 4096;
-    // 解析器只在直接辅助码开着时跑，查到的行进共用缓存，随后的 generateSeries 直接复用。
-    direct_span_cache_enabled_ = true;
-    auto lookup = lattice_lookup(kSpanLimit);
-    auto constrained_lookup = lattice_lookup(kConstrainedSpanLimit);
-    direct_helpcode::ResolveContext context;
-    context.lookup = [lookup, constrained_lookup](const quanpin::Segments &span, bool constrained) {
-        return constrained ? constrained_lookup(span) : lookup(span);
-    };
-    context.single_char_rows = [this]() { return query_single_char_rows(); };
-    context.keymap = helpcodes_ ? helpcodes_.get() : &HelpcodeUtils::helpcode_keymap();
-    context.options.language_model = language_model_;
-    if (collocation_db_ != nullptr && collocation_db_->valid() && sentence_association_.collocation_weight != 0.0)
-    {
-        context.options.collocation_scorer = [db = collocation_db_, config = sentence_association_.collocation_grammar](
-                                                 std::string_view tail, std::string_view word, bool is_rear) {
-            return db->query(std::string(tail), std::string(word), is_rear, config) * quanpin::kLnToLog10;
-        };
-        context.options.collocation_weight = sentence_association_.collocation_weight;
-    }
-    const bool rewritten = direct_resolver_->resolve(request, context);
-    // 记下解出的整句，键与 generateSeries 的缓存键同义（请求最终的 raw_input + 约束签名），见那边的词格块。
-    direct_sentence_.reset();
-    if (const auto *sentence = direct_resolver_->resolved_sentence())
-    {
-        quanpin::LatticePath path;
-        path.sentence = sentence->sentence;
-        path.key = sentence->key;
-        path.log_prob = sentence->log_prob;
-        path.words = sentence->words;
-        direct_sentence_.emplace(request.raw_input + syllable_helpcodes_signature(request.syllable_helpcodes),
-                                 std::move(path));
-    }
-    return rewritten;
-}
-
-std::vector<std::pair<std::string, std::string>> ShuangpinDictionary::query_single_char_rows()
-{
-    // 单字都在 tbl_1_<首字母> 里（表名规则见 contracts/dictionary/format.json），逐表全扫一遍。
-    std::vector<std::pair<std::string, std::string>> rows;
-    if (quanpin_db_ == nullptr)
-    {
-        return rows;
-    }
-    for (char letter = 'a'; letter <= 'z'; ++letter)
-    {
-        const std::string sql = "SELECT key, value FROM " + quanpin::build_table_name({std::string(1, letter)});
-        sqlite3_stmt *statement = nullptr;
-        if (sqlite3_prepare_v2(quanpin_db_, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        {
-            sqlite3_finalize(statement);
-            continue;
-        }
-        while (sqlite3_step(statement) == SQLITE_ROW)
-        {
-            const auto *key = reinterpret_cast<const char *>(sqlite3_column_text(statement, 0));
-            const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(statement, 1));
-            if (key != nullptr && value != nullptr)
-            {
-                rows.emplace_back(key, value);
-            }
-        }
-        sqlite3_finalize(statement);
-    }
-    return rows;
+    return quanpin::make_lattice_db_lookup(quanpin_db_, quanpin_statement_cache_, limit, fuzzy_pinyin_);
 }
 
 void ShuangpinDictionary::reset_sentence_cache()
 {
-    // 词格整句在 generateSeries 里合入，辅助码的三个缓存是从它的结果筛出来的，一起清；
-    // _cached_buffer 只是当前拼音的词库行，不含整句，留着。
-    _cached_buffer_sgl.clear();
-    _cached_buffer_sgl_reversed.clear();
-    _cached_buffer_dbl.clear();
     _cached_buffer_series.clear();
 }
 
@@ -1481,128 +1025,7 @@ void ShuangpinDictionary::set_sentence_association(const SentenceAssociationOpti
         return;
     }
     sentence_association_ = options;
-    // 模型路径随开关一起变更时才重新解析，见 QuanpinDictionary::set_sentence_association。
-    collocation_db_ =
-        sentence_association_.collocation_model.empty()
-            ? nullptr
-            : gram::shared_gram_db(metasequoia::path_from_utf8(sentence_association_.collocation_model.c_str()));
-    neural_desktop_model_ = neural::LazySentenceModel(sentence_association_.neural_desktop_model);
-    // 开关变了就清缓存，否则打开/关闭要等缓存过期才见效。见 generateSeries 的整句块。
     reset_cache();
-}
-
-void ShuangpinDictionary::set_rescoring_context(const std::string &context)
-{
-    if (rescoring_context_ == context)
-    {
-        return;
-    }
-    rescoring_context_ = context;
-    // 只有神经重排生效时上文才影响候选，理由见 QuanpinDictionary::set_rescoring_context。
-    const bool rescoring_active = (sentence_association_.neural_keyboard && neural_keyboard_model_.get() != nullptr) ||
-                                  (sentence_association_.neural_desktop && neural_desktop_model_.get() != nullptr);
-    if (rescoring_active)
-    {
-        reset_sentence_cache();
-    }
-}
-
-void ShuangpinDictionary::set_syllable_helpcodes(const SyllableHelpcodes &helpcodes)
-{
-    // 不清缓存：约束签名进了缓存键，换约束等于换键。
-    syllable_helpcodes_ = helpcodes;
-    syllable_helpcodes_signature_ = syllable_helpcodes_signature(helpcodes);
-}
-
-bool ShuangpinDictionary::accepts_syllable_char(const SyllableHelpcode &helpcode, const std::string &hanzi) const
-{
-    const auto &keymap = helpcodes_ ? *helpcodes_ : HelpcodeUtils::helpcode_keymap();
-    const auto found = keymap.find(hanzi);
-    return found != keymap.end() && syllable_helpcode_matches(helpcode, found->second);
-}
-
-bool ShuangpinDictionary::satisfies_syllable_helpcodes(const std::string &word) const
-{
-    if (syllable_helpcodes_.empty())
-    {
-        return true;
-    }
-    std::vector<std::string> chars;
-    for (std::size_t pos = 0; pos < word.size();)
-    {
-        const std::size_t size = ShuangpinUtil::get_first_char_size(word.substr(pos, 4));
-        chars.push_back(word.substr(pos, size));
-        pos += size;
-    }
-    return std::all_of(syllable_helpcodes_.begin(), syllable_helpcodes_.end(), [&](const SyllableHelpcode &helpcode) {
-        return helpcode.syllable >= chars.size() || accepts_syllable_char(helpcode, chars[helpcode.syllable]);
-    });
-}
-
-void ShuangpinDictionary::filter_by_syllable_helpcodes(std::vector<WordItem> &candidates) const
-{
-    if (syllable_helpcodes_.empty())
-    {
-        return;
-    }
-    // 只筛按拼音出的汉字候选；英文、快捷短语之类的不是逐音节对应的，留着。
-    const auto is_pinyin_hanzi = [](const WordItem &item) {
-        switch (item.source)
-        {
-        case CandidateSource::Database:
-        case CandidateSource::UserDatabase:
-        case CandidateSource::Generated:
-        case CandidateSource::Fallback:
-        case CandidateSource::NeuralDesktop:
-        case CandidateSource::NeuralKeyboard:
-        // 云和 AI 拿到的是去掉反引号段的拼音，不知道约束，结果同样要核。
-        case CandidateSource::CloudSuggestion:
-        case CandidateSource::AiSuggestion:
-            return HelpcodeUtils::count_han_chars(item.word) == HelpcodeUtils::count_utf8_chars(item.word);
-        default:
-            return false;
-        }
-    };
-    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
-                                    [&](const WordItem &item) {
-                                        return is_pinyin_hanzi(item) && !satisfies_syllable_helpcodes(item.word);
-                                    }),
-                     candidates.end());
-}
-
-std::string ShuangpinDictionary::decode_google_sentence(const std::string &quanpin_segmentation)
-{
-    // 只有送进解码器的那一份换 ü 写法，调用方手里的 canonical 拼写不动。按音节整体替换，
-    // 音节数与起点都不变，约束的位置可以直接在替换后的串上算。
-    const std::string google_input = quanpin::to_google_spelling(quanpin_segmentation);
-    if (syllable_helpcodes_.empty())
-    {
-        return search_sentence_from_ime_engine(google_input);
-    }
-
-    std::vector<std::size_t> syllable_starts{0};
-    for (std::size_t i = 0; i < google_input.size(); ++i)
-    {
-        if (google_input[i] == '\'')
-            syllable_starts.push_back(i + 1);
-    }
-    std::vector<metasequoia::DecoderCharConstraint> constraints;
-    for (const auto &helpcode : syllable_helpcodes_)
-    {
-        if (helpcode.syllable >= syllable_starts.size())
-            continue;
-        constraints.push_back({syllable_starts[helpcode.syllable], [this, helpcode](const std::string &hanzi) {
-                                   return accepts_syllable_char(helpcode, hanzi);
-                               }});
-    }
-    std::string sentence = decoder_.sentence(google_input, constraints);
-    // 约束让某一段走不通时解码器可能吐出残句，字数对不上或约束没满足就不出这一句。
-    if (sentence.empty() || HelpcodeUtils::count_utf8_chars(sentence) != syllable_starts.size() ||
-        !satisfies_syllable_helpcodes(sentence))
-    {
-        return {};
-    }
-    return sentence;
 }
 
 void ShuangpinDictionary::reset_cache_if_database_changed()
@@ -1628,104 +1051,6 @@ void ShuangpinDictionary::reset_cache_if_database_changed()
         reset_cache();
     }
     data_version_ = current_version;
-}
-
-int ShuangpinDictionary::insert_word_to_cached_buffer_series(const std::string &pinyin, const std::string &word,
-                                                             CandidateSource source)
-{
-    (void)0;
-    if (pinyin.empty() || word.empty())
-    {
-        return -1;
-    }
-
-    // 键与 generateSeries 一致：带上当前请求的句中辅助码签名。
-    const std::string cache_key = pinyin + syllable_helpcodes_signature_;
-    auto list = _cached_buffer_series.get(cache_key).value_or(std::vector<WordItem>{});
-
-    // Keep at most one cloud/AI suggestion in the series cache for this key.
-    if (source == CandidateSource::AiSuggestion || source == CandidateSource::CloudSuggestion)
-    {
-        list.erase(
-            std::remove_if(list.begin(), list.end(), [source](const WordItem &item) { return item.source == source; }),
-            list.end());
-    }
-
-    const auto exists = std::find_if(list.begin(), list.end(), [&](const WordItem &item) { return item.word == word; });
-    if (exists == list.end())
-    {
-        if (list.empty())
-        {
-            list.emplace_back(pinyin, word, 1, source);
-        }
-        else
-        {
-            const size_t index = source == CandidateSource::AiSuggestion ? std::min<size_t>(2, list.size()) : 1;
-            list.insert(list.begin() + index, WordItem(pinyin, word, 1, source));
-        }
-    }
-
-    if (source == CandidateSource::CloudSuggestion)
-    {
-        const auto ai = std::find_if(list.begin(), list.end(),
-                                     [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; });
-        if (ai != list.end())
-        {
-            WordItem ai_item = std::move(*ai);
-            list.erase(ai);
-            list.insert(list.begin() + std::min<size_t>(2, list.size()), std::move(ai_item));
-        }
-    }
-
-    _cached_buffer_series.insert(cache_key, list);
-    return 0;
-}
-
-int ShuangpinDictionary::insert_word_to_active_helpcode_cache(const std::string &pinyin, const std::string &word,
-                                                              CandidateSource source,
-                                                              const std::string &double_helpcodes)
-{
-    auto insert_into_cache = [&](auto &cache, const std::string &cache_key) {
-        if (auto opt = cache.get(cache_key))
-        {
-            auto list = opt.value();
-            if (source == CandidateSource::AiSuggestion || source == CandidateSource::CloudSuggestion)
-            {
-                list.erase(std::remove_if(list.begin(), list.end(),
-                                          [source](const WordItem &item) { return item.source == source; }),
-                           list.end());
-            }
-            const auto exists =
-                std::find_if(list.begin(), list.end(), [&](const WordItem &item) { return item.word == word; });
-            if (exists == list.end())
-            {
-                if (list.size() >= 1)
-                {
-                    const size_t index = source == CandidateSource::AiSuggestion ? std::min<size_t>(2, list.size()) : 1;
-                    list.insert(list.begin() + index, WordItem(pinyin, word, 1, source));
-                }
-                else
-                {
-                    list.emplace_back(pinyin, word, 1, source);
-                }
-            }
-            cache.insert(cache_key, list);
-            return true;
-        }
-        return false;
-    };
-
-    if (!double_helpcodes.empty())
-    {
-        return insert_into_cache(_cached_buffer_dbl,
-                                 double_helpcode_cache_key(pinyin, double_helpcodes) + syllable_helpcodes_signature_)
-                   ? 0
-                   : -1;
-    }
-    const bool updated_single = insert_into_cache(_cached_buffer_sgl, pinyin + syllable_helpcodes_signature_);
-    const bool updated_reversed_single =
-        insert_into_cache(_cached_buffer_sgl_reversed, pinyin + syllable_helpcodes_signature_);
-    return updated_single || updated_reversed_single ? 0 : -1;
 }
 
 bool ShuangpinDictionary::is_all_complete_pinyin()

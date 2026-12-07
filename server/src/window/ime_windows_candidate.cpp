@@ -25,7 +25,6 @@
 #include "ipc/event_listener.h"
 #include "utils/ime_utils.h"
 #include "log/candidate_diag_log.h"
-#include "voice-input/voice_input_service.h"
 
 using namespace ime_windows_detail;
 
@@ -384,14 +383,6 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
         return 0;
     }
 
-    if (message == WM_REFRESH_CHARACTER_SET)
-    {
-        UpdateFtbCharacterSetState();
-        FloatingToolbarPresenter::Instance().ApplyTheme();
-        FanyNamedPipe::EnqueueRefreshCandidatePageTask();
-        return 0;
-    }
-
     if (message == WM_APPLY_IME_CONFIG)
     {
         if (wParam != 0)
@@ -448,9 +439,7 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 break;
             }
             const SchemeType previous_input_scheme = GetConfiguredActiveInputScheme();
-            const bool previous_trilingual_cycle = GetConfiguredTrilingualCycleEnabled();
             const std::string previous_shuangpin_schema = GetConfiguredShuangpinSchema();
-            const std::string previous_character_set = GetConfiguredCharacterSet();
             const bool previous_translation_show_pos = GetConfiguredCandidateTranslationShowPos();
             const bool previous_translation_single_sense = GetConfiguredCandidateTranslationSingleSense();
             const std::string previous_layout = GetConfiguredCandidateWindowLayout();
@@ -465,7 +454,6 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const bool previous_floating_toolbar_auto_hide = GetConfiguredFloatingToolbarAutoHide();
             const int previous_floating_toolbar_auto_hide_delay = GetConfiguredFloatingToolbarAutoHideDelay();
             const bool previous_floating_toolbar_shadow = GetConfiguredFloatingToolbarShadow();
-            const bool previous_cloud_candidates = GetConfiguredCloudCandidatesEnabled();
             const bool previous_comma_period = GetConfiguredPagingCommaPeriodEnabled();
             const bool previous_smart_punctuation = GetConfiguredSmartPunctuationEnabled();
             const bool previous_smart_punctuation_space_convert = GetConfiguredSmartPunctuationSpaceConvertEnabled();
@@ -478,16 +466,6 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const std::wstring previous_horizontal_arrow_selection = FormatHorizontalArrowSelectionWorkerPayload();
             const std::string previous_punctuation_lock = GetConfiguredPunctuationLock();
             const bool previous_tsf_diagnostic_log = GetConfiguredTsfDiagnosticLogEnabled();
-            const bool previous_statistics_enabled = GetConfiguredStatisticsEnabled();
-            const bool previous_ai_assistant_enabled = GetConfiguredAiAssistant().enabled;
-            const std::wstring previous_mid_sentence_helpcode = FormatMidSentenceHelpcodeWorkerPayload();
-            const std::wstring previous_mid_sentence_helpcode_semicolon =
-                FormatMidSentenceHelpcodeSemicolonWorkerPayload();
-            const std::wstring previous_direct_helpcode = FormatDirectHelpcodeWorkerPayload();
-            const std::wstring previous_v_mode = FormatVModeWorkerPayload();
-            const std::wstring previous_mid_sentence_helpcode_uppercase =
-                FormatMidSentenceHelpcodeUppercaseWorkerPayload();
-            const std::wstring previous_end_helpcode_triggers = FormatEndHelpcodeTriggersWorkerPayload();
             const std::wstring previous_paging_worker_payload = FormatPagingCommaPeriodWorkerPayload();
             const std::string previous_theme_mode = GetConfiguredThemeMode();
             const std::string previous_theme_cand = GetConfiguredThemeCand();
@@ -500,8 +478,6 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const int previous_font_size = GetConfiguredCandidateFontSize();
             const int previous_preedit_font_size = GetConfiguredCandidateWindowPreeditFontSize();
             const std::string previous_cand_text_color = GetConfiguredCandidateTextColor();
-            const auto previous_temporary_japanese_policy = FanyNamedPipe::TemporaryJapanesePolicy();
-            const VoiceInputConfig previous_voice_input = GetConfiguredVoiceInput();
             if (ReloadImeConfigIfChanged())
             {
                 FanyNamedPipe::EnqueueApplyCandidatePageSizeTask();
@@ -513,19 +489,7 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                     ApplyConfiguredInputScheme();
                 else if (previous_shuangpin_schema != GetConfiguredShuangpinSchema())
                     ApplyConfiguredShuangpinSchema();
-                if (previous_input_scheme == GetConfiguredActiveInputScheme() &&
-                    previous_temporary_japanese_policy != FanyNamedPipe::TemporaryJapanesePolicy())
-                    BroadcastToTsfWorkerThreadViaNamedpipe(FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged,
-                                                           FanyNamedPipe::TemporaryJapanesePolicyPayload());
-                if (previous_input_scheme == GetConfiguredActiveInputScheme() &&
-                    previous_trilingual_cycle != GetConfiguredTrilingualCycleEnabled())
-                    BroadcastTrilingualCycleState();
-                if (previous_character_set != GetConfiguredCharacterSet())
-                {
-                    UpdateFtbCharacterSetState();
-                }
-                if (previous_character_set != GetConfiguredCharacterSet() ||
-                    previous_translation_show_pos != GetConfiguredCandidateTranslationShowPos() ||
+                if (previous_translation_show_pos != GetConfiguredCandidateTranslationShowPos() ||
                     previous_translation_single_sense != GetConfiguredCandidateTranslationSingleSense())
                 {
                     FanyNamedPipe::EnqueueRefreshCandidatePageTask();
@@ -586,8 +550,6 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 {
                     ApplyConfiguredFloatingToolbarSize();
                 }
-                if (previous_cloud_candidates && !GetConfiguredCloudCandidatesEnabled())
-                    FanyNamedPipe::CancelCloudCandidateRequest();
                 if (previous_comma_period != GetConfiguredPagingCommaPeriodEnabled() ||
                     previous_paging_worker_payload != FormatPagingCommaPeriodWorkerPayload())
                 {
@@ -665,62 +627,6 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                     BroadcastToTsfWorkerThreadViaNamedpipe(
                         Global::DataFromServerMsgTypeToTsfWorkerThread::TsfDiagnosticLogChanged,
                         GetConfiguredTsfDiagnosticLogEnabled() ? L"1" : L"0");
-                }
-                if (previous_statistics_enabled != GetConfiguredStatisticsEnabled())
-                {
-                    BroadcastToTsfWorkerThreadViaNamedpipe(
-                        Global::DataFromServerMsgTypeToTsfWorkerThread::StatisticsEnabledChanged,
-                        GetConfiguredStatisticsEnabled() ? L"1" : L"0");
-                }
-                if (previous_ai_assistant_enabled != GetConfiguredAiAssistant().enabled)
-                {
-                    BroadcastToTsfWorkerThreadViaNamedpipe(
-                        Global::DataFromServerMsgTypeToTsfWorkerThread::AiContextUploadChanged,
-                        GetConfiguredAiAssistant().enabled ? L"1" : L"0");
-                }
-                if (previous_mid_sentence_helpcode != FormatMidSentenceHelpcodeWorkerPayload())
-                {
-                    BroadcastToTsfWorkerThreadViaNamedpipe(
-                        Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeChanged,
-                        FormatMidSentenceHelpcodeWorkerPayload());
-                }
-                if (previous_mid_sentence_helpcode_semicolon != FormatMidSentenceHelpcodeSemicolonWorkerPayload())
-                {
-                    BroadcastToTsfWorkerThreadViaNamedpipe(
-                        Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeSemicolonChanged,
-                        FormatMidSentenceHelpcodeSemicolonWorkerPayload());
-                }
-                if (previous_direct_helpcode != FormatDirectHelpcodeWorkerPayload())
-                {
-                    BroadcastToTsfWorkerThreadViaNamedpipe(
-                        Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeChanged,
-                        FormatDirectHelpcodeWorkerPayload());
-                }
-                if (previous_v_mode != FormatVModeWorkerPayload())
-                {
-                    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged,
-                                                           FormatVModeWorkerPayload());
-                }
-                if (previous_mid_sentence_helpcode_uppercase != FormatMidSentenceHelpcodeUppercaseWorkerPayload())
-                {
-                    BroadcastToTsfWorkerThreadViaNamedpipe(
-                        Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeUppercaseChanged,
-                        FormatMidSentenceHelpcodeUppercaseWorkerPayload());
-                }
-                if (previous_end_helpcode_triggers != FormatEndHelpcodeTriggersWorkerPayload())
-                {
-                    BroadcastToTsfWorkerThreadViaNamedpipe(
-                        Global::DataFromServerMsgTypeToTsfWorkerThread::EndHelpcodeTriggersChanged,
-                        FormatEndHelpcodeTriggersWorkerPayload());
-                }
-                const VoiceInputConfig &voice_input = GetConfiguredVoiceInput();
-                if (previous_voice_input.enabled != voice_input.enabled ||
-                    previous_voice_input.hotkey_ralt != voice_input.hotkey_ralt ||
-                    previous_voice_input.hotkey_ctrl_f9 != voice_input.hotkey_ctrl_f9 ||
-                    previous_voice_input.hotkey_ctrl_win != voice_input.hotkey_ctrl_win ||
-                    previous_voice_input.hotkey_rctrl_ralt != voice_input.hotkey_rctrl_ralt)
-                {
-                    VoiceInput::RefreshKeyboardHook();
                 }
                 FanyNamedPipe::EnqueueEnsureInputSessionMatchesConfigTask();
             }
@@ -830,16 +736,8 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
         break;
     }
 
-    case WM_APP_OPEN_KEYBOARD_PANEL: {
-        OpenKeyboardPanelApplication();
-        break;
-    }
-
     case WM_APP_REQUEST_SHUTDOWN: {
         CloseSettingsApplication();
-        CloseEmojiPanelApplication();
-        CloseKeyboardPanelApplication();
-        CloseHandwritingPanelApplication();
         TrayMenuPresenter::Instance().Hide();
         PostQuitMessage(WatchdogProtocol::kStopExitCode);
         break;

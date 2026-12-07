@@ -78,12 +78,6 @@ bool SetConfiguredFloatingToolbarItemEnabled(const std::string &item, bool enabl
         target = &FloatingToolbarItemsConfig::fullwidth;
     else if (item == "punctuation")
         target = &FloatingToolbarItemsConfig::punctuation;
-    else if (item == "character_set")
-        target = &FloatingToolbarItemsConfig::character_set;
-    else if (item == "emoji")
-        target = &FloatingToolbarItemsConfig::emoji;
-    else if (item == "screen_keyboard")
-        target = &FloatingToolbarItemsConfig::screen_keyboard;
     else if (item == "settings")
         target = &FloatingToolbarItemsConfig::settings;
     else

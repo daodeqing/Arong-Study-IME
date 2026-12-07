@@ -509,15 +509,6 @@ VisualPtr BuildAppearancePage(PageContext &context)
             options.horizontal = horizontal;
             options.pageSize = static_cast<size_t>(model->GetInt("appearance.page_size", 6));
             options.preedit = model->GetString("appearance.candidate_window_preedit_style", "pinyin") != "empty";
-            const std::string schema = model->GetString("input.schema", "shuangpin");
-            if (schema == "quanpin")
-                options.helpcode = model->GetBool("helpcode.quanpin_helpcode", true) &&
-                                   model->GetBool("helpcode.show_qp_helpcode_in_candidate_window", true);
-            else if (schema == "shuangpin")
-                options.helpcode = model->GetBool("helpcode.shuangpin_helpcode", true) &&
-                                   model->GetBool("helpcode.show_sp_helpcode_in_candidate_window", true);
-            else
-                options.helpcode = false;
             // 翻页箭头与卷轴展开按钮由预览按皮肤清单自己决定，与候选窗同一套判定。
             const Json *external = skinpreview::FindExternalSkin(*model, skin);
             previewBox->SetDecorated(external && external->contains("decorationTopDip") &&
@@ -547,9 +538,6 @@ VisualPtr BuildAppearancePage(PageContext &context)
         addRow(MakeRow(L"固定候选徽标样式", L"",
                        BindDropdown(context, "appearance.candidate_fixed_badge_style",
                                     Options({{"paperclip", L"回形针"}, {"pushpin", L"图钉"}, {"dot", L"圆点"}}))));
-        addRow(MakeRow(L"AI 联想候选徽标样式", L"AI 联想候选词末尾的来源角标：机器人 🤖 或小鲸鱼 🐳",
-                       BindDropdown(context, "appearance.candidate_ai_badge_style",
-                                    Options({{"robot", L"机器人"}, {"whale", L"小鲸鱼"}}))));
 
         // 候选窗主字体: searchable system font list, each row in its own font.
         Dropdown::Options fontOptions;
@@ -670,10 +658,6 @@ VisualPtr BuildAppearancePage(PageContext &context)
         details->Add(SurfaceRow(context, L"候选窗口主题", "appearance.theme_cand"));
         details->Add(SurfaceRow(context, L"悬浮工具栏主题", "appearance.theme_ftb"));
         details->Add(SurfaceRow(context, L"菜单主题", "appearance.theme_menu"));
-        details->Add(SurfaceRow(context, L"表情面板主题", "appearance.theme_emoji"));
-        details->Add(SurfaceRow(context, L"屏幕键盘主题", "appearance.theme_screen_keyboard"));
-        details->Add(SurfaceRow(context, L"手写识别板主题", "appearance.theme_handwriting"));
-        details->Add(SurfaceRow(context, L"语音输入弹出条主题", "appearance.theme_voice"));
         // .theme-surface-details { margin: 4px 0 0 18px }
         details->SetMargin({18.0f, 4.0f, 0.0f, 0.0f});
         auto hideable = std::make_shared<Hideable>(details, false);
@@ -709,6 +693,10 @@ VisualPtr BuildAppearancePage(PageContext &context)
                 BindToggle(context, "appearance.candidate_window_preedit_shuangpin_quanpin")),
     }));
 
-    return std::make_shared<OwnerBox>(page.Build(), std::move(fallbackEditor));
+    auto stack = std::make_shared<Column>(24.0f);
+    stack->Add(page.Build());
+    stack->Add(BuildSkinPage(context));
+    stack->Add(BuildFloatingToolbarPage(context));
+    return std::make_shared<OwnerBox>(stack, std::move(fallbackEditor));
 }
 } // namespace native_settings

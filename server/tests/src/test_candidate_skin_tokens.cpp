@@ -77,90 +77,6 @@ CandSkinTokens LegacyTokens(const std::string &baseSkin, bool candLight, bool ho
         tokens.translationPos = ColorFromRgb(candLight ? 0x526E75 : 0xA1BBBE);
         tokens.translationSeparator = ColorFromRgb(candLight ? 0x809C9C : 0x688E92);
     }
-    else if (baseSkin == "wechat")
-    {
-        tokens.borderWidth = 1.0f;
-        tokens.radius = 5.0f;
-        tokens.containerPad = 2.0f;
-        if (horizontalLayout)
-            tokens.outerItemRadius = tokens.radius;
-        tokens.accent = ColorFromRgb(0x07C160);
-        tokens.selected = ColorFromRgb(0x07C160);
-        tokens.showSelectedBar = false;
-        tokens.rowTextSelected = ColorFromRgb(0xFFFFFF);
-        tokens.rowLabelSelected = ColorFromRgb(0xFFFFFF);
-        SetTranslationColors(tokens, candLight ? 0x0B6E99 : 0x529CCA, candLight ? 0x0F7B6C : 0x4DAB9A);
-        SetSelectedTranslationColors(tokens, 0xFFFFFF, 0.8f, 0xFFDC49, 0.85f);
-        if (candLight)
-        {
-            tokens.hover = D2D1::ColorF(7.0f / 255.0f, 193.0f / 255.0f, 96.0f / 255.0f, 0.14f);
-            tokens.number = ColorFromRgb(0x757575);
-            tokens.menuFill = ColorFromRgb(0xFFFFFF);
-            tokens.menuBorder = ColorFromRgb(0xD9D9D9);
-            tokens.menuText = ColorFromRgb(0x333333);
-            tokens.menuHover = ColorFromRgb(0xEEEEEE);
-        }
-        else
-        {
-            tokens.hover = D2D1::ColorF(7.0f / 255.0f, 193.0f / 255.0f, 96.0f / 255.0f, 0.32f);
-            tokens.number = ColorFromRgb(0x858585);
-            tokens.menuFill = ColorFromRgb(0x1F1F1F);
-            tokens.menuBorder = ColorFromRgb(0x343434);
-            tokens.menuText = ColorFromRgb(0xD0D0D0);
-            tokens.menuHover = ColorFromRgb(0x2A2A2A);
-        }
-    }
-    else if (baseSkin == "willow_green")
-    {
-        tokens.borderWidth = 0.0f;
-        tokens.radius = 9.0f;
-        tokens.containerPad = 0.0f;
-        tokens.itemRadius = 0.0f;
-        tokens.outerItemRadius = 9.0f;
-        tokens.itemGap = 0.0f;
-        tokens.justifyRows = true;
-        if (horizontalLayout)
-        {
-            tokens.itemExtraHeight = 10.0f;
-            tokens.itemPadLeft = 6.0f;
-            tokens.itemPadRight = 10.0f;
-            tokens.preeditMargin = {3.0f, 6.0f, 5.0f, 1.0f};
-        }
-        else
-        {
-            tokens.itemExtraHeight = 8.0f;
-            tokens.itemPadLeft = 9.0f;
-            tokens.itemPadRight = 14.0f;
-            tokens.preeditMargin = {3.0f, 6.0f, 7.0f, 2.0f};
-        }
-        tokens.showSelectedBar = false;
-        tokens.rowTextSelected = ColorFromRgb(0xFFFFFF);
-        tokens.rowLabelSelected = ColorFromRgb(0xFFFFFF);
-        SetTranslationColors(tokens, candLight ? 0x0F7B6C : 0x4DAB9A, candLight ? 0x0B6E99 : 0x529CCA);
-        SetSelectedTranslationColors(tokens, 0xFFFFFF, 0.8f, 0xFFDC49, 0.85f);
-        if (candLight)
-        {
-            tokens.accent = ColorFromRgb(0x58B980);
-            tokens.selected = ColorFromRgb(0x58B980);
-            tokens.hover = D2D1::ColorF(88.0f / 255.0f, 185.0f / 255.0f, 128.0f / 255.0f, 0.16f);
-            tokens.number = ColorFromRgb(0x686F6A);
-            tokens.menuFill = ColorFromRgb(0xFBFCFA);
-            tokens.menuBorder = ColorFromRgb(0xD8DED9);
-            tokens.menuText = ColorFromRgb(0x343936);
-            tokens.menuHover = ColorFromRgb(0xE9EEEA);
-        }
-        else
-        {
-            tokens.accent = ColorFromRgb(0x65C98D);
-            tokens.selected = ColorFromRgb(0x65C98D);
-            tokens.hover = D2D1::ColorF(101.0f / 255.0f, 201.0f / 255.0f, 141.0f / 255.0f, 0.22f);
-            tokens.number = ColorFromRgb(0xA6ABA7);
-            tokens.menuFill = ColorFromRgb(0x343635);
-            tokens.menuBorder = ColorFromRgb(0x454845);
-            tokens.menuText = ColorFromRgb(0xE0E2DF);
-            tokens.menuHover = ColorFromRgb(0x414441);
-        }
-    }
     else if (baseSkin == "graphite")
     {
         tokens.borderWidth = 1.0f;
@@ -193,91 +109,6 @@ CandSkinTokens LegacyTokens(const std::string &baseSkin, bool candLight, bool ho
             tokens.menuBorder = ColorFromRgb(0x3A4047);
             tokens.menuText = ColorFromRgb(0xC7CDD5);
             tokens.menuHover = ColorFromRgb(0x30353B);
-        }
-    }
-    else if (baseSkin == "autumn_osmanthus")
-    {
-        tokens.borderWidth = 0.0f;
-        tokens.radius = 10.0f;
-        tokens.containerPad = 5.0f;
-        tokens.itemRadius = 6.0f;
-        tokens.outerItemRadius = 10.0f;
-        tokens.showSelectedBar = false;
-        if (candLight)
-        {
-            SetTranslationColors(tokens, 0xD9730D, 0xE03E3E);
-            SetSelectedTranslationColors(tokens, 0x64473A, 1.0f, 0xE03E3E, kTranslationPosAlpha);
-            tokens.accent = ColorFromRgb(0xE6A817);
-            tokens.selected = ColorFromRgb(0xFFE399);
-            tokens.hover = D2D1::ColorF(255.0f / 255.0f, 227.0f / 255.0f, 153.0f / 255.0f, 0.55f);
-            tokens.number = ColorFromRgb(0x5B727B);
-            tokens.rowTextSelected = ColorFromRgb(0x1A1A1A);
-            tokens.rowLabelSelected = ColorFromRgb(0x1A1A1A);
-            tokens.menuFill = ColorFromRgb(0xE8F5F7);
-            tokens.menuBorder = ColorFromRgb(0xBCD8DE);
-            tokens.menuText = ColorFromRgb(0x1F3138);
-            tokens.menuHover = ColorFromRgb(0xD2E8EC);
-        }
-        else
-        {
-            SetTranslationColors(tokens, 0xFFDC49, 0xFFA344);
-            SetSelectedTranslationColors(tokens, 0xFFFFFF, 0.8f, 0x64473A, 0.85f);
-            tokens.accent = ColorFromRgb(0xF97D0A);
-            tokens.selected = ColorFromRgb(0xF97D0A);
-            tokens.hover = D2D1::ColorF(249.0f / 255.0f, 125.0f / 255.0f, 10.0f / 255.0f, 0.30f);
-            tokens.number = ColorFromRgb(0xE1E8EC);
-            tokens.rowTextSelected = ColorFromRgb(0xFFFFFF);
-            tokens.rowLabelSelected = ColorFromRgb(0xFFFFFF);
-            tokens.menuFill = ColorFromRgb(0x6F8491);
-            tokens.menuBorder = ColorFromRgb(0x8CA0AC);
-            tokens.menuText = ColorFromRgb(0xF5F8FA);
-            tokens.menuHover = ColorFromRgb(0x637885);
-        }
-    }
-    else if (baseSkin == "microsoft")
-    {
-        tokens.borderWidth = 1.0f;
-        tokens.radius = 8.0f;
-        tokens.containerPad = std::round(fontSize * 0.3f);
-        tokens.itemRadius = 4.0f;
-        tokens.itemExtraHeight = std::round(fontSize * 0.24f);
-        tokens.itemPadLeft = (std::max)(0.0f, std::round(fontSize * 0.4f) - 5.0f);
-        tokens.itemPadRight = std::round(fontSize * 0.3f);
-        if (horizontalLayout)
-        {
-            tokens.itemGap = std::round(fontSize * 0.15f);
-            tokens.minItemWidth = std::round(fontSize * 3.5f);
-        }
-        tokens.labelScale = 1.0f;
-        tokens.labelGap = std::round(fontSize * 0.2f);
-        tokens.selectedBarWidth = 3.0f;
-        tokens.selectedBarHeightEm = 0.9f;
-        tokens.selectedBarInside = true;
-        tokens.trianglePager = true;
-        tokens.trimHiddenPreeditGap = true;
-        tokens.accent = ColorFromRgb(0xE183D9);
-        SetTranslationColors(tokens, candLight ? 0xAD1A72 : 0xE255A1, candLight ? 0x6940A5 : 0x9A6DD7);
-        if (candLight)
-        {
-            tokens.selected = ColorFromRgb(0xEAEAEA);
-            tokens.hover = ColorFromRgb(0xF0F0F0);
-            tokens.number = ColorFromRgb(0x5F5F5F);
-            tokens.pagerDivider = ColorFromRgb(0xE0E0E0);
-            tokens.menuFill = ColorFromRgb(0xF9F9F9);
-            tokens.menuBorder = D2D1::ColorF(0, 0.1f);
-            tokens.menuText = ColorFromRgb(0x1A1A1A);
-            tokens.menuHover = ColorFromRgb(0xEAEAEA);
-        }
-        else
-        {
-            tokens.selected = ColorFromRgb(0x383838);
-            tokens.hover = ColorFromRgb(0x353535);
-            tokens.number = ColorFromRgb(0xCFCFCF);
-            tokens.pagerDivider = ColorFromRgb(0x3D3D3D);
-            tokens.menuFill = ColorFromRgb(0x2C2C2C);
-            tokens.menuBorder = ColorFromRgb(0x1C1C1C);
-            tokens.menuText = ColorFromRgb(0xFFFFFF);
-            tokens.menuHover = ColorFromRgb(0x383838);
         }
     }
     else if (CandidateSkinCatalog::IsCanvasBase(baseSkin))
@@ -367,8 +198,7 @@ void RequireSameTokens(const CandSkinTokens &expected, const CandSkinTokens &act
 #undef TOKEN_VALUE
 }
 
-const char *const kBases[] = {"fluent",           "wechat",    "graphite", "willow_green",
-                              "autumn_osmanthus", "microsoft", "canvas"};
+const char *const kBases[] = {"fluent", "graphite", "canvas"};
 } // namespace
 
 TEST_CASE(builtin_skin_manifests_reproduce_the_former_hardcoded_tokens)
@@ -408,10 +238,10 @@ TEST_CASE(candidate_skin_tokens_corner_radius_override_keeps_following_the_card)
 {
     CandidateSkinCatalog::Package package;
     package.cornerRadiusDip = 12.0;
-    const CandSkinTokens willow =
-        ResolveCandidateSkinTokens(CandidateSkinCatalog::FactoryLook("willow_green"), &package, false, false, 16.0f);
-    REQUIRE_EQ(willow.radius, 12.0f);
-    REQUIRE_EQ(willow.outerItemRadius, 12.0f);
+    const CandSkinTokens rounded =
+        ResolveCandidateSkinTokens(CandidateSkinCatalog::FactoryLook("fluent"), &package, false, true, 16.0f);
+    REQUIRE_EQ(rounded.radius, 12.0f);
+    REQUIRE_EQ(rounded.outerItemRadius, 12.0f);
     package.cornerRadiusDip = 0.0;
     const CandSkinTokens square =
         ResolveCandidateSkinTokens(CandidateSkinCatalog::FactoryLook("fluent"), &package, false, true, 16.0f);
@@ -429,7 +259,7 @@ std::filesystem::path MakeLookRoot()
                       (L"msime-skin-look-" + std::to_wstring(GetCurrentProcessId())) / L"skins";
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
-    std::filesystem::create_directories(root / L"default" / L"wechat", ec);
+    std::filesystem::create_directories(root / L"default" / L"graphite", ec);
     return root;
 }
 } // namespace
@@ -438,23 +268,23 @@ std::filesystem::path MakeLookRoot()
 TEST_CASE(builtin_look_overlays_the_data_directory_manifest_on_the_factory_one)
 {
     const auto root = MakeLookRoot();
-    const auto manifest = root / L"default" / L"wechat" / L"skin.toml";
+    const auto manifest = root / L"default" / L"graphite" / L"skin.toml";
     {
         std::ofstream out(manifest, std::ios::binary | std::ios::trunc);
-        out << "schema_version = 1\nid = \"wechat\"\n[candidate_window]\ncorner_radius_dip = 11\n"
+        out << "schema_version = 1\nid = \"graphite\"\n[candidate_window]\ncorner_radius_dip = 11\n"
                "[candidate.dark]\naccent = \"#123456\"\n";
     }
-    CandidateSkinCatalog::Package look = CandidateSkinCatalog::ResolveBuiltInLook(root, "wechat");
+    CandidateSkinCatalog::Package look = CandidateSkinCatalog::ResolveBuiltInLook(root, "graphite");
     REQUIRE(look.cornerRadiusDip && *look.cornerRadiusDip == 11.0);
     REQUIRE_EQ(look.dark.accent, std::string("#123456"));
-    REQUIRE_EQ(look.light.accent, CandidateSkinCatalog::FactoryLook("wechat").light.accent);
-    REQUIRE_EQ(look.dark.selected, CandidateSkinCatalog::FactoryLook("wechat").dark.selected);
+    REQUIRE_EQ(look.light.accent, CandidateSkinCatalog::FactoryLook("graphite").light.accent);
+    REQUIRE_EQ(look.dark.selected, CandidateSkinCatalog::FactoryLook("graphite").dark.selected);
     {
         std::ofstream out(manifest, std::ios::binary | std::ios::trunc);
-        out << "schema_version = 1\nid = \"wechat\"\n[candidate_window]\ncorner_radius_dip = 99\n";
+        out << "schema_version = 1\nid = \"graphite\"\n[candidate_window]\ncorner_radius_dip = 99\n";
     }
-    look = CandidateSkinCatalog::ResolveBuiltInLook(root, "wechat");
-    REQUIRE(look.cornerRadiusDip && *look.cornerRadiusDip == 5.0);
+    look = CandidateSkinCatalog::ResolveBuiltInLook(root, "graphite");
+    REQUIRE(look.cornerRadiusDip && *look.cornerRadiusDip == 3.0);
     // 没有出厂清单的 id 用 fluent 的外观。
     REQUIRE_EQ(CandidateSkinCatalog::ResolveBuiltInLook(root, "no_such_skin").dark.accent,
                CandidateSkinCatalog::FactoryLook("fluent").dark.accent);

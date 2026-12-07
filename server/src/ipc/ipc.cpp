@@ -24,7 +24,6 @@
 #include "ipc/outbound_session_state.h"
 #include "ipc/pipe_write_policy.h"
 #include "ipc/terminal_deactivation_policy.h"
-#include "statistics/stats_pipe.h"
 #include "utils/common_utils.h"
 #include "config/ime_config.h"
 #include "fmt/xchar.h"
@@ -445,14 +444,6 @@ HANDLE CreateTsfDiagnosticNamedPipeInstance()
 {
     return CreateNamedPipeInstance(FANY_IME_TSF_DIAGNOSTIC_NAMED_PIPE, 128,
                                    static_cast<DWORD>(FANY_IME_TSF_DIAGNOSTIC_MAX_FRAME_BYTES));
-}
-
-HANDLE CreateStatsNamedPipeInstance()
-{
-    // The name carries the session id, so fast user switching and RDP sessions
-    // get separate listeners instead of racing for one machine-global name.
-    const std::wstring pipe_name = MsimeStats::BuildStatsPipeName(MsimeStats::CurrentStatsSessionId());
-    return CreateNamedPipeInstance(pipe_name.c_str(), 128, static_cast<DWORD>(FANY_IME_STATS_MAX_FRAME_BYTES));
 }
 
 HANDLE CreateToTsfNamedPipeInstance()
@@ -1833,37 +1824,6 @@ bool SendToTsfWorkerThreadNotificationsViaNamedpipe(uint64_t client_id, uint64_t
     return SendWorkerPackets(client_id, activation_epoch, require_active, packets);
 }
 
-bool SendVoiceCompositionToTsfWorker(uint64_t client_id, uint64_t activation_epoch, UINT msg_type,
-                                     const std::wstring &text)
-{
-    static std::atomic<unsigned int> generation{1};
-    unsigned int next = generation.fetch_add(1, std::memory_order_relaxed);
-    if (next == 0 || next > 0xFFFFu)
-    {
-        generation.store(1, std::memory_order_relaxed);
-        next = 1;
-    }
-    const std::vector<std::wstring> payloads =
-        FanyImeVoiceCompositionPipe::EncodeSnapshot(text, static_cast<wchar_t>(next));
-    if (payloads.empty())
-    {
-        return false;
-    }
-    std::vector<FanyImeNamedpipeDataToTsfWorkerThread> packets;
-    packets.reserve(payloads.size());
-    for (const std::wstring &payload : payloads)
-    {
-        FanyImeNamedpipeDataToTsfWorkerThread packet = {};
-        packet.msg_type = msg_type;
-        if (!CopyPipeText(packet.data, payload))
-        {
-            return false;
-        }
-        packets.push_back(packet);
-    }
-    return SendWorkerPackets(client_id, activation_epoch, true, packets);
-}
-
 void SendToTsfViaNamedpipe(UINT msg_type, const std::wstring &pipeData)
 {
     const PipeClientActivation active = GetActivePipeClient();
@@ -1888,25 +1848,19 @@ void SendToTsfWorkerThreadViaNamedpipe(UINT msg_type, const std::wstring &pipeDa
 
 void BroadcastConfiguredInputModeState(uint64_t excluded_input_mode_client_id)
 {
-    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
-                                           GetActiveInputMode() == "japanese" ? L"1" : L"0",
+    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged, L"0",
                                            excluded_input_mode_client_id);
     BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeChanged,
-                                           FormatMidSentenceHelpcodeWorkerPayload());
+                                           L"0");
     BroadcastToTsfWorkerThreadViaNamedpipe(
-        Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeSemicolonChanged,
-        FormatMidSentenceHelpcodeSemicolonWorkerPayload());
-    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeChanged,
-                                           FormatDirectHelpcodeWorkerPayload());
+        Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeSemicolonChanged, L"0");
+    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeChanged, L"0");
     BroadcastToTsfWorkerThreadViaNamedpipe(
-        Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeUppercaseChanged,
-        FormatMidSentenceHelpcodeUppercaseWorkerPayload());
+        Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeUppercaseChanged, L"0");
     BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::EndHelpcodeTriggersChanged,
-                                           FormatEndHelpcodeTriggersWorkerPayload());
-    BroadcastToTsfWorkerThreadViaNamedpipe(FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged,
-                                           FanyNamedPipe::TemporaryJapanesePolicyPayload());
-    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged,
-                                           FormatVModeWorkerPayload());
+                                           L"0");
+    BroadcastToTsfWorkerThreadViaNamedpipe(FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged, L"0");
+    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged, L"0");
     BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::PagingCommaPeriodChanged,
                                            FormatPagingCommaPeriodWorkerPayload());
 }
@@ -1929,45 +1883,6 @@ void BroadcastToTsfWorkerThreadViaNamedpipe(UINT msg_type, const std::wstring &p
     for (const uint64_t client_id : client_ids)
     {
         SendToTsfWorkerThreadClientViaNamedpipe(client_id, msg_type, pipeData);
-    }
-}
-
-bool SendTrilingualCycleState(uint64_t client_id, uint64_t activation_epoch)
-{
-    // During an upgrade a host can keep an older DLL loaded. It ignores this
-    // opcode anyway, and a client that has not negotiated yet gets the
-    // setting again on activation.
-    if (!ClientNegotiatedTrilingualCycle(client_id))
-    {
-        return false;
-    }
-    const std::wstring payload = GetConfiguredTrilingualCycleEnabled() ? L"1" : L"0";
-    return activation_epoch != 0
-               ? SendToTsfWorkerThreadClientViaNamedpipe(
-                     client_id, activation_epoch,
-                     Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged, payload)
-               : SendToTsfWorkerThreadClientViaNamedpipe(
-                     client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::TrilingualCycleChanged, payload);
-}
-
-void BroadcastTrilingualCycleState()
-{
-    std::vector<uint64_t> client_ids;
-    {
-        std::lock_guard lock(g_pipe_clients_mutex);
-        client_ids.reserve(g_pipe_clients.size());
-        for (const auto &[client_id, session] : g_pipe_clients)
-        {
-            if (client_id != 0 && session.to_tsf_worker_thread_pipe &&
-                session.to_tsf_worker_thread_registration_id != 0 && session.to_tsf_worker_thread_ready)
-            {
-                client_ids.push_back(client_id);
-            }
-        }
-    }
-    for (const uint64_t client_id : client_ids)
-    {
-        SendTrilingualCycleState(client_id);
     }
 }
 

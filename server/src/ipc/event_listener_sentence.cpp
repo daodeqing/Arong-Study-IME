@@ -147,8 +147,7 @@ bool SentenceModeForClient(uint64_t client_id)
         event_listener_detail::IsSensitiveInputField())
         return false;
     const auto scheme = g_inputSession->current_scheme_type();
-    return (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin) &&
-           !event_listener_detail::IsSpecialModeCompositionActive(g_inputSession->get_pinyin_sequence_with_cases());
+    return scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin;
 }
 void SendSentenceTranslationState(uint64_t client_id, uint64_t activation_epoch)
 {
@@ -205,7 +204,7 @@ bool RefreshSentenceTranslationPreview()
     // Keep a live page while only selected Chinese remains. Its row cannot commit:
     // all Space/digit/mouse selection paths return HoldSentenceComposition.
     auto &ui = Global::candidate_ui;
-    ui.set_items({WordItem{std::string{}, "整句编辑中", 0, CandidateSource::Fallback}});
+    ui.set_items({WordItem{std::string{}, "整句编辑中", 0, CandidateSource::Generated}});
     ui.page_index = 0;
     ui.selected_index_in_page = 0;
     RefreshCandidatePageUi(true);
@@ -214,8 +213,7 @@ bool RefreshSentenceTranslationPreview()
 bool AccumulateSentenceCandidate(const WordItem &item, uint64_t client_id, uint64_t activation_epoch)
 {
     if (!SentenceModeForClient(client_id) || !g_inputSession ||
-        g_inputSession->get_pinyin_sequence_with_cases().empty() || item.word.empty() ||
-        item.scheme == SchemeType::JapaneseRomaji)
+        g_inputSession->get_pinyin_sequence_with_cases().empty() || item.word.empty())
         return false;
     auto &composition = GlobalIme::composition;
     const std::string word = CandidateTextForOutput(item.word);
@@ -248,9 +246,7 @@ bool AccumulateSentenceCandidate(const WordItem &item, uint64_t client_id, uint6
     composition.shuangpin_forms_source.clear();
     composition.caret_position = composition.raw_input_with_cases.size();
     PublishCandidateUiOwner(client_id, activation_epoch);
-    UpdateCloudInput("");
     UpdateEnglishInput("");
-    UpdateAiInput("");
     UpdateSentenceTranslationPreview();
     if (composition.raw_input_with_cases.empty())
         RefreshSentenceTranslationPreview();

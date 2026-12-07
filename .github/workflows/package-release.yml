@@ -190,7 +190,6 @@ jobs:
           } else {
               write-host "Fetching dictionaries and models for full package version $ver..."
               python scripts/product_lock.py fetch-dictionaries --staging-root .
-              ./scripts/download-neural-model.ps1
               ./scripts/build-language-model.ps1
               ./installer/Prepare-PackageFiles.ps1 -TargetVersion $ver
           }
