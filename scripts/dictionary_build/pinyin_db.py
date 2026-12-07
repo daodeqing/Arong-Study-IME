@@ -1,13 +1,14 @@
-"""msime.db：全拼表、地名补充与自定义词条、读音纠错、86 五笔、空的快捷短语表（出厂不带内置快捷短语），以及日文直出候选表 japanese_lexicon。
+"""msime.db 构建器：精简全拼表（rime-frost + THUOCL_IT + dev_spoken_words + 读音纠错）、
+复合覆盖索引 idx_key_wt_* / idx_jp_wt_*，以及兼容旧用户词库回放契约的空表 quick_parases。
 
-对应 Rust 构建器 msime.rs 的 quanpin / places-supplement / custom-words / reading-corrections / wubi / quick-phrases
-阶段。Release 把五笔拆进了 msime-wubi.db，Windows 端仍然一个库：这里全建在 msime.db 里。98 五笔 Windows 端不读，不建。
+同时支持导出供 Omarchy 端 libime_pinyindict 编译使用的日常口语/开发高频词文本。
 """
 
 from __future__ import annotations
 
 import importlib.util
 import sqlite3
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,19 +22,9 @@ _spec.loader.exec_module(_format)
 QUANPIN_TABLES: list[str] = _format.quanpin_tables()
 _SHIPPED = frozenset(QUANPIN_TABLES)
 
-# 建表语句按 Python 时代的原文保留：SQLite 把它存进 sqlite_master，表结构本身也是要复现的内容。
 CREATE_QUANPIN_TABLE = (
     '\ncreate table if not exists {} (\n   "key" text, -- 全拼拼音\n   "jp" text, -- 全拼简拼\n'
     '   "value" text, -- 对应的汉字或者词组\n   "weight" integer default 0 -- 权重\n);\n'
-)
-CREATE_WUBI86 = (
-    '\n            CREATE TABLE wubi86 (\n                "key" TEXT NOT NULL,\n                "value" TEXT NOT NULL,\n'
-    '                "weight" INTEGER NOT NULL DEFAULT 0,\n                UNIQUE("key", "value")\n            )\n            '
-)
-WUBI86_INDEXES = (
-    'CREATE INDEX idx_wubi86_key_weight ON wubi86("key", "weight" DESC)',
-    # 按词条反查五笔编码用。
-    'CREATE INDEX idx_wubi86_value ON wubi86("value")',
 )
 CREATE_QUICK_PHRASES = (
     '\n            CREATE TABLE quick_parases (\n                "key" TEXT NOT NULL,\n                "value" TEXT NOT NULL,\n'
@@ -55,58 +46,12 @@ def jianpin(key: str) -> str:
 
 
 def is_quanpin(key: str) -> bool:
-    return all(s and s.isascii() and s.isalpha() and s.islower() for s in key.split("'")) and pinyin_table(key) is not None
+    return bool(key) and all(s and s.isascii() and s.isalpha() and s.islower() for s in key.split("'")) and pinyin_table(key) is not None
 
 
-# ---- 全拼表 ----
+def _is_basic_cjk(text: str) -> bool:
+    return bool(text) and all(0x4E00 <= ord(ch) <= 0x9FFF or ord(ch) == 0x3007 for ch in text)
 
-def build_quanpin(connection: sqlite3.Connection, single_chars: Path, phrases: list[Path]) -> int:
-    """单字表在前，词表按给定顺序在后；同一 (拼音, 词) 只留一行：权重高的，平手留先读到的。"""
-    with connection:
-        for table in QUANPIN_TABLES:
-            connection.execute(f"\ndrop table if exists {table};\n")
-            connection.execute(CREATE_QUANPIN_TABLE.format(table))
-        count = 0
-        for path in [single_chars, *phrases]:
-            count += _insert_quanpin_file(connection, path)
-        for table in QUANPIN_TABLES:
-            suffix = table.removeprefix("tbl_")
-            connection.execute(f"\ncreate index idx_key_{suffix} on {table}(key);\n")
-            connection.execute(f"\ncreate index idx_jp_{suffix} on {table}(jp);\n")
-            count -= connection.execute(
-                f"\ndelete from {table} where exists (select 1 from {table} as kept where kept.key = {table}.key "
-                f"and kept.value = {table}.value and (kept.weight > {table}.weight or "
-                f"(kept.weight = {table}.weight and kept.rowid < {table}.rowid)));\n").rowcount
-    return count
-
-
-def _insert_quanpin_file(connection: sqlite3.Connection, path: Path) -> int:
-    """`词<TAB>拼音<TAB>权重`。只按 \\n 切行（Python 时代按二进制读），# 开头的行在 strip 之前判断。"""
-    rows: dict[str, list[tuple[str, str, str, str]]] = {}
-    count = 0
-    for number, line in enumerate(textutil.newline_lines(textutil.read(path)), start=1):
-        if line.startswith("#"):
-            continue
-        fields = line.strip().split("\t")
-        if len(fields) < 3:
-            raise ValueError(f"{path}:{number}: expected value, pinyin and weight")
-        value, key, weight = fields[0], fields[1], fields[2]
-        # 跳过 ê 这类不以普通字母开头的读音。
-        if not (key[:1].isascii() and key[:1].islower()):
-            continue
-        table = pinyin_table(key)
-        if table is None:
-            raise ValueError(f"{path}:{number}: {key!r} maps to no quanpin table")
-        # 权重按文本绑定，交给列的整数亲和性转换，和 Python 时代一样。
-        rows.setdefault(table, []).append((key, jianpin(key), value, weight))
-        count += 1
-    for table, table_rows in rows.items():
-        connection.executemany(f"\ninsert into {table} (\n    key,\n    jp,\n    value,\n    weight\n) values (?, ?, ?, ?);\n",
-                               table_rows)
-    return count
-
-
-# ---- 地名补充与自定义词条 ----
 
 @dataclass
 class Word:
@@ -115,10 +60,71 @@ class Word:
     weight: int
 
 
+def parse_rime_yaml_entries(
+    path: Path,
+    *,
+    min_weight: int = 0,
+    min_weight_3plus: int | None = None,
+    max_chars: int = 10,
+    basic_cjk_only: bool = True,
+) -> list[Word]:
+    """解析 Rime .dict.yaml（跳过 ... 表头），规范化拼音为 ' 分隔，并按字数/权重过滤噪声。"""
+    text = textutil.without_bom(textutil.read(path))
+    in_body = False
+    has_header = False
+    entries: dict[tuple[str, str], int] = {}
+
+    for raw_line in textutil.universal_lines(text):
+        stripped = raw_line.strip()
+        if not in_body:
+            if stripped == "...":
+                in_body = True
+                has_header = True
+            continue
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split("\t")
+        if len(parts) < 2:
+            continue
+        value = parts[0].strip()
+        if not value or len(value) > max_chars:
+            continue
+        if basic_cjk_only and not _is_basic_cjk(value):
+            continue
+
+        syllables = parts[1].strip().lower().split()
+        if not syllables:
+            continue
+        key = "'".join(syllables)
+        if not is_quanpin(key):
+            continue
+
+        weight = 0
+        if len(parts) >= 3:
+            parsed = textutil.parse_int(parts[2].strip())
+            if parsed is not None:
+                weight = max(parsed, 0)
+
+        if weight < min_weight:
+            continue
+        if min_weight_3plus is not None and len(value) >= 3 and weight < min_weight_3plus:
+            continue
+
+        pair = (key, value)
+        prev = entries.get(pair)
+        if prev is None or weight > prev:
+            entries[pair] = weight
+
+    if not has_header:
+        raise ValueError(f"{path}: expected Rime YAML header terminator '...'")
+
+    return [Word(value=value, key=key, weight=weight) for (key, value), weight in entries.items()]
+
+
 def parse_word_list(text: str, name: str) -> list[Word]:
-    """custom/words.txt 与 sources/pinyin/places.txt 的格式。格式错误直接失败；重复的 (拼音, 词) 留权重高的。"""
+    """解析仓内 TSV（`词<TAB>全拼<TAB>权重`）。格式错误直接失败；重复的 (拼音, 词) 留权重高的。"""
     entries: dict[tuple[str, str], Word] = {}
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(textutil.without_bom(text).splitlines(), start=1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -128,10 +134,8 @@ def parse_word_list(text: str, name: str) -> list[Word]:
         value, key, weight_text = (field.strip() for field in fields)
         if not value:
             raise ValueError(f"{name}:{number}: the word is empty")
-        if not all(s and s.isascii() and s.isalpha() and s.islower() for s in key.split("'")):
+        if not is_quanpin(key):
             raise ValueError(f"{name}:{number}: {key!r} is not quanpin separated by \"'\"")
-        if pinyin_table(key) is None:
-            raise ValueError(f"{name}:{number}: {key!r} maps to no quanpin table")
         weight = textutil.parse_int(weight_text)
         if weight is None:
             raise ValueError(f"{name}:{number}: weight {weight_text!r} is not an integer")
@@ -143,29 +147,157 @@ def parse_word_list(text: str, name: str) -> list[Word]:
     return list(entries.values())
 
 
+def extract_unambiguous_char_readings(single_char_words: list[Word]) -> dict[str, str]:
+    """从 8105 单字表提取无歧义读音（唯一读音或主读音权重占该字总权重 >= 85%）。"""
+    by_char: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for word in single_char_words:
+        if len(word.value) == 1:
+            by_char[word.value].append((word.key, max(word.weight, 1)))
+
+    unambiguous: dict[str, str] = {}
+    for ch, readings in by_char.items():
+        readings.sort(key=lambda item: (-item[1], item[0]))
+        if len(readings) == 1:
+            unambiguous[ch] = readings[0][0]
+            continue
+        total = sum(w for _, w in readings)
+        if total > 0 and readings[0][1] * 100 >= total * 85:
+            unambiguous[ch] = readings[0][0]
+    return unambiguous
+
+
+def annotate_thuocl_it(
+    thuocl_path: Path,
+    unambiguous_chars: dict[str, str],
+    existing_word_readings: dict[str, list[tuple[str, int]]],
+    *,
+    min_freq: int = 500,
+) -> list[Word]:
+    """用 8105 无歧义单字读音与已有词读音确定性标注 THUOCL_IT，不依赖第三方分词/注音库。"""
+    text = textutil.without_bom(textutil.read(thuocl_path))
+    annotated: dict[tuple[str, str], int] = {}
+
+    for raw_line in textutil.universal_lines(text):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split("\t")
+        if len(parts) < 2:
+            continue
+        word = parts[0].strip()
+        freq = textutil.parse_int(parts[1].strip())
+        if not word or freq is None or freq < min_freq:
+            continue
+        if not (2 <= len(word) <= 6) or not _is_basic_cjk(word):
+            continue
+
+        scaled = min(max(freq // 20, 200), 15000)
+
+        known = existing_word_readings.get(word)
+        if known:
+            # 已知多读音时提升主读音权重
+            best_key = max(known, key=lambda item: item[1])[0]
+            pair = (best_key, word)
+            if scaled > annotated.get(pair, 0):
+                annotated[pair] = scaled
+            continue
+
+        syllables: list[str] = []
+        ok = True
+        for ch in word:
+            py = unambiguous_chars.get(ch)
+            if py is None:
+                ok = False
+                break
+            syllables.append(py)
+        if not ok:
+            continue
+        key = "'".join(syllables)
+        if not is_quanpin(key):
+            continue
+        pair = (key, word)
+        if scaled > annotated.get(pair, 0):
+            annotated[pair] = scaled
+
+    return [Word(value=value, key=key, weight=weight) for (key, value), weight in annotated.items()]
+
+
+def build_quanpin(connection: sqlite3.Connection, word_lists: list[list[Word]]) -> tuple[int, int]:
+    """按表聚合全部词条并在 Python 侧去重（保留最高权重），建表并创建复合覆盖索引。
+
+    返回 (写入总行数, 涵盖非空表数)。
+    """
+    per_table: dict[str, dict[tuple[str, str], int]] = {table: {} for table in QUANPIN_TABLES}
+    for words in word_lists:
+        for word in words:
+            table = pinyin_table(word.key)
+            if table is None:
+                continue
+            pair = (word.key, word.value)
+            bucket = per_table[table]
+            prev = bucket.get(pair)
+            if prev is None or word.weight > prev:
+                bucket[pair] = word.weight
+
+    total_rows = 0
+    populated_tables = 0
+    with connection:
+        for table in QUANPIN_TABLES:
+            connection.execute(f"\ndrop table if exists {table};\n")
+            connection.execute(CREATE_QUANPIN_TABLE.format(table))
+            bucket = per_table[table]
+            if bucket:
+                populated_tables += 1
+                rows = sorted(
+                    ((key, jianpin(key), value, weight) for (key, value), weight in bucket.items()),
+                    key=lambda row: (row[0], -row[3], row[2]),
+                )
+                connection.executemany(
+                    f'INSERT INTO {table} ("key", "jp", "value", "weight") VALUES (?, ?, ?, ?)',
+                    rows,
+                )
+                total_rows += len(rows)
+            suffix = table.removeprefix("tbl_")
+            # 复合覆盖索引：WHERE key = ? / WHERE jp = ? ORDER BY weight DESC 不再回表，也不再 TEMP B-TREE。
+            connection.execute(
+                f'CREATE INDEX idx_key_wt_{suffix} ON {table}("key", "weight" DESC, "value")'
+            )
+            connection.execute(
+                f'CREATE INDEX idx_jp_wt_{suffix} ON {table}("jp", "weight" DESC, "key", "value")'
+            )
+
+    return total_rows, populated_tables
+
+
 def apply_words(connection: sqlite3.Connection, words: list[Word]) -> tuple[int, int, int]:
     """只升不降：没有的插入，已有且权重更低的调高，已有且权重更高的不动。返回 (插入, 调高, 不变)。"""
     inserted = promoted = unchanged = 0
     with connection:
         for word in words:
             table = pinyin_table(word.key)
+            if table is None:
+                continue
             jp = jianpin(word.key)
-            row = connection.execute(f"select weight from {table} where key = ? and value = ?",
-                                     (word.key, word.value)).fetchone()
+            row = connection.execute(
+                f"select weight from {table} where key = ? and value = ?",
+                (word.key, word.value),
+            ).fetchone()
             if row is None:
-                connection.execute(f"insert into {table} (key, jp, value, weight) values (?, ?, ?, ?)",
-                                   (word.key, jp, word.value, word.weight))
+                connection.execute(
+                    f"insert into {table} (key, jp, value, weight) values (?, ?, ?, ?)",
+                    (word.key, jp, word.value, word.weight),
+                )
                 inserted += 1
             elif row[0] < word.weight:
-                connection.execute(f"update {table} set weight = ?, jp = ? where key = ? and value = ?",
-                                   (word.weight, jp, word.key, word.value))
+                connection.execute(
+                    f"update {table} set weight = ?, jp = ? where key = ? and value = ?",
+                    (word.weight, jp, word.key, word.value),
+                )
                 promoted += 1
             else:
                 unchanged += 1
     return inserted, promoted, unchanged
 
-
-# ---- 读音纠错 ----
 
 def parse_reading_corrections(text: str, name: str) -> list[tuple[str, str, str]]:
     """`词<TAB>错误拼音<TAB>正确拼音`。"""
@@ -193,141 +325,69 @@ def parse_reading_corrections(text: str, name: str) -> list[tuple[str, str, str]
     return entries
 
 
-def apply_reading_corrections(connection: sqlite3.Connection, entries: list[tuple[str, str, str]], name: str) -> int:
-    """删掉错误读音的行。某条删不到任何行（输入变了，条目过时）或删完后词在正确读音下没有行，整个阶段失败、不改表。"""
+def apply_reading_corrections(
+    connection: sqlite3.Connection, entries: list[tuple[str, str, str]], name: str
+) -> tuple[int, int, int]:
+    """清理错误读音；若上游已不存在错音则跳过，若删除后正确读音因阈值裁剪缺失则沿用原权重补入正确读音。"""
     removed = 0
-    stale, missing = [], []
-    # 抛出异常时 with 回滚，失败的阶段不改表。
+    already_clean = 0
+    migrated = 0
     with connection:
-        for value, wrong, _ in entries:
-            deleted = connection.execute(f"delete from {pinyin_table(wrong)} where key = ? and value = ?",
-                                         (wrong, value)).rowcount
+        for value, wrong, correct in entries:
+            wrong_table = pinyin_table(wrong)
+            correct_table = pinyin_table(correct)
+            if wrong_table is None or correct_table is None:
+                raise ValueError(f"{name}: invalid pinyin table for {value} ({wrong} -> {correct})")
+            prev_row = connection.execute(
+                f"select max(weight) from {wrong_table} where key = ? and value = ?",
+                (wrong, value),
+            ).fetchone()
+            deleted = connection.execute(
+                f"delete from {wrong_table} where key = ? and value = ?",
+                (wrong, value),
+            ).rowcount
             if deleted == 0:
-                stale.append(f"{value} {wrong}")
-            removed += deleted
-        for value, _, correct in entries:
-            present = connection.execute(
-                f"select exists(select 1 from {pinyin_table(correct)} where key = ? and value = ?)",
-                (correct, value)).fetchone()[0]
-            if not present:
-                missing.append(f"{value} {correct}")
-        if stale or missing:
-            problems = []
-            if stale:
-                problems.append(f"no row to remove for {', '.join(stale)} (drop the entry if its input no longer has the wrong reading)")
-            if missing:
-                problems.append(f"no row at the correct reading for {', '.join(missing)} (add it to custom/words.txt)")
-            raise ValueError(f"{name}: {'; '.join(problems)}")
-    return removed
-
-
-# ---- 编码表：86 五笔与快捷短语 ----
-
-def _parse_code_line(line: str) -> tuple[str, str, int] | None:
-    """五笔是 `词<TAB>编码<TAB>权重[...]`。无效行返回 None（计入跳过），和 Python 时代的导入器一样。"""
-    if not line or line.startswith("#"):
-        return None
-    columns = line.split("\t")
-    if len(columns) < 3:
-        return None
-    value, key, weight = columns[0], columns[1], columns[2]
-    key = key.strip().lower()
-    if not value or not textutil.is_ascii_alpha(key):
-        return None
-    parsed = textutil.parse_int(weight.strip())
-    return (key, value, parsed) if parsed is not None and parsed >= 0 else None
-
-
-def _write_code_table(connection: sqlite3.Connection, name: str, create: str, indexes, rows) -> tuple[int, int]:
-    imported = skipped = 0
-    with connection:
-        connection.execute(f"DROP TABLE IF EXISTS {name}")
-        connection.execute(create)
-        for index in indexes:
-            connection.execute(index)
-        insert = (f'\nINSERT INTO {name} ("key", "value", "weight")\nVALUES (?, ?, ?)\nON CONFLICT("key", "value") '
-                  f'DO UPDATE SET\n    "weight" = MAX("weight", excluded."weight")\n')
-        for row in rows:
-            if row is None:
-                skipped += 1
+                already_clean += 1
                 continue
-            connection.execute(insert, row)
-            imported += 1
-    return imported, skipped
-
-
-def _outside_basic_cjk(value: str) -> bool:
-    """扩展 A 区和 BMP 之外的字：候选窗字体大多画不出来，86 极点表末尾的大字集全是这些，不收。"""
-    return any(0x3400 <= ord(c) <= 0x4DBF or ord(c) >= 0x10000 for c in value)
-
-
-def build_wubi86(connection: sqlite3.Connection, paths: list[Path]) -> tuple[int, int, int]:
-    """极点 86 表在前、生成的补充表在后：同权重按 rowid 排，补充行留在原有行之后。返回 (导入, 跳过, 去掉的扩展区行)。"""
-    outside = 0
-
-    def rows():
-        nonlocal outside
-        for path in paths:
-            for line in textutil.universal_lines(textutil.without_bom(textutil.read(path))):
-                row = _parse_code_line(line)
-                if row is not None and _outside_basic_cjk(row[1]):
-                    outside += 1
-                    continue
-                yield row
-
-    imported, skipped = _write_code_table(connection, "wubi86", CREATE_WUBI86, WUBI86_INDEXES, rows())
-    return imported, skipped, outside
+            removed += deleted
+            present = connection.execute(
+                f"select exists(select 1 from {correct_table} where key = ? and value = ?)",
+                (correct, value),
+            ).fetchone()[0]
+            if not present:
+                fallback_weight = max(prev_row[0] or 0, 200)
+                connection.execute(
+                    f"insert into {correct_table} (key, jp, value, weight) values (?, ?, ?, ?)",
+                    (correct, jianpin(correct), value, fallback_weight),
+                )
+                migrated += 1
+    return removed, migrated, already_clean
 
 
 def build_quick_phrases(connection: sqlite3.Connection) -> None:
-    """出厂不带任何快捷短语，只建空表：K 模式和设置页的用户快捷短语都写在这张表里，安装回放也往这里写。"""
-    _write_code_table(connection, "quick_parases", CREATE_QUICK_PHRASES, QUICK_PHRASE_INDEXES, ())
-
-
-# ---- 日文直出候选 ----
-
-def read_jp_sela(path: Path) -> list[tuple[str, str, int]]:
-    """rime-jp_sela 的 jp_sela.dict.yaml，解析与 MSIME-Engine 的 build_japanese_db.py 一致。"""
-    entries = []
-    in_body = False
-    with path.open("r", encoding="utf-8-sig") as stream:
-        for line_number, raw_line in enumerate(stream, start=1):
-            line = raw_line.rstrip("\r\n")
-            if not in_body:
-                in_body = line.strip() == "..."
-                continue
-            if not line or line.lstrip().startswith("#"):
-                continue
-            columns = line.split("\t")
-            if len(columns) < 2:
-                continue
-            value, code = columns[0].strip(), columns[1].strip()
-            if not value or not code or any(ord(ch) > 127 for ch in code):
-                continue
-            try:
-                weight = int(columns[2]) if len(columns) >= 3 else 1_000_000 - line_number
-            except ValueError:
-                weight = 1_000_000 - line_number
-            entries.append((code, value, weight))
-    return entries
-
-
-def build_japanese_lexicon(connection: sqlite3.Connection, path: Path) -> int:
-    entries = read_jp_sela(path)
-    if not entries:
-        raise ValueError(f"no Japanese entries parsed from {path}")
+    """出厂不带任何快捷短语，只建空表以兼容 user_dictionary_journal.cpp 的历史回放契约。"""
     with connection:
-        connection.executescript("""
-            DROP TABLE IF EXISTS japanese_lexicon;
-            CREATE TABLE japanese_lexicon (
-                code TEXT NOT NULL,
-                value TEXT NOT NULL,
-                weight INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (code, value)
-            );
-        """)
-        connection.executemany(
-            "INSERT INTO japanese_lexicon(code, value, weight) VALUES (?, ?, ?) "
-            "ON CONFLICT(code, value) DO UPDATE SET weight=MAX(weight, excluded.weight)", entries)
-        connection.execute("CREATE INDEX idx_japanese_lexicon_code_weight ON japanese_lexicon(code, weight DESC)")
-    return len(entries)
+        connection.execute("DROP TABLE IF EXISTS quick_parases")
+        connection.execute(CREATE_QUICK_PHRASES)
+        for index in QUICK_PHRASE_INDEXES:
+            connection.execute(index)
+
+
+def export_omarchy_dict(out_path: Path, word_lists: list[list[Word]]) -> int:
+    """导出 UTF-8 `<词>\\t<空格分隔拼音>\\t<权重>` 供 Stage 3 Omarchy libime 编译使用。"""
+    merged: dict[tuple[str, str], int] = {}
+    for words in word_lists:
+        for word in words:
+            space_py = word.key.replace("'", " ")
+            pair = (word.value, space_py)
+            if word.weight > merged.get(pair, 0):
+                merged[pair] = word.weight
+
+    lines = [
+        f"{value}\t{pinyin}\t{weight}\n"
+        for (value, pinyin), weight in sorted(merged.items(), key=lambda item: (-item[1], item[0][0], item[0][1]))
+    ]
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    header = "# Arong Study IME: curated everyday spoken + dev/IT supplement for Omarchy libime\n"
+    out_path.write_text(header + "".join(lines), encoding="utf-8")
+    return len(lines)

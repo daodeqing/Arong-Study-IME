@@ -1,15 +1,57 @@
 {
+  "rime_frost": {
+    "repository": "gaboolic/rime-frost",
+    "commit": "cd4398584ac15f97320d53f114a991e5b0e4ac12",
+    "files": {
+      "cn_dicts/8105.dict.yaml": {
+        "size": 99367,
+        "sha256": "5a6bb545d07140406208728aeed70706e84279daeee132f10b069cd6387a042a"
+      },
+      "cn_dicts/base.dict.yaml": {
+        "size": 9937947,
+        "sha256": "db5825b653107eb349627d39ae74833208e06d52eb0231ce10c3bb59b94e4f86"
+      },
+      "cn_dicts/ext.dict.yaml": {
+        "size": 7711375,
+        "sha256": "be99d72f2155e45ef57aeb7936a58d44f90e7d4000925e949934f9d7b334ab5e"
+      },
+      "cn_dicts/tencent.dict.yaml": {
+        "size": 10705648,
+        "sha256": "0a4b73083873bc1b6aaea47656dc70a05368d099ea9645a941edf49f58288ec6"
+      },
+      "en_dicts/en.dict.yaml": {
+        "size": 339551,
+        "sha256": "67dfaaeeee2c32e4fab549c40f16296bf59c95b682246888f14301aca9c6d1dd"
+      },
+      "en_dicts/en_ext.dict.yaml": {
+        "size": 44891,
+        "sha256": "78addbe6525b84c99a1d576c9d8fec2684ec7df7fb2ab47990471f8ec1d5f533"
+      },
+      "LICENSE": {
+        "size": 35149,
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+      }
+    }
+  },
+  "thuocl": {
+    "repository": "thunlp/THUOCL",
+    "commit": "a30ce79d895d01ab5132a5c74c29703ff7efb4cc",
+    "files": {
+      "data/THUOCL_IT.txt": {
+        "size": 308187,
+        "sha256": "e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526"
+      }
+    }
+  },
   "msime": {
     "repository": "metasequoiaime/msime",
     "commit": "e12279943acca455583326030a214af02c323625",
     "path": "resources/dictionary-sources",
     "files": {
-      "pinyin-reading-corrections.txt": {"size": 13175, "sha256": "d77fb4183d3df50ca3ebd4de6a482d5b3bc3051ed18fa7300e70fa4c7c34eb5f"},
-      "pinyin-overrides.txt": {"size": 1582, "sha256": "e2770db162955de16cf82f82368c469e5a0060dcb4ff9911424998bb4d9a0a8d"},
-      "emoji/emoji.txt": {"size": 90178, "sha256": "a6a0af0c00e6e359eb2f1be247d15a5735c2240bc248181b6946e0377e991002"},
-      "emoji/emoji_catalog.txt": {"size": 47198, "sha256": "71b4027b02b457a2cea8b988cda907763e6ee8e241a8c9c353829a464f291d60"},
-      "emoji/emoji_en.txt": {"size": 183514, "sha256": "c1b0a92e5cfc6d23a972e4afac1770b1df5e8bc848ef397d2f785161e04cac48"},
-      "kaomoji/kaomoji.txt": {"size": 55524, "sha256": "0bfcd97533596496bb13652243931a4db45d47edc9f0e8241c722a98d84950ae"}
+      "pinyin-reading-corrections.txt": {
+        "size": 13175,
+        "sha256": "d77fb4183d3df50ca3ebd4de6a482d5b3bc3051ed18fa7300e70fa4c7c34eb5f"
+      }
     }
   },
   "external": {
@@ -22,11 +64,6 @@
       "url": "https://github.com/en-wl/wordlist/releases/download/rel-2026.02.25/aspell6-en-2026.02.25-0.tar.bz2",
       "size": 185418,
       "sha256": "77a5cb437c45d1115f3b593802c20651d8c93803ed1073278dc1a1240016f10d"
-    },
-    "jp_sela.dict.yaml": {
-      "url": "https://raw.githubusercontent.com/Selaube/rime-jp_sela/898e09cb5e0bd3e02216165e52fef67f5a597590/jp_sela.dict.yaml",
-      "size": 78569,
-      "sha256": "fa158f3953e6f5729558ffb5bed64edfd4117fa477ab633491f0a70625c13fa6"
     }
   }
 }

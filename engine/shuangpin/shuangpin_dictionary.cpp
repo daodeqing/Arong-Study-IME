@@ -87,8 +87,7 @@ ShuangpinDictionary::ShuangpinDictionary(const ShuangpinProfile &profile, metase
         return;
     }
 
-    // See QuanpinDictionary's constructor: a query must wait out a commit, not fail.
-    sqlite3_busy_timeout(quanpin_db_, quanpin::kDictionaryBusyTimeoutMs);
+    quanpin::configure_dictionary_connection(quanpin_db_);
     quanpin::warm_up(quanpin_db_, quanpin_statement_cache_);
     reset_cache_if_database_changed();
 }
@@ -640,7 +639,7 @@ vector<ShuangpinDictionary::WordItem> ShuangpinDictionary::query_initial_from_qu
     }
 
     const std::string initial = ShuangpinUtil::convert_seg_shuangpin_to_seg_complete_pinyin(code, profile_);
-    const auto rows = quanpin::query_initial(quanpin_db_, initial, limit);
+    const auto rows = quanpin::query_initial(quanpin_db_, quanpin_statement_cache_, initial, limit);
 
     vector<WordItem> candidate_list;
     candidate_list.reserve(rows.size());

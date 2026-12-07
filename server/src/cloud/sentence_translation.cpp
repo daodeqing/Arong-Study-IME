@@ -50,7 +50,8 @@ struct State
 
 std::filesystem::path CetDictionaryPath()
 {
-    return std::filesystem::path(CommonUtils::get_ime_data_path_w()) / L"assets" / L"vocabulary" / L"cet.json";
+    return SentenceVocabulary::ResolveDictionaryPath(std::filesystem::path(CommonUtils::get_ime_data_path_w()) /
+                                                     L"assets" / L"vocabulary");
 }
 
 std::string Trim(std::string text)

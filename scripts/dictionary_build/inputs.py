@@ -1,8 +1,7 @@
-"""构建输入：msime-dictionary checkout，以及 inputs.lock.json 按大小和 SHA-256 固定、首次使用时下载并缓存的仓外文件。
+"""构建输入：自包含词库构建管线，按 inputs.lock.json 固定的上游提交与 SHA-256 下载并缓存上游源。
 
-仓外文件有三类：msime 仓库 resources/dictionary-sources/ 下人工维护的读音纠错、emoji 和颜文字
-（固定在 Release 所用的 msime 提交；符号表改在 msime-dictionary 的 sources/symbols/）；ECDICT 与 SCOWL Aspell 包（Rust 构建器的锁文件同样固定它们）；
-rime-jp_sela 的 jp_sela.dict.yaml（旧 msime.db 的 japanese_lexicon 来源）。
+包括 rime-frost（8105/base/ext/tencent/en/en_ext）、THUOCL（THUOCL_IT）、msime 读音纠错表、ECDICT 与 SCOWL Aspell 包，
+以及本仓维护的 dictionaries/dev_spoken_words.tsv。不再依赖外部 msime-dictionary checkout。
 """
 
 from __future__ import annotations
@@ -53,69 +52,105 @@ def _ensure(path: Path, url: str, size: int, digest: str, label: str) -> Path:
 
 @dataclass
 class Inputs:
-    """所有输入文件的本地路径。"""
-    dictionary: Path
+    """自包含词库构建所需的全部本地输入路径。"""
+    repo_root: Path
+    dev_spoken_words: Path
+    rime_frost_commit: str
+    rime_frost_files: dict[str, Path]
+    thuocl_commit: str
+    thuocl_it: Path
     msime_commit: str
-    msime_files: dict[str, Path]
+    reading_corrections: Path
     ecdict: Path
     scowl: Path
-    jp_sela: Path
 
-    def source(self, relative: str) -> Path:
-        path = self.dictionary / relative
-        if not path.is_file():
-            raise FileNotFoundError(f"msime-dictionary checkout 缺少 {relative}")
-        return path
-
-    def resource(self, relative: str) -> Path:
-        return self.msime_files[relative]
+    def frost(self, relative: str) -> Path:
+        return self.rime_frost_files[relative]
 
 
-def fetch(dictionary: Path, cache: Path, resources: Path | None) -> Inputs:
-    """resources 给出时直接读这个目录下的 msime resources/dictionary-sources 文件（本地修改用），不按锁校验。"""
+def fetch(repo_root: Path, cache: Path) -> Inputs:
+    """按 inputs.lock.json 下载并校验全部上游文件，结合仓内 dictionaries/dev_spoken_words.tsv 返回 Inputs。"""
+    dev_spoken = repo_root / "dictionaries" / "dev_spoken_words.tsv"
+    if not dev_spoken.is_file():
+        raise FileNotFoundError(f"缺少仓内日常口语与开发高频词表：{dev_spoken}")
+
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
-    msime = lock["msime"]
-    files = {}
-    for relative, entry in msime["files"].items():
-        if resources is not None:
-            path = resources / relative
-            if not path.is_file():
-                raise FileNotFoundError(f"--msime-resources 目录缺少 {relative}")
-            files[relative] = path
-            continue
-        url = f"https://raw.githubusercontent.com/{msime['repository']}/{msime['commit']}/{msime['path']}/{relative}"
-        files[relative] = _ensure(cache / "msime" / msime["commit"][:12] / relative, url, entry["size"],
-                                  entry["sha256"], f"msime/{relative}")
-    external = {name: _ensure(cache / name, entry["url"], entry["size"], entry["sha256"], name)
-                for name, entry in lock["external"].items()}
-    return Inputs(dictionary, msime["commit"], files, external["ecdict.csv"],
-                  external["aspell6-en-2026.02.25-0.tar.bz2"], external["jp_sela.dict.yaml"])
+
+    frost_cfg = lock["rime_frost"]
+    frost_files: dict[str, Path] = {}
+    for relative, entry in frost_cfg["files"].items():
+        url = f"https://raw.githubusercontent.com/{frost_cfg['repository']}/{frost_cfg['commit']}/{relative}"
+        frost_files[relative] = _ensure(
+            cache / "rime_frost" / frost_cfg["commit"][:12] / relative,
+            url,
+            entry["size"],
+            entry["sha256"],
+            f"rime-frost/{relative}",
+        )
+
+    thuocl_cfg = lock["thuocl"]
+    thuocl_entry = thuocl_cfg["files"]["data/THUOCL_IT.txt"]
+    thuocl_url = f"https://raw.githubusercontent.com/{thuocl_cfg['repository']}/{thuocl_cfg['commit']}/data/THUOCL_IT.txt"
+    thuocl_it = _ensure(
+        cache / "thuocl" / thuocl_cfg["commit"][:12] / "THUOCL_IT.txt",
+        thuocl_url,
+        thuocl_entry["size"],
+        thuocl_entry["sha256"],
+        "THUOCL/data/THUOCL_IT.txt",
+    )
+
+    msime_cfg = lock["msime"]
+    corr_entry = msime_cfg["files"]["pinyin-reading-corrections.txt"]
+    corr_url = (f"https://raw.githubusercontent.com/{msime_cfg['repository']}/{msime_cfg['commit']}/"
+                f"{msime_cfg['path']}/pinyin-reading-corrections.txt")
+    reading_corrections = _ensure(
+        cache / "msime" / msime_cfg["commit"][:12] / "pinyin-reading-corrections.txt",
+        corr_url,
+        corr_entry["size"],
+        corr_entry["sha256"],
+        "msime/pinyin-reading-corrections.txt",
+    )
+
+    external = {
+        name: _ensure(cache / name, entry["url"], entry["size"], entry["sha256"], name)
+        for name, entry in lock["external"].items()
+    }
+    return Inputs(
+        repo_root=repo_root,
+        dev_spoken_words=dev_spoken,
+        rime_frost_commit=frost_cfg["commit"],
+        rime_frost_files=frost_files,
+        thuocl_commit=thuocl_cfg["commit"],
+        thuocl_it=thuocl_it,
+        msime_commit=msime_cfg["commit"],
+        reading_corrections=reading_corrections,
+        ecdict=external["ecdict.csv"],
+        scowl=external["aspell6-en-2026.02.25-0.tar.bz2"],
+    )
 
 
-def git_state(checkout: Path) -> tuple[str, bool]:
-    """checkout 的 HEAD 提交，以及 sources/、custom/、upstream.lock.json 是否有未提交的改动。"""
+def git_state(repo_root: Path) -> tuple[str, bool]:
+    """当前仓库 HEAD 提交，以及词库构建器/输入清单/合同是否有未提交的改动。"""
     try:
-        commit = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True, text=True,
+        commit = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "HEAD"], capture_output=True, text=True,
                                 check=True).stdout.strip()
-        status = subprocess.run(["git", "-C", str(checkout), "status", "--porcelain", "--", "sources", "custom",
-                                 "upstream.lock.json"], capture_output=True, text=True, check=True).stdout
+        status = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "status",
+                "--porcelain",
+                "--",
+                "scripts/build-dictionary.py",
+                "scripts/dictionary_build",
+                "dictionaries",
+                "engine/contracts/dictionary",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
     except (OSError, subprocess.CalledProcessError):
         return "", True
     return commit, bool(status.strip())
-
-
-def check_upstream(checkout: Path) -> list[str]:
-    """upstream.lock.json 按大小和 SHA-256 记录上游原样文件与生成的补充表。返回对不上的路径（只提示，不拦：本地版允许改）。"""
-    lock_path = checkout / "upstream.lock.json"
-    if not lock_path.is_file():
-        return ["upstream.lock.json 不存在"]
-    lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    entries = lock.get("files", lock)
-    problems = []
-    for entry in entries if isinstance(entries, list) else []:
-        path = checkout / entry["path"]
-        if not path.is_file():
-            problems.append(f"{entry['path']}（缺失）")
-        elif path.stat().st_size != entry.get("size") or sha256(path) != entry.get("sha256"):
-            problems.append(entry["path"])
-    return problems

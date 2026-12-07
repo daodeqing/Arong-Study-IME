@@ -38,6 +38,10 @@ try {
         'skins/default/fluent/skin.toml',
         'skins/default/canvas/skin.toml'
     )) { Write-Fixture $file }
+    New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'omarchy/scripts') | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot '../../omarchy/scripts/build_cet_bin.py') (Join-Path $fixture 'omarchy/scripts/build_cet_bin.py')
+    Write-Fixture 'server/assets/vocabulary/cet.json' '{"schema":1,"entries":[{"word":"environment","level":"CET4","phonetic":"in-vai-ren-ment","pos":"n.","gloss":"环境","forms":["environments"]}]}'
+    Write-Fixture 'server/assets/vocabulary/ECDICT-LICENSE.txt' 'MIT'
     Write-Fixture 'skins/demo-skin/skin.toml' "schema_version = 1`nid = `"demo-skin`"`n"
     Write-Fixture 'skins/demo-skin/assets/background.png' 'png'
     Write-Fixture 'skins/unverified/skin.toml' "schema_version = 1`nid = `"unverified`"`n[license]`nassets = `"UNVERIFIED-DEMO-ONLY`"`n"
@@ -48,6 +52,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Failed to create packaging fixture' }
     & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -TargetVersion '2026.9.1' -IncludeSymbols
     foreach ($file in @('app_data/assets/settings/arrow.svg', 'app_data/assets/settings/sidebar/about.svg',
+                         'app_data/assets/vocabulary/cet.bin', 'app_data/assets/vocabulary/ECDICT-LICENSE.txt',
                          'app_data/dictionary-manifest.json',
                          'app_data/sc.lm', 'app_data/libime-lm-NOTICE.md',
                          'tsf_dll/32/ArongStudyImeTsf.dll', 'tsf_dll/32/ArongStudyImeTsf.pdb',
@@ -57,6 +62,9 @@ try {
                          'default_skins/fluent/skin.toml',
                          'THIRD_PARTY_NOTICES.txt', 'LICENSE.txt', 'ArongStudyImeTip.ico')) {
         if (-not (Test-Path (Join-Path $installer $file))) { throw "Missing packaged file: $file" }
+    }
+    if (Test-Path (Join-Path $installer 'app_data/assets/vocabulary/cet.json')) {
+        throw 'Raw cet.json must not be staged alongside compiled cet.bin'
     }
     # 语言配置图标必须在 TSF DLL 的 regserver 之前装好：DLL 注册时才看得到它，否则又会把图标
     # 注册成随版本目录变化的 DLL 路径。32 位、64 位 DLL 各自找自己的上一级目录，两份都要有。

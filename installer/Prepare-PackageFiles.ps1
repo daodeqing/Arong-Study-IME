@@ -194,7 +194,21 @@ if (Test-Path -LiteralPath $targetAssets) {
 Copy-DirectoryContents -Source $settingsAssets -Destination $targetSettingsAssets
 $vocabularyAssets = Join-Path $RepoRoot (Join-Path $ServerDirectory 'assets\vocabulary')
 if (Test-Path -LiteralPath $vocabularyAssets) {
-    Copy-DirectoryContents -Source $vocabularyAssets -Destination (Join-Path $targetAssets 'vocabulary')
+    $targetVocabularyAssets = Join-Path $targetAssets 'vocabulary'
+    New-Item -ItemType Directory -Path $targetVocabularyAssets -Force | Out-Null
+    $cetJson = Join-Path $vocabularyAssets 'cet.json'
+    if (Test-Path -LiteralPath $cetJson) {
+        $cetBuilder = Join-Path $RepoRoot 'omarchy\scripts\build_cet_bin.py'
+        Assert-PathExists -LiteralPath $cetBuilder -Description 'CET 二进制词表编译脚本 build_cet_bin.py'
+        python $cetBuilder --input $cetJson --output (Join-Path $targetVocabularyAssets 'cet.bin')
+        if ($LASTEXITCODE -ne 0) {
+            throw "编译 cet.bin 失败：$cetJson"
+        }
+    }
+    $ecdictLicense = Join-Path $vocabularyAssets 'ECDICT-LICENSE.txt'
+    if (Test-Path -LiteralPath $ecdictLicense) {
+        Copy-Item -LiteralPath $ecdictLicense -Destination (Join-Path $targetVocabularyAssets 'ECDICT-LICENSE.txt') -Force
+    }
 }
 
 # 内置皮肤的出厂清单（开关与完整外观，含 canvas 基底）。安装脚本每次都整份覆盖到数据目录的

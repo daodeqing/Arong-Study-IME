@@ -45,7 +45,8 @@ bool g_vocab_warmup_started = false;
 
 std::filesystem::path SentenceVocabularyPath()
 {
-    return std::filesystem::path(CommonUtils::get_ime_data_path_w()) / L"assets" / L"vocabulary" / L"cet.json";
+    return SentenceVocabulary::ResolveDictionaryPath(std::filesystem::path(CommonUtils::get_ime_data_path_w()) /
+                                                     L"assets" / L"vocabulary");
 }
 
 std::shared_ptr<const SentenceVocabulary::Dictionary> CandidateVocabulary()

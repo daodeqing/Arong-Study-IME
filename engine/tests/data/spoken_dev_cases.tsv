@@ -1,0 +1,59 @@
+# 日常口语与现代开发/AI 词汇全拼评测集（eval_quanpin_sentence）
+# 列：输入<Tab>期望首选<Tab>类别<Tab>备注
+daima	代码	dev	核心开发词
+cangku	仓库	dev	Git 仓库
+fenzhi	分支	dev	Git 分支
+hebing	合并	dev	Git 合并
+tijiao	提交	dev	Git 提交
+huigun	回滚	dev	发布/代码回滚
+goujian	构建	dev	CI/编译构建
+bianyi	编译	dev	编译
+bushu	部署	dev	部署上线
+liushuixian	流水线	dev	CI/CD 流水线
+rongqi	容器	dev	Docker 容器
+jingxiang	镜像	dev	容器镜像
+jiqun	集群	dev	服务器集群
+huancun	缓存	dev	LRU/Redis 缓存
+fugaisuoyin	覆盖索引	dev	SQLite/SQL 覆盖索引
+fangdou	防抖	dev	输入防抖
+jieliu	节流	dev	请求节流
+rongduan	熔断	dev	断路器熔断
+jiangji	降级	dev	优雅降级
+beiya	背压	dev	流控背压
+lengqidong	冷启动	dev	冷启动耗时
+lingkaobei	零拷贝	dev	零拷贝 mmap
+neicunyingshe	内存映射	dev	mmap 内存映射
+damoxing	大模型	ai	LLM 大模型
+tishici	提示词	ai	Prompt 提示词
+shangxiawen	上下文	ai	Context 上下文
+zhinengti	智能体	ai	AI Agent
+zhengjufanyi	整句翻译	ime	核心主线功能
+shurufa	输入法	ime	输入法
+houxuanchuang	候选窗	ime	候选窗
+zhuangtailan	状态栏	ime	状态栏
+kuaijiejian	快捷键	ime	快捷键
+meiwenti	没问题	spoken	日常口语
+yihuier	一会儿	spoken	日常口语
+xinkule	辛苦了	spoken	职场沟通
+buhaoyisi	不好意思	spoken	日常口语
+meiguanxi	没关系	spoken	日常口语
+chabuduo	差不多	spoken	日常口语
+shuoshihua	说实话	spoken	日常口语
+gaoding	搞定	spoken	日常口语
+fupan	复盘	spoken	工作复盘
+luodi	落地	spoken	方案落地
+caikeng	踩坑	spoken	技术踩坑
+peizhiwenjian	配置文件	dev	配置文件
+huanjingbianliang	环境变量	dev	环境变量
+danyuanceshi	单元测试	dev	单元测试
+jizhunceshi	基准测试	dev	基准测试
+xingneng	性能	dev	性能优化
+yanchi	延迟	dev	P99 延迟
+tuntuliang	吞吐量	dev	吞吐量
+jianquan	鉴权	dev	接口鉴权
+zhengshu	证书	dev	签名证书
+qianming	签名	dev	代码签名
+chonggou	重构	dev	代码重构
+jieou	解耦	dev	模块解耦
+xiecheng	协程	dev	异步协程
+xianchengchi	线程池	dev	并发线程池

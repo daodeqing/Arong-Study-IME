@@ -10,8 +10,10 @@ from pathlib import Path
 import re
 
 MANIFEST_NAME = 'dictionary-manifest.json'
-SUPPORTED_FORMATS = (1,)
-DESKTOP_FILES = frozenset({'msime.db', 'english.db', 'others.db', 'dict_japanese.dat', 'mozc_dictionary_oss_README.txt'})
+SUPPORTED_FORMATS = (1, 2)
+DESKTOP_FILES_V1 = frozenset({'msime.db', 'english.db', 'others.db', 'dict_japanese.dat', 'mozc_dictionary_oss_README.txt'})
+DESKTOP_FILES_V2 = frozenset({'msime.db', 'english.db'})
+DESKTOP_FILES = DESKTOP_FILES_V2
 MOBILE_FILES = frozenset({'msime.db', 'msime.db.sha256'})
 
 
@@ -33,7 +35,7 @@ def verify_product(directory, profile='desktop', required_files=None):
         raise ValueError('Unsupported or inconsistent dictionary product format')
     if profile not in ('desktop', 'mobile') or manifest.get('profile') != profile:
         raise ValueError('Dictionary product profile mismatch')
-    expected = DESKTOP_FILES if profile == 'desktop' else MOBILE_FILES
+    expected = (DESKTOP_FILES_V1 if version == 1 else DESKTOP_FILES_V2) if profile == 'desktop' else MOBILE_FILES
     files = manifest.get('files', {})
     if set(files) != expected:
         raise ValueError('Dictionary artifact set does not match its profile')
@@ -49,7 +51,7 @@ def verify_product(directory, profile='desktop', required_files=None):
             path = directory / name
             if not path.is_file() or path.stat().st_size != entry['size'] or sha256(path) != entry['sha256']:
                 raise ValueError(f'Dictionary artifact changed: {name}')
-    if profile == 'desktop':
+    if profile == 'desktop' and version == 1:
         if manifest.get('engine_compatibility', {}).get('japanese_model_magic') != 'MSJPDT1':
             raise ValueError('Unsupported Japanese model format')
         if 'dict_japanese.dat' in selected:

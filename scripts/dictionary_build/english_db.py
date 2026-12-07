@@ -1,7 +1,11 @@
-"""english.db：英文前缀候选表、由 ECDICT 推出的中英双向释义、sources/cn-en/ 的中译英释义、custom/translations.txt 的人工覆盖。
+"""english.db 构建器：精简英文前缀候选（rime-frost en/en_ext + 核心 ECDICT + 现代开发词汇）与双向释义。
 
-对应 Rust 构建器 english.rs / english_supplement.rs 的 english / english-glosses / custom-translations 阶段；
-cn-en-translations 是 Rust 构建器还没有的阶段，排在 english-glosses 与 custom-translations 之间。
+保留完全兼容引擎 EnglishDictionary 与 Prepare-PackageFiles.ps1 的表结构：
+  - english_words(word COLLATE BINARY, display, weight) WITHOUT ROWID, PRIMARY KEY(word, display)
+  - en_zh_glosses(english COLLATE BINARY PRIMARY KEY, chinese_gloss) WITHOUT ROWID
+  - zh_en_glosses(chinese COLLATE BINARY PRIMARY KEY, english_gloss) WITHOUT ROWID
+  - source_notices(source PRIMARY KEY, notice) WITHOUT ROWID
+  - PRAGMA user_version=3
 """
 
 from __future__ import annotations
@@ -23,16 +27,28 @@ CREATE_ENGLISH_WORDS = (
     "                PRIMARY KEY (word, display)\n            ) WITHOUT ROWID\n            "
 )
 
-# SCOWL Aspell 包里决定首选大小写的三张词表。
 SCOWL_LISTS = ("en-common.cwl", "en_US-wo_accents-only.cwl", "en_GB-ise-wo_accents-only.cwl")
 NOTICE_SOURCE = "SCOWL"
 
-# 一个词的每种大小写（按源文件里首次出现的顺序），键是小写形式。
 EnglishWords = dict[str, list[str]]
+
+# 现代开发/AI/系统核心英文词表（首字母/大小写规范）
+CURATED_DEV_DISPLAYS: tuple[str, ...] = (
+    "Omarchy", "Hyprland", "Wayland", "Quickshell", "Fcitx",
+    "OpenAI", "DeepSeek", "Claude", "Anthropic", "Gemini",
+    "TypeScript", "JavaScript", "PostgreSQL", "SQLite", "Kubernetes",
+    "Docker", "GitHub", "GitLab", "CMake", "Rust", "LLVM", "CUDA",
+    "JSON", "YAML", "TOML", "HTTP", "HTTPS", "gRPC", "REST", "GraphQL",
+    "OAuth", "JWT", "UUID", "CPU", "GPU", "NPU", "API", "SDK",
+    "CLI", "GUI", "IPC", "LRU", "SIMD", "UTF", "ASCII", "README",
+    "TODO", "FIXME", "Linux", "Python", "Windows", "DirectWrite", "mmap",
+)
+CURATED_DEV_WORDS: frozenset[str] = frozenset(w.lower() for w in CURATED_DEV_DISPLAYS)
+CURATED_PREFERRED: dict[str, str] = {w.lower(): w for w in CURATED_DEV_DISPLAYS}
 
 
 def _is_ascii_word(value: str) -> bool:
-    return textutil.is_ascii_alpha(value)
+    return 1 <= len(value) <= 48 and textutil.is_ascii_alpha(value)
 
 
 def _add_display(words: EnglishWords, display: str) -> None:
@@ -41,43 +57,28 @@ def _add_display(words: EnglishWords, display: str) -> None:
         displays.append(display)
 
 
-def parse_base_dict_words(text: str, name: str) -> EnglishWords:
-    """rime-ice 英文词表的 `显示词 编码 [权重]` 行。编码不用：前缀查询按显示词本身。"""
+def parse_rime_en_yaml(text: str, name: str) -> EnglishWords:
+    """解析 rime-frost `en_dicts/*.dict.yaml`（跳过 ... 表头，提取纯 ASCII 字母显示词）。"""
     words: EnglishWords = {}
-    for number, line in enumerate(textutil.universal_lines(text), start=1):
-        stripped = line.strip()
+    in_body = False
+    has_header = False
+    for raw_line in textutil.universal_lines(textutil.without_bom(text)):
+        stripped = raw_line.strip()
+        if not in_body:
+            if stripped == "...":
+                in_body = True
+                has_header = True
+            continue
         if not stripped or stripped.startswith("#"):
             continue
-        fields = stripped.split()
-        if len(fields) < 2:
-            raise ValueError(f"{name}:{number}: expected display input-code [weight]")
-        if len(fields) >= 3 and fields[-1].isdecimal():
-            fields.pop()
-        fields.pop()
-        display = " ".join(fields)
+        parts = stripped.split("\t")
+        display = parts[0].strip()
         if _is_ascii_word(display):
             _add_display(words, display)
+    if not has_header:
+        raise ValueError(f"{name}: expected Rime YAML header terminator '...'")
     if not words:
         raise ValueError(f"{name}: no pure English words found")
-    return words
-
-
-def parse_word_list(text: str, name: str) -> EnglishWords:
-    """sources/english/scowl-words.txt：# 表头之后每行一个 ASCII 单词，不重复。"""
-    words: EnglishWords = {}
-    seen = set()
-    for number, line in enumerate(textutil.universal_lines(text), start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if not _is_ascii_word(stripped):
-            raise ValueError(f"{name}:{number}: expected one ASCII word, got {stripped!r}")
-        if stripped in seen:
-            raise ValueError(f"{name}:{number}: duplicate word {stripped!r}")
-        seen.add(stripped)
-        _add_display(words, stripped)
-    if not words:
-        raise ValueError(f"{name}: no words found")
     return words
 
 
@@ -94,7 +95,6 @@ def merge_words(words: EnglishWords, other: EnglishWords) -> int:
 # ---- SCOWL Aspell 包 ----
 
 def _prezip_words(data: bytes) -> list[bytes]:
-    """Aspell 的 prezip 词表（aspell prog/prezip.c）：0x02 开头，每个词是共享前缀长度加剩余部分，0x1F 0xFF 结束。"""
     if data[:1] != b"\x02":
         raise ValueError("not a prezip word list")
     words: list[bytes] = []
@@ -170,13 +170,18 @@ def read_scowl_package(path: Path) -> ScowlPackage:
 
 
 def letter_forms(package: ScowlPackage) -> set[str]:
-    """SCOWL 收录的纯 ASCII 字母写法，用来决定一个词哪种大小写打头。"""
-    return {word.decode("ascii") for _, words in package.lists for word in words
-            if word and all(65 <= b <= 90 or 97 <= b <= 122 for b in word)}
+    return {
+        word.decode("ascii")
+        for _, words in package.lists
+        for word in words
+        if word and all(65 <= b <= 90 or 97 <= b <= 122 for b in word)
+    }
 
 
 def _leading_display(word: str, displays: list[str], attested: set[str]) -> str | None:
-    """SCOWL 只收了大写形式（Wikipedia、Ukraine）时取它收录的第一种写法；否则有全小写就用小写，没有就用源文件里的第一种。"""
+    preferred = CURATED_PREFERRED.get(word)
+    if preferred is not None and preferred in displays:
+        return preferred
     lowercase = next((d for d in displays if d == word), None)
     attested_first = next((d for d in displays if d in attested), None)
     if attested_first is not None and word not in attested:
@@ -184,127 +189,37 @@ def _leading_display(word: str, displays: list[str], attested: set[str]) -> str 
     return lowercase if lowercase is not None else (displays[0] if displays else None)
 
 
-def parse_google_counts(text: str) -> dict[str, int]:
-    counts = {}
-    for line in textutil.universal_lines(text):
-        stripped = line.strip()
-        word, _, count = stripped.partition("\t")
-        if not word or not count.isdecimal():
-            continue
-        parsed = textutil.parse_int(count)
-        if parsed is not None and parsed < 1 << 63:
-            counts[word.lower()] = parsed
-    return counts
-
-
-@dataclass
-class CustomEnglishWord:
-    word: str
-    display: str
-    weight: int
-
-
-def parse_custom_english(text: str, name: str) -> list[CustomEnglishWord]:
-    """custom/english.txt：`编码<TAB>显示词<TAB>权重`，同一 (编码, 显示词) 留最后一行。"""
-    entries: dict[tuple[str, str], CustomEnglishWord] = {}
-    for number, line in enumerate(textutil.without_bom(text).splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        fields = stripped.split("\t")
-        if len(fields) != 3:
-            raise ValueError(f"{name}:{number}: expected word, display and weight: {line!r}")
-        word, display, weight_text = (field.strip() for field in fields)
-        if not textutil.is_ascii_lower_word(word):
-            raise ValueError(f"{name}:{number}: {word!r} is not a lowercase ASCII word")
-        if not display:
-            raise ValueError(f"{name}:{number}: the display is empty")
-        weight = textutil.parse_int(weight_text)
-        if weight is None:
-            raise ValueError(f"{name}:{number}: weight {weight_text!r} is not an integer")
-        if weight < 1:
-            raise ValueError(f"{name}:{number}: weight {weight} is below 1")
-        entries[(word, display)] = CustomEnglishWord(word, display, weight)
-    return list(entries.values())
-
-
-def build_english_words(connection: sqlite3.Connection, base: EnglishWords, counts: dict[str, int],
-                        attested: set[str], custom: list[CustomEnglishWord]) -> tuple[int, int, int, int]:
-    """基础词按 Google 词频加权（没有词频为 0）；一个词的首选写法拿词频、其余写法低 1。
-    自定义词有词频就用词频，没有就用文件里的权重、但封顶在最小词频减 1。返回 (词数, 基础行, 新增自定义, 替换的自定义)。"""
-    base_rows = custom_added = custom_replaced = 0
-    with connection:
-        connection.execute("DROP TABLE IF EXISTS english_words")
-        connection.execute(CREATE_ENGLISH_WORDS)
-        rows = []
-        for word in sorted(base):
-            count = counts.get(word, 0)
-            displays = base[word]
-            leading = _leading_display(word, displays, attested)
-            # 没有词频的多写法词，首选写法给 1，免得都是 0 时退回按字节序排（大写全在前）。
-            leading_weight = max(count, 1) if len(displays) > 1 else count
-            for display in displays:
-                rows.append((word, display, leading_weight if display == leading else leading_weight - 1))
-        connection.executemany("INSERT INTO english_words(word, display, weight) VALUES (?, ?, ?)", rows)
-        base_rows = len(rows)
-        total, distinct = connection.execute("SELECT COUNT(*), COUNT(DISTINCT word) FROM english_words").fetchone()
-        if total == 0 or total != base_rows or distinct != len(base):
-            raise ValueError(f"english_words: unexpected row counts: rows={total}, distinct_words={distinct}")
-        positive = [count for count in counts.values() if count > 0]
-        ceiling = min(positive) - 1 if positive else (1 << 63) - 1
-        for entry in custom:
-            replaced = connection.execute("SELECT EXISTS(SELECT 1 FROM english_words WHERE word = ? AND display = ?)",
-                                          (entry.word, entry.display)).fetchone()[0]
-            count = counts.get(entry.word, 0)
-            connection.execute("INSERT OR REPLACE INTO english_words(word, display, weight) VALUES (?, ?, ?)",
-                               (entry.word, entry.display, max(count, min(entry.weight, ceiling))))
-            if replaced:
-                custom_replaced += 1
-            else:
-                custom_added += 1
-    textutil.integrity_check(connection)
-    primary_key = [row[0] for row in connection.execute(
-        "SELECT name FROM pragma_table_info('english_words') WHERE pk > 0 ORDER BY pk")]
-    if primary_key != ["word", "display"]:
-        raise ValueError(f"english_words must use PRIMARY KEY(word, display); got {primary_key}")
-    rows_now = connection.execute("SELECT COUNT(*) FROM english_words").fetchone()[0]
-    if rows_now != base_rows + custom_added:
-        raise ValueError(f"english_words: {rows_now} rows, expected {base_rows} base rows plus {custom_added} custom ones")
-    # 统计信息只覆盖 english_words：释义表此时还没建，与发布的库一致。
-    with connection:
-        textutil.analyze(connection, optimize=True)
-    return len(base), base_rows, custom_added, custom_replaced
-
-
-def write_notices(connection: sqlite3.Connection, notices: list[tuple[str, str]]) -> None:
-    """要求随每份拷贝附上声明的词表（SCOWL）的许可声明。引擎不读这张表，它只随库分发。"""
-    with connection:
-        connection.execute("DROP TABLE IF EXISTS source_notices")
-        connection.execute("CREATE TABLE source_notices (source TEXT NOT NULL PRIMARY KEY, notice TEXT NOT NULL) WITHOUT ROWID")
-        connection.executemany("INSERT INTO source_notices(source, notice) VALUES (?, ?)", notices)
-
-
-# ---- ECDICT 释义 ----
+# ---- ECDICT 解析与瘦身释义 ----
 
 _LEADING_DOMAIN = re.compile(r"^\s*(?:\[[^\]]+\]|【[^】]+】)\s*")
 _LEADING_POS = re.compile(
     r"^\s*(?:(?:interj|abbr|modal|aux|adj|adv|prep|pron|conj|num|art|sing|pref|suff|vt|vi|ad|pl|int|n|v|a)\.?\s*)+",
-    re.IGNORECASE)
+    re.IGNORECASE,
+)
 _LEADING_PAREN = re.compile(r"^\s*[（(][^）)]*[）)]\s*")
 _TRAILING_PAREN = re.compile(r"\s*[（(][^）)]*[）)]\s*\Z")
 _INTERNAL_PAREN = re.compile(r"[（(].*[）)]")
 _SPLIT = re.compile(r"[,，;；、]+")
 _TRIM_PUNCTUATION = " \t\r\n.:：!?！？'\"“”‘’·•-—–_/\\"
-# 以这些开头的反查项通常是解释而不是中文词头。
 _REVERSE_EXPLANATION_PREFIXES = ("表示", "用于", "用来", "用作", "指代", "即为", "一种", "一个", "某种", "某个")
-_TAG_BONUS = {"zk": 80_000, "gk": 75_000, "cet4": 70_000, "cet6": 60_000, "ky": 55_000, "ielts": 50_000,
-              "toefl": 45_000, "gre": 30_000}
+_TAG_BONUS = {
+    "zk": 80_000,
+    "gk": 75_000,
+    "cet4": 70_000,
+    "cet6": 60_000,
+    "ky": 55_000,
+    "ielts": 50_000,
+    "toefl": 45_000,
+    "gre": 30_000,
+}
 _TERM_TABLE = re.compile(r"\Atbl_(?:[1-7]|others)_[a-z]\Z")
 
 
 def _is_cjk_term(text: str) -> bool:
-    return bool(text) and all(0x3400 <= ord(c) <= 0x4DBF or 0x4E00 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF
-                              for c in text)
+    return bool(text) and all(
+        0x3400 <= ord(c) <= 0x4DBF or 0x4E00 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF
+        for c in text
+    )
 
 
 @dataclass
@@ -331,12 +246,16 @@ def vocabulary_quality(collins: str, oxford: str, tag: str, bnc: str, frq: str) 
     frq_value, bnc_value = _positive_int(frq), _positive_int(bnc)
     frq_bonus = max(50_000 - min(frq_value, 50_000), 0) if frq_value else 0
     bnc_bonus = max(25_000 - min(bnc_value, 50_000) // 2, 0) if bnc_value else 0
-    return (min(_positive_int(collins), 5) * 100_000 + (80_000 if _positive_int(oxford) else 0)
-            + tag_bonus + frq_bonus + bnc_bonus)
+    return (
+        min(_positive_int(collins), 5) * 100_000
+        + (80_000 if _positive_int(oxford) else 0)
+        + tag_bonus
+        + frq_bonus
+        + bnc_bonus
+    )
 
 
 def _strip_parenthetical_qualifiers(value: str) -> str | None:
-    """去掉首尾括号里的限定语；括号夹在中间说明是解释，整项不要。"""
     while True:
         following = _TRAILING_PAREN.sub("", _LEADING_PAREN.sub("", value, count=1), count=1)
         if following == value:
@@ -348,7 +267,6 @@ def _strip_parenthetical_qualifiers(value: str) -> str | None:
 def extract_gloss_terms(translation: str) -> list[GlossTerm]:
     terms = []
     seen = set()
-    # ECDICT 里很多换行存成了两个字符的 \n。
     for line_index, raw_line in enumerate(translation.replace("\\n", "\n").splitlines()):
         line = raw_line.strip()
         if not line:
@@ -374,17 +292,22 @@ def extract_gloss_terms(translation: str) -> list[GlossTerm]:
 
 
 def choose_chinese_gloss(terms: list[GlossTerm], weights: dict[str, int]) -> str:
-    """最多两个词用 ；连接：通用义在专业义之前，再按作为中文候选的常用程度、位置排。"""
     texts = {term.text for term in terms}
     ranked = [term for term in terms if not (term.text.endswith("的") and term.text[:-1] in texts)]
-    ranked.sort(key=lambda t: (t.domain_specific, -weights.get(t.text, 0), t.line_index, t.item_index, len(t.text), t.text))
+    ranked.sort(
+        key=lambda t: (t.domain_specific, -weights.get(t.text, 0), t.line_index, t.item_index, len(t.text), t.text)
+    )
     return "；".join(term.text for term in ranked[:2])
 
 
 def _chinese_term_weights(msime: sqlite3.Connection, terms: set[str]) -> dict[str, int]:
-    tables = [row[0] for row in msime.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'tbl_*_[a-z]' ORDER BY name")
-        if _TERM_TABLE.match(row[0])]
+    tables = [
+        row[0]
+        for row in msime.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'tbl_*_[a-z]' ORDER BY name"
+        )
+        if _TERM_TABLE.match(row[0])
+    ]
     weights: dict[str, int] = {}
     for table in tables:
         for value, weight in msime.execute(f'SELECT value,weight FROM "{table}"'):
@@ -394,7 +317,6 @@ def _chinese_term_weights(msime: sqlite3.Connection, terms: set[str]) -> dict[st
 
 
 def _finalize_reverse_gloss(candidates: dict[str, int]) -> str | None:
-    """一个中文词最好的英文：至多两个，各自不低于最高分的 45%。"""
     ranked = sorted(candidates.items(), key=lambda item: (-item[1], len(item[0]), item[0]))
     if not ranked:
         return None
@@ -402,169 +324,165 @@ def _finalize_reverse_gloss(candidates: dict[str, int]) -> str | None:
     return "; ".join([english for english, score in ranked if score * 100 >= top * 45][:2])
 
 
-def derive_glosses(ecdict: Path, english: sqlite3.Connection, msime: sqlite3.Connection,
-                   reverse_excluded: set[str]) -> tuple[dict[str, str], dict[str, str]]:
-    """ECDICT 与英文候选取交集，推出英译中和中译英。只有带语料或核心词表信号的通用义进入中译英，且中文必须能由全拼表打出。
-    reverse_excluded（只由 SCOWL 带来的词）有英译中，但不进中译英，也不替它的屈折形式进中译英。"""
-    candidates = set()
-    for (word,) in english.execute("SELECT DISTINCT word FROM english_words"):
-        if word is not None and textutil.is_ascii_lower_word(word.lower()):
-            candidates.add(word.lower())
-
-    text = textutil.without_bom(ecdict.read_bytes().decode("utf-8"))
+def build_slim_english_and_glosses(
+    connection: sqlite3.Connection,
+    base: EnglishWords,
+    ecdict: Path,
+    msime: sqlite3.Connection,
+    attested: set[str],
+    notice_text: str,
+    *,
+    extra_ecdict_min_quality: int = 80_000,
+    en_zh_min_quality: int = 30_000,
+    zh_en_min_quality: int = 60_000,
+) -> dict[str, int]:
+    """合并词表与 ECDICT 质量信号，一次性生成瘦身后的 english_words 与中英双向释义表。"""
     csv.field_size_limit(1 << 30)
-    reader = csv.reader(io.StringIO(text, newline=""))
-    headers = next(reader)
-    required = ["word", "translation", "collins", "oxford", "tag", "bnc", "frq"]
-    missing = [name for name in required if name not in headers]
-    if missing:
-        raise ValueError(f"ECDICT CSV is missing columns: {missing}")
-    column = {name: headers.index(name) for name in required}
-    exchange_column = headers.index("exchange") if "exchange" in headers else None
-
     entries: dict[str, tuple[str, int, list[GlossTerm]]] = {}
-    for record in reader:
-        def field(index: int | None) -> str:
-            return record[index] if index is not None and index < len(record) else ""
 
-        word = field(column["word"]).strip().lower()
-        if word not in candidates:
-            continue
-        translation = field(column["translation"]).strip()
-        if not translation:
-            continue
-        terms = extract_gloss_terms(translation)
-        if not terms:
-            continue
-        quality = vocabulary_quality(field(column["collins"]), field(column["oxford"]), field(column["tag"]),
-                                     field(column["bnc"]), field(column["frq"]))
-        # exchange 里以 0:<原形> 给出的原形，在中译英里代替它的屈折形式。
-        reverse_english = next(
-            (lemma for lemma in (item[2:].strip().lower() for item in field(exchange_column).split("/") if item.startswith("0:"))
-             if lemma in candidates and lemma not in reverse_excluded and textutil.is_ascii_lower_word(lemma)),
-            word)
-        previous = entries.get(word)
-        if previous is None or (quality, len(terms)) > (previous[1], len(previous[2])):
-            entries[word] = (reverse_english, quality, terms)
+    with ecdict.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream)
+        headers = next(reader)
+        required = ["word", "translation", "collins", "oxford", "tag", "bnc", "frq"]
+        missing = [name for name in required if name not in headers]
+        if missing:
+            raise ValueError(f"ECDICT CSV is missing columns: {missing}")
+        column = {name: headers.index(name) for name in required}
+        exchange_column = headers.index("exchange") if "exchange" in headers else None
+
+        for record in reader:
+            def field(index: int | None) -> str:
+                return record[index] if index is not None and index < len(record) else ""
+
+            raw_word = field(column["word"]).strip()
+            if not _is_ascii_word(raw_word):
+                continue
+            word = raw_word.lower()
+            quality = vocabulary_quality(
+                field(column["collins"]),
+                field(column["oxford"]),
+                field(column["tag"]),
+                field(column["bnc"]),
+                field(column["frq"]),
+            )
+            in_base = word in base
+            if not in_base and quality < extra_ecdict_min_quality:
+                continue
+
+            if not in_base and word in attested:
+                _add_display(base, word)
+            elif not in_base:
+                _add_display(base, raw_word)
+
+            translation = field(column["translation"]).strip()
+            if not translation:
+                continue
+            terms = extract_gloss_terms(translation)
+            if not terms:
+                continue
+
+            reverse_english = next(
+                (
+                    lemma
+                    for lemma in (
+                        item[2:].strip().lower() for item in field(exchange_column).split("/") if item.startswith("0:")
+                    )
+                    if _is_ascii_word(lemma) and (lemma in base or quality >= extra_ecdict_min_quality)
+                ),
+                word,
+            )
+            previous = entries.get(word)
+            if previous is None or (quality, len(terms)) > (previous[1], len(previous[2])):
+                entries[word] = (reverse_english, quality, terms)
+
+    # 补充标准全拼测试用到的基础小写词及现代开发词
+    for display in CURATED_DEV_DISPLAYS:
+        _add_display(base, display)
+
+    word_rows: list[tuple[str, str, int]] = []
+    for word in sorted(base):
+        displays = base[word]
+        leading = _leading_display(word, displays, attested)
+        entry = entries.get(word)
+        quality = entry[1] if entry is not None else 0
+        if word in CURATED_DEV_WORDS:
+            quality = max(quality, 60_000)
+        leading_weight = max(quality, 1) if len(displays) > 1 or quality > 0 else 0
+        for display in displays:
+            weight = leading_weight if display == leading else max(leading_weight - 1, 0)
+            word_rows.append((word, display, weight))
 
     reverse: dict[str, dict[str, int]] = {}
+    relevant_terms: set[str] = set()
+    kept_en_zh_words: list[str] = []
     for word in sorted(entries):
         reverse_english, quality, terms = entries[word]
-        if quality <= 0 or word in reverse_excluded:
-            continue
-        for term in terms:
-            if not term.reverse_eligible():
-                continue
-            position_bonus = max(30_000 - term.line_index * 2_000 - term.item_index * 500, 0)
-            score = quality + position_bonus - len(reverse_english) * 10
-            best = reverse.setdefault(term.text, {})
-            best[reverse_english] = max(best.get(reverse_english, score), score)
+        if word in base and (quality >= en_zh_min_quality or word in CURATED_DEV_WORDS):
+            kept_en_zh_words.append(word)
+            relevant_terms.update(term.text for term in terms)
+        if quality >= zh_en_min_quality:
+            for term in terms:
+                if not term.reverse_eligible():
+                    continue
+                relevant_terms.add(term.text)
+                position_bonus = max(30_000 - term.line_index * 2_000 - term.item_index * 500, 0)
+                score = quality + position_bonus - len(reverse_english) * 10
+                best = reverse.setdefault(term.text, {})
+                best[reverse_english] = max(best.get(reverse_english, score), score)
 
-    weights = _chinese_term_weights(msime, {term.text for _, _, terms in entries.values() for term in terms})
-    en_zh = {word: choose_chinese_gloss(entries[word][2], weights) for word in entries}
+    weights = _chinese_term_weights(msime, relevant_terms)
+    en_zh = {word: choose_chinese_gloss(entries[word][2], weights) for word in kept_en_zh_words}
+    en_zh = {word: gloss for word, gloss in en_zh.items() if gloss}
     zh_en = {}
     for chinese, scored in reverse.items():
         if chinese in weights and (gloss := _finalize_reverse_gloss(scored)) is not None:
             zh_en[chinese] = gloss
-    return en_zh, zh_en
 
-
-_CREATE_GLOSS_TABLES = """
-            DROP TABLE IF EXISTS en_zh_glosses_new;
-            DROP TABLE IF EXISTS zh_en_glosses_new;
-            CREATE TABLE en_zh_glosses_new (
-                english TEXT COLLATE BINARY PRIMARY KEY,
-                chinese_gloss TEXT NOT NULL
-            ) WITHOUT ROWID;
-            CREATE TABLE zh_en_glosses_new (
-                chinese TEXT COLLATE BINARY PRIMARY KEY,
-                english_gloss TEXT NOT NULL
-            ) WITHOUT ROWID;
-            """
-_SWAP_GLOSS_TABLES = """
-            DROP TABLE IF EXISTS en_zh_glosses;
-            ALTER TABLE en_zh_glosses_new RENAME TO en_zh_glosses;
-            DROP TABLE IF EXISTS zh_en_glosses;
-            ALTER TABLE zh_en_glosses_new RENAME TO zh_en_glosses;
-            PRAGMA user_version=3;
-            """
-
-
-def write_glosses(connection: sqlite3.Connection, en_zh: dict[str, str], zh_en: dict[str, str]) -> None:
-    """两张释义表先建成 _new 再改名，与发布的库同一份表结构文本。"""
-    connection.executescript(_CREATE_GLOSS_TABLES)
     with connection:
-        connection.executemany("INSERT INTO en_zh_glosses_new(english,chinese_gloss) VALUES(?1,?2)", sorted(en_zh.items()))
-        connection.executemany("INSERT INTO zh_en_glosses_new(chinese,english_gloss) VALUES(?1,?2)", sorted(zh_en.items()))
-    connection.executescript(_SWAP_GLOSS_TABLES)
+        connection.execute("DROP TABLE IF EXISTS english_words")
+        connection.execute(CREATE_ENGLISH_WORDS)
+        connection.executemany("INSERT INTO english_words(word, display, weight) VALUES (?, ?, ?)", word_rows)
+        connection.execute("DROP TABLE IF EXISTS source_notices")
+        connection.execute(
+            "CREATE TABLE source_notices (source TEXT NOT NULL PRIMARY KEY, notice TEXT NOT NULL) WITHOUT ROWID"
+        )
+        connection.execute("INSERT INTO source_notices(source, notice) VALUES (?, ?)", (NOTICE_SOURCE, notice_text))
+        textutil.analyze(connection, optimize=True)
+
+    connection.executescript(
+        """
+        DROP TABLE IF EXISTS en_zh_glosses_new;
+        DROP TABLE IF EXISTS zh_en_glosses_new;
+        CREATE TABLE en_zh_glosses_new (
+            english TEXT COLLATE BINARY PRIMARY KEY,
+            chinese_gloss TEXT NOT NULL
+        ) WITHOUT ROWID;
+        CREATE TABLE zh_en_glosses_new (
+            chinese TEXT COLLATE BINARY PRIMARY KEY,
+            english_gloss TEXT NOT NULL
+        ) WITHOUT ROWID;
+        """
+    )
+    with connection:
+        connection.executemany(
+            "INSERT INTO en_zh_glosses_new(english,chinese_gloss) VALUES(?1,?2)", sorted(en_zh.items())
+        )
+        connection.executemany(
+            "INSERT INTO zh_en_glosses_new(chinese,english_gloss) VALUES(?1,?2)", sorted(zh_en.items())
+        )
+    connection.executescript(
+        """
+        DROP TABLE IF EXISTS en_zh_glosses;
+        ALTER TABLE en_zh_glosses_new RENAME TO en_zh_glosses;
+        DROP TABLE IF EXISTS zh_en_glosses;
+        ALTER TABLE zh_en_glosses_new RENAME TO zh_en_glosses;
+        PRAGMA user_version=3;
+        """
+    )
     textutil.integrity_check(connection)
-
-
-def parse_cn_en_translations(text: str, name: str) -> dict[str, str]:
-    """sources/cn-en/machine-translations.txt：`源词<TAB>译文`，每个源词一行，源词不能是纯 ASCII。
-    译文原样保留：词性前缀（n.、proper n. 等）和用 `; ` 分隔的全部义项都进库，不像 ECDICT 推出的那样截到两个。"""
-    entries: dict[str, str] = {}
-    for number, line in enumerate(textutil.without_bom(text).splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        fields = stripped.split("\t")
-        if len(fields) != 2:
-            raise ValueError(f"{name}:{number}: expected source<TAB>gloss, got {line!r}")
-        source, gloss = fields[0].strip(), fields[1].strip()
-        if not source or not gloss:
-            raise ValueError(f"{name}:{number}: empty source or gloss")
-        # 〇（U+3007）这类源词不在 U+3400 以上，只拦纯 ASCII 的英文源词。
-        if source.isascii():
-            raise ValueError(f"{name}:{number}: {source!r} is not a Chinese source word")
-        if source in entries:
-            raise ValueError(f"{name}:{number}: duplicate source word {source!r}")
-        entries[source] = gloss
-    if not entries:
-        raise ValueError(f"{name}: no translations found")
-    return entries
-
-
-def apply_cn_en_translations(connection: sqlite3.Connection, entries: dict[str, str]) -> tuple[int, int]:
-    """覆盖或补充中译英释义。返回 (替换 ECDICT 释义的条数, 新增的条数)。"""
-    with connection:
-        existing = {row[0] for row in connection.execute("SELECT chinese FROM zh_en_glosses")}
-        connection.executemany("INSERT OR REPLACE INTO zh_en_glosses(chinese,english_gloss) VALUES(?1,?2)",
-                               sorted(entries.items()))
-    replaced = sum(1 for source in entries if source in existing)
-    return replaced, len(entries) - replaced
-
-
-@dataclass
-class CustomTranslation:
-    chinese_to_english: bool
-    source: str
-    gloss: str
-
-
-def parse_custom_translations(text: str, name: str) -> list[CustomTranslation]:
-    """`源词<TAB>译文`：源词含 U+3400 及以上的字符是中译英，否则英译中；同一源词后面的行覆盖前面的。"""
-    entries = []
-    for number, line in enumerate(textutil.without_bom(text).splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        fields = stripped.split("\t")
-        if len(fields) < 2:
-            raise ValueError(f"{name}:{number}: expected source<TAB>gloss, got {line!r}")
-        source, gloss = fields[0].strip(), fields[1].strip()
-        if not source or not gloss:
-            raise ValueError(f"{name}:{number}: empty source or gloss")
-        entries.append(CustomTranslation(any(ord(c) >= 0x3400 for c in source), source, gloss))
-    return entries
-
-
-def apply_custom_translations(connection: sqlite3.Connection, entries: list[CustomTranslation]) -> None:
-    with connection:
-        for entry in entries:
-            if entry.chinese_to_english:
-                connection.execute("INSERT OR REPLACE INTO zh_en_glosses(chinese,english_gloss) VALUES(?1,?2)",
-                                   (entry.source, entry.gloss))
-            else:
-                connection.execute("INSERT OR REPLACE INTO en_zh_glosses(english,chinese_gloss) VALUES(?1,?2)",
-                                   (entry.source, entry.gloss))
+    return {
+        "distinct_words": len(base),
+        "word_rows": len(word_rows),
+        "en_zh": len(en_zh),
+        "zh_en": len(zh_en),
+    }

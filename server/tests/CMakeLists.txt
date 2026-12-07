@@ -154,8 +154,24 @@ target_link_libraries(${TEST_EXECUTABLE_NAME}
     ole32
 )
 
-add_test(NAME ${TEST_EXECUTABLE_NAME} COMMAND ${TEST_EXECUTABLE_NAME})
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(_test_cet_bin "${CMAKE_CURRENT_BINARY_DIR}/cet.bin")
+add_custom_command(
+    OUTPUT "${_test_cet_bin}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/../omarchy/scripts/build_cet_bin.py"
+            --input "${CMAKE_SOURCE_DIR}/assets/vocabulary/cet.json"
+            --output "${_test_cet_bin}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/assets/vocabulary/cet.json"
+            "${CMAKE_SOURCE_DIR}/../omarchy/scripts/build_cet_bin.py"
+    COMMENT "Compiling ACET v1 cet.bin for server tests"
+)
+add_custom_target(generate_test_cet_bin DEPENDS "${_test_cet_bin}")
+add_dependencies(${TEST_EXECUTABLE_NAME} generate_test_cet_bin)
+target_compile_definitions(${TEST_EXECUTABLE_NAME} PRIVATE
+    "MSIME_CET_BIN_PATH=\"${_test_cet_bin}\""
+)
+
+add_test(NAME ${TEST_EXECUTABLE_NAME} COMMAND ${TEST_EXECUTABLE_NAME})
 add_test(NAME local_output_translation_http
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_local_output_translation.py"
             $<TARGET_FILE:${TEST_EXECUTABLE_NAME}>)
