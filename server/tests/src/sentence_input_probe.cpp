@@ -279,6 +279,28 @@ int RunSentenceOutputProbe(int argc, char **argv)
             REQUIRE(SentenceTranslation::Current().cache_hit);
             REQUIRE(SentenceTranslation::Current().status == SentenceTranslation::Status::Ready);
             REQUIRE(std::chrono::steady_clock::now() - cached < std::chrono::milliseconds(100));
+
+            SentenceTranslation::Cancel();
+            SentenceTranslation::Request(" 你好。 ");
+            REQUIRE(SentenceTranslation::Current().cache_hit);
+            REQUIRE(SentenceTranslation::Current().status == SentenceTranslation::Status::Ready);
+            REQUIRE_EQ(SentenceTranslation::Current().source, std::string(" 你好。 "));
+
+            if (!configured)
+            {
+                SentenceTranslation::Cancel();
+                SentenceTranslation::Request("你");
+                REQUIRE(SentenceTranslation::Current().status == SentenceTranslation::Status::Idle);
+
+                SentenceTranslation::RequestSpeculative("投机测试", 10);
+                REQUIRE(SentenceTranslation::Current().status == SentenceTranslation::Status::Idle);
+                std::this_thread::sleep_for(std::chrono::milliseconds(350));
+                REQUIRE(SentenceTranslation::Current().status == SentenceTranslation::Status::Idle);
+                SentenceTranslation::Request("投机测试");
+                REQUIRE(SentenceTranslation::Current().cache_hit);
+                REQUIRE(SentenceTranslation::Current().status == SentenceTranslation::Status::Ready);
+                REQUIRE_EQ(SentenceTranslation::Current().translation, std::string("Speculative test."));
+            }
         }
         FanyNamedPipe::PrepareSentenceConfirmation(1, 1, true);
         REQUIRE(Global::MsgTypeToTsf == Global::DataFromServerMsgType::CommitExactText);
@@ -339,6 +361,21 @@ int RunSentenceOutputProbe(int argc, char **argv)
             REQUIRE(GlobalIme::composition.restore_last_selection());
             REQUIRE_EQ(GlobalIme::composition.creating_word.word, std::string("你"));
             REQUIRE_EQ(GlobalIme::composition.raw_input_with_cases, std::string("api"));
+        }
+        else
+        {
+            SentenceTranslation::detail::SetOfflineCooldownMsForTesting(5000);
+            SentenceTranslation::Request("离线二号", true, true);
+            REQUIRE(WaitFor(SentenceTranslation::Status::Offline));
+            const auto breaker_checked = std::chrono::steady_clock::now();
+            SentenceTranslation::Request("离线冷却句");
+            REQUIRE(SentenceTranslation::Current().status == SentenceTranslation::Status::Offline);
+            REQUIRE(std::chrono::steady_clock::now() - breaker_checked < std::chrono::milliseconds(100));
+            SentenceTranslation::RequestSpeculative("离线投机句", 10);
+            REQUIRE_EQ(SentenceTranslation::Current().source, std::string("离线冷却句"));
+            SentenceTranslation::Request("离线跳过熔断", true, true);
+            REQUIRE(SentenceTranslation::Current().status == SentenceTranslation::Status::Pending);
+            REQUIRE(WaitFor(SentenceTranslation::Status::Offline));
         }
         if (!offline && !incomplete && !configured)
         {

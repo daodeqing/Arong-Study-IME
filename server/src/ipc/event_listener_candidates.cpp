@@ -721,5 +721,24 @@ void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch)
     CAND_DIAG_LOGF(L"candidate build total_ms={:.1f} query_ms={:.1f} fixed_pos_ms={:.1f} branch_ms={:.1f} "
                    L"ui_ms={:.1f} english_ms={:.1f} mixed_ms={:.1f} items={}",
                    segment.TotalMs(), queryMs, fixedPosMs, branchMs, uiMs, englishMs, mixedMs, itemCount);
+
+    if (!g_english_input_mode && SentenceModeForClient(client_id) && IsEnglishOutputEnabled())
+    {
+        const auto segments = quanpin::split_segments(g_inputSession->get_pinyin_segmentation());
+        if (segments.size() >= 4 && !ui.items.empty() && OutputLanguagePolicy::ContainsHan(ui.items.front().word))
+        {
+            const std::string spec_source =
+                CandidateTextForOutput(GlobalIme::composition.creating_word.word + ui.items.front().word);
+            SentenceTranslation::RequestSpeculative(spec_source, 300);
+        }
+        else
+        {
+            SentenceTranslation::CancelSpeculative();
+        }
+    }
+    else
+    {
+        SentenceTranslation::CancelSpeculative();
+    }
 }
 } // namespace FanyNamedPipe

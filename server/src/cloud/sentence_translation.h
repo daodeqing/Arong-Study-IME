@@ -2,6 +2,7 @@
 #include "cloud/ai_translation.h"
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include "cloud/sentence_vocabulary.h"
@@ -38,6 +39,13 @@ struct Snapshot
 };
 namespace detail
 {
+inline constexpr std::size_t kMinAutoPreviewHanChars = 2;
+inline constexpr int kOfflineBreakerThreshold = 2;
+inline constexpr long kDefaultOfflineCooldownMs = 20000;
+inline constexpr std::size_t kMaxCacheEntries = 128;
+inline constexpr std::size_t kMaxCacheBytes = 256 * 1024;
+inline constexpr long kDefaultDebounceMs = 250;
+
 inline constexpr std::string_view kDailyPrompt =
     "You are a professional Chinese-to-English translator. Translate the complete Chinese source into natural, "
     "fluent, grammatically correct English. Preserve the original meaning, facts, tone, tense, negation, "
@@ -134,11 +142,17 @@ void Start();
 void Stop();
 void Cancel();
 void Expire(std::uint64_t revision);
+bool IsConfigured();
 bool IsRetryable(Status status);
 void Request(std::string source, bool immediate = false, bool retry = false);
+void RequestSpeculative(std::string source, long delay_ms = 300);
+void CancelSpeculative();
 Snapshot Current();
 namespace detail
 {
+std::string NormalizeCacheKey(std::string_view source);
+std::size_t CountHanChars(std::string_view text);
+void SetOfflineCooldownMsForTesting(long ms);
 std::string ResolvePrompt(const AiTranslation::Config &config);
 nlohmann::json BuildRequest(const AiTranslation::Config &config, const std::string &source);
 std::string ParseResult(const std::string &content);

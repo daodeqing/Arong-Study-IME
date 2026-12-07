@@ -368,11 +368,25 @@ std::uint64_t CandidatePresenter::FillItemsFromUi()
         for (const auto &view : page->page_views)
             if (!view.learning_notes.empty())
                 text += string_to_wstring(view.learning_notes);
+        const bool fixedVocabSlot = GetConfiguredSentenceVocabularyEnabled() && !page->sentence_source.empty();
+        if (fixedVocabSlot && text.empty())
+        {
+            text = page->sentence_preview.empty() ? L"四六级词卡：等待译文…" : L"四六级词卡：当前译文无重点词";
+        }
         notes->SetText(text);
-        if (text.empty())
+        if (fixedVocabSlot && !page->sentence_preview_expanded)
+        {
+            const float noteFont = (std::max)(14.0f, static_cast<float>(GetConfiguredCandidateFontSize()) * 0.85f);
+            notes->SetHeight(noteFont * 1.45f + 6.0f);
+        }
+        else if (text.empty())
+        {
             notes->SetHeight(0.0f);
+        }
         else
+        {
             notes->ClearHeight();
+        }
     }
     impl_->list->SetSelectedIndex(static_cast<size_t>((std::max)(0, page->selected_index_in_page)));
     ignoreSelectionCallback_ = false;
@@ -1022,8 +1036,10 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     const HalfScreenDipLimits limits = ApplyScaleToHalfScreenLimits(caret, scale.scale);
     const float maxW = limits.maxWidthDip > 1.0 ? static_cast<float>(limits.maxWidthDip) : 480.0f;
     const float maxH = limits.maxHeightDip > 1.0 ? static_cast<float>(limits.maxHeightDip) : 640.0f;
+    const float availableCardInner = (std::max)(1.0f, maxW - kShadowPadLeft - kShadowPadRight - 36.0f);
+    const float previewWidth = (std::clamp)(availableCardInner, (std::min)(260.0f, availableCardInner), 380.0f);
     if (sentenceVisible)
-        supplementary->SetWidth(std::clamp(maxW - kShadowPadLeft - kShadowPadRight - 36.0f, 1.0f, 380.0f));
+        supplementary->SetWidth(previewWidth);
     float widthDip = 0.0f;
     float heightDip = 0.0f;
     auto layoutRoot = [&]() {
@@ -1044,7 +1060,8 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     // carrying the old size over leaves blank rows at the bottom.
     if (impl_->card)
     {
-        impl_->card->SetMinWidth(cardMinWidthDip_);
+        impl_->card->SetMinWidth(sentenceVisible ? (std::max)(cardMinWidthDip_, previewWidth + 24.0f)
+                                                 : cardMinWidthDip_);
         impl_->card->ClearMinHeight();
     }
     layoutRoot();

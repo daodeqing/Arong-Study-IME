@@ -90,8 +90,14 @@ void ime_config_detail::PublishTranslationConfig(const ImeConfigSnapshot &snapsh
     snapshot->provider = "ai";
     snapshot->target_language = snapshot_source.translation_target_language;
     const AiAssistantConfig &ai = snapshot_source.ai_assistant;
-    snapshot->ai = {ai.provider, ai.endpoint,  ai.token,
-                    ai.model,    ai.prompt_id, SentenceTranslation::ResolveConfiguredPrompt(ai)};
+    snapshot->ai = {ai.provider,
+                    ai.endpoint,
+                    ai.token,
+                    ai.model,
+                    ai.prompt_id,
+                    SentenceTranslation::ResolveConfiguredPrompt(ai),
+                    ai.connect_timeout_ms,
+                    ai.request_timeout_ms};
     std::lock_guard<std::mutex> lock(g_translation_snapshot_mutex);
     g_translation_snapshot = std::move(snapshot);
 }
@@ -398,5 +404,28 @@ bool SetConfiguredAiAssistantString(const std::string &key, const std::string &v
     if (!ApplyAiAssistantString(key, value))
         return false;
     PublishTranslationConfig(*CurrentConfigSnapshot());
+    return true;
+}
+
+bool SetConfiguredAiAssistantInt(const std::string &key, int value)
+{
+    int clamped = 0;
+    int AiAssistantConfig::*target = nullptr;
+    if (key == "connect_timeout_ms")
+    {
+        clamped = (std::clamp)(value, 200, 30000);
+        target = &AiAssistantConfig::connect_timeout_ms;
+    }
+    else if (key == "request_timeout_ms")
+    {
+        clamped = (std::clamp)(value, 1000, 120000);
+        target = &AiAssistantConfig::request_timeout_ms;
+    }
+    if (!target || !WriteConfiguredValue("ai_assistant", key, std::to_string(clamped)))
+        return false;
+
+    const auto snapshot =
+        UpdateConfigSnapshot([target, clamped](ImeConfigSnapshot &s) { s.ai_assistant.*target = clamped; });
+    PublishTranslationConfig(*snapshot);
     return true;
 }

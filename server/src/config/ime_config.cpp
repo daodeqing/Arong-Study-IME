@@ -41,7 +41,7 @@ namespace ime_config_detail
 {
 std::atomic_bool g_diagnostic_log_enabled{false};
 std::atomic_bool g_tsf_diagnostic_log_enabled{false};
-std::atomic_bool g_sentence_translation_enabled{false};
+std::atomic_bool g_sentence_translation_enabled{true};
 std::atomic_bool g_sentence_vocabulary_enabled{false};
 std::atomic_bool g_candidate_translation_show_pos{true};
 std::atomic_bool g_candidate_translation_single_sense{false};
@@ -281,7 +281,7 @@ bool LoadImeConfig()
                                                      : kFloatingToolbarAutoHideDelayDefault;
             s.floating_toolbar_shadow = tbl["general"]["floating_toolbar_shadow"].value_or(true);
         }
-        const bool sentence_translation = tbl["general"]["sentence_translation"].value_or(false);
+        const bool sentence_translation = tbl["general"]["sentence_translation"].value_or(true);
         const bool sentence_vocabulary = tbl["general"]["sentence_vocabulary"].value_or(false);
         s.english_candidates_enabled = tbl["general"]["cn_en_mixed_input"].value_or(true);
         s.candidate_translations_enabled = tbl["general"]["candidate_translations"].value_or(false);
@@ -525,6 +525,8 @@ bool LoadImeConfig()
         ai.prompt = ai.prompt_id == "custom_2"   ? ai.prompt_custom_2
                     : ai.prompt_id == "custom_3" ? ai.prompt_custom_3
                                                  : ai.prompt_custom_1;
+        ai.connect_timeout_ms = (std::clamp)(tbl["ai_assistant"]["connect_timeout_ms"].value_or(2500), 200, 30000);
+        ai.request_timeout_ms = (std::clamp)(tbl["ai_assistant"]["request_timeout_ms"].value_or(15000), 1000, 120000);
 
         s.translation_provider = "ai";
         s.translation_target_language = tbl["translation"]["target_language"].value_or(std::string("en"));

@@ -35,7 +35,7 @@ paging_mouse_wheel = false
 candidate_arrow_navigation = true
 candidate_horizontal_arrow_navigation = false
 # 拼音整句翻译成英文（未配置接口时自动退回正常中文输入）
-sentence_translation = false
+sentence_translation = true
 # 在整句译文下方显示最多五个四六级词的音标、词性与常见义（本地词库）
 sentence_vocabulary = false
 # 轻量中英混排候选
@@ -244,3 +244,5 @@ prompt = ""
 prompt_custom_1 = ""
 prompt_custom_2 = ""
 prompt_custom_3 = ""
+connect_timeout_ms = 2500
+request_timeout_ms = 15000

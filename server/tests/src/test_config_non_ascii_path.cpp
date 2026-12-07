@@ -1179,8 +1179,9 @@ TEST_CASE(floating_toolbar_auto_hide_defaults_and_round_trips)
     fs::remove_all(unique_root, ec);
 }
 
-// 整句翻译独立于 AI 联想：双模板默认关闭，缺键/非法类型关闭，开关保存与升级模板合并均能往返。
-TEST_CASE(sentence_translation_defaults_off_and_round_trips_independently)
+// 整句翻译默认开启（未配置接口时自动退回普通中文输出）：双模板默认开启，缺键/非法类型开启，
+// 开关保存、超时配置与升级模板合并均能往返。
+TEST_CASE(sentence_translation_defaults_on_and_round_trips_independently)
 {
     {
         const auto template_path = std::filesystem::path(MSIME_DEFAULT_CONFIG_PATH);
@@ -1190,7 +1191,9 @@ TEST_CASE(sentence_translation_defaults_off_and_round_trips_independently)
         {
             const auto parsed = toml::parse_file(path.string());
             REQUIRE(parsed["general"]["sentence_translation"].is_boolean());
-            REQUIRE(!parsed["general"]["sentence_translation"].value_or(true));
+            REQUIRE(parsed["general"]["sentence_translation"].value_or(false));
+            REQUIRE_EQ(parsed["ai_assistant"]["connect_timeout_ms"].value_or(0), 2500);
+            REQUIRE_EQ(parsed["ai_assistant"]["request_timeout_ms"].value_or(0), 15000);
         }
     }
 
@@ -1205,17 +1208,19 @@ TEST_CASE(sentence_translation_defaults_off_and_round_trips_independently)
         ScopedConfigLocation local_app_data_env(local_app_data);
 
         InitImeConfig();
-        REQUIRE(!GetConfiguredSentenceTranslationEnabled());
+        REQUIRE(GetConfiguredSentenceTranslationEnabled());
+        REQUIRE_EQ(GetConfiguredAiAssistant().connect_timeout_ms, 2500);
+        REQUIRE_EQ(GetConfiguredAiAssistant().request_timeout_ms, 15000);
 
         WriteText(data_dir / L"config.toml", "[general]\ncn_en_mixed_input = true\n");
         InitImeConfig();
-        REQUIRE(!GetConfiguredSentenceTranslationEnabled());
+        REQUIRE(GetConfiguredSentenceTranslationEnabled());
 
-        WriteText(data_dir / L"config.toml", "[general]\nsentence_translation = \"true\"\n");
+        WriteText(data_dir / L"config.toml", "[general]\nsentence_translation = \"false\"\n");
         InitImeConfig();
-        REQUIRE(!GetConfiguredSentenceTranslationEnabled());
+        REQUIRE(GetConfiguredSentenceTranslationEnabled());
 
-        for (const bool enabled : {true, false, true})
+        for (const bool enabled : {false, true, false})
         {
             REQUIRE(SetConfiguredSentenceTranslationEnabled(enabled));
             REQUIRE_EQ(GetConfiguredSentenceTranslationEnabled(), enabled);
@@ -1224,6 +1229,15 @@ TEST_CASE(sentence_translation_defaults_off_and_round_trips_independently)
             const auto parsed = toml::parse(ReadText(data_dir / L"config.toml"));
             REQUIRE_EQ(parsed["general"]["sentence_translation"].value_or(!enabled), enabled);
         }
+
+        REQUIRE(SetConfiguredAiAssistantInt("connect_timeout_ms", 50));
+        REQUIRE(SetConfiguredAiAssistantInt("request_timeout_ms", 999999));
+        REQUIRE(!SetConfiguredAiAssistantInt("unknown_timeout", 1000));
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().connect_timeout_ms, 200);
+        REQUIRE_EQ(GetConfiguredAiAssistant().request_timeout_ms, 120000);
+        REQUIRE_EQ(GetConfiguredTranslation()->ai.connect_timeout_ms, 200);
+        REQUIRE_EQ(GetConfiguredTranslation()->ai.request_timeout_ms, 120000);
     }
     fs::remove_all(unique_root, ec);
 }

@@ -57,6 +57,8 @@ struct AiAssistantConfig
     std::string prompt_custom_2;
     std::string prompt_custom_3;
     std::string prompt;
+    int connect_timeout_ms = 2500;
+    int request_timeout_ms = 15000;
 };
 
 // 候选词翻译与整句翻译读取的整份配置快照（OpenAI 兼容接口）。
@@ -72,6 +74,8 @@ struct TranslationConfig
         std::string model;
         std::string prompt_id;
         std::string prompt;
+        int connect_timeout_ms = 2500;
+        int request_timeout_ms = 15000;
     } ai;
 };
 
@@ -392,3 +396,4 @@ FrequencyAdjustmentConfig GetConfiguredFrequencyAdjustment();
 bool SetConfiguredFrequencyAdjustmentString(const std::string &key, const std::string &value);
 bool SetConfiguredFrequencyAdjustmentInt(const std::string &key, int value);
 bool SetConfiguredAiAssistantString(const std::string &key, const std::string &value);
+bool SetConfiguredAiAssistantInt(const std::string &key, int value);

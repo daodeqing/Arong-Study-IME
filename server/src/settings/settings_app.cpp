@@ -428,7 +428,9 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"prompt_id", ai.prompt_id},
             {"prompt_custom_1", ai.prompt_custom_1},
             {"prompt_custom_2", ai.prompt_custom_2},
-            {"prompt_custom_3", ai.prompt_custom_3}}},
+            {"prompt_custom_3", ai.prompt_custom_3},
+            {"connect_timeout_ms", ai.connect_timeout_ms},
+            {"request_timeout_ms", ai.request_timeout_ms}}},
           {"translation", {{"provider", translation->provider}, {"target_language", translation->target_language}}},
           {"network", {{"proxy_mode", network_proxy.mode}, {"proxy_server", network_proxy.server}}},
           {"quanpin",
@@ -675,6 +677,8 @@ bool ApplyConfigUpdate(const json::object &data)
     {
         const std::string key = path.substr(13);
         const json::value &value = data.at("value");
+        if (value.is_int64())
+            return SetConfiguredAiAssistantInt(key, static_cast<int>(value.as_int64()));
         return value.is_string() && SetConfiguredAiAssistantString(key, json::value_to<std::string>(value));
     }
     if (path == "translation.provider" || path == "translation.target_language")

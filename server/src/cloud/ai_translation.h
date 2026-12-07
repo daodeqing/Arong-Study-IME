@@ -17,6 +17,8 @@ struct Config
     std::string model;
     std::string prompt_id;
     std::string prompt;
+    int connect_timeout_ms = 2500;
+    int request_timeout_ms = 15000;
 };
 
 // 候选词翻译复用 AI 辅助当前服务商的配置。运行时翻译和设置页的凭据测试都从这里取，

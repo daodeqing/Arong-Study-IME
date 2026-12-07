@@ -33,13 +33,14 @@ class Handler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, TypeError):
             pass
         self.requests_seen.append(text)
-        time.sleep(6 if text == "旧句测试" else self.delay)
+        time.sleep(0 if text == "投机测试" else (6 if text == "旧句测试" else self.delay))
         translations = {
             "你": "You.",
             "你好": "Hello.",
             "我今天很高兴": "I am very happy today.",
             "旧句测试": "Stale sentence.",
             "新句测试": "New sentence.",
+            "投机测试": "Speculative test.",
             "长译文": "a" * 800,
         }
         content = translations.get(text, "")
@@ -94,21 +95,21 @@ def main():
         env = dict(os.environ, ARONG_STUDY_IME_CONFIG_DIR=str(config),
                    HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="")
         Handler.delay = 0.25
-        subprocess.run([executable, "--sentence-output-probe", "online"], env=env, check=True, timeout=30)
+        subprocess.run([executable, "--sentence-output-probe", "online"], env=env, check=True, timeout=45)
         assert "你好" in Handler.requests_seen
         for reason in ("length", "content_filter"):
             Handler.finish_reason = reason
             subprocess.run([executable, "--sentence-output-probe", "incomplete"],
-                           env=env, check=True, timeout=30)
+                           env=env, check=True, timeout=45)
         # Explicit stop/STOP/end_turn, JSON null, and the legacy omitted field are all accepted.
         for reason in ("stop", "STOP", "end_turn", None):
             Handler.finish_reason = reason
-            subprocess.run([executable, "--sentence-output-probe", "online"], env=env, check=True, timeout=30)
+            subprocess.run([executable, "--sentence-output-probe", "online"], env=env, check=True, timeout=45)
         Handler.finish_reason = "legacy_no_reason"
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
-        subprocess.run([executable, "--sentence-output-probe", "offline"], env=env, check=True, timeout=30)
+        subprocess.run([executable, "--sentence-output-probe", "offline"], env=env, check=True, timeout=45)
         print("sentence flow passed: separate selections, retained Chinese, English sentence, pending/offline retention, "
               "Chinese confirmation, undo, stale owner protection, incomplete response rejection, empty Authorization and proxy bypass")
     finally:

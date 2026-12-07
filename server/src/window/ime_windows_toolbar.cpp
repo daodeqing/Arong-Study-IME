@@ -289,6 +289,14 @@ void ArmFloatingToolbarAutoHide()
     }
 }
 
+bool FloatingToolbarAnimationsEnabled()
+{
+    BOOL enabled = TRUE;
+    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0))
+        return true;
+    return enabled != FALSE;
+}
+
 void PollFloatingToolbarAutoHide()
 {
     if (!GetConfiguredFloatingToolbarAutoHide() || !IsWindowVisible(::global_hwnd_ftb))
@@ -309,6 +317,13 @@ void PollFloatingToolbarAutoHide()
     if (!g_ftb_auto_hide_fading && now >= g_ftb_auto_hide_deadline)
     {
         FTB_DIAG_LOGF(L"ftb auto-hide fade started delay={}s", GetConfiguredFloatingToolbarAutoHideDelay());
+        if (!FloatingToolbarAnimationsEnabled())
+        {
+            g_ftb_auto_hidden = true;
+            DisarmFloatingToolbarAutoHide();
+            HideFloatingToolbarHost();
+            return;
+        }
         g_ftb_auto_hide_fading = true;
         g_ftb_auto_hide_fade_start = now;
         SetTimer(::global_hwnd_ftb, TIMER_ID_FTB_AUTO_HIDE_FADE, kFloatingToolbarAutoHideFadeStepMs, nullptr);

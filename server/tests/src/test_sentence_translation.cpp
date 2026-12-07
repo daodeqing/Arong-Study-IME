@@ -155,3 +155,26 @@ TEST_CASE(chat_completions_accepts_null_and_case_insensitive_stop_or_end_turn)
         REQUIRE(!ChatCompletions::detail::ParseContent(rejected_json).has_value());
     }
 }
+
+TEST_CASE(sentence_translation_normalizes_cache_keys_and_counts_han_chars)
+{
+    using SentenceTranslation::detail::CountHanChars;
+    using SentenceTranslation::detail::NormalizeCacheKey;
+
+    REQUIRE_EQ(NormalizeCacheKey("  今天天气真好。 "), std::string("今天天气真好"));
+    REQUIRE_EQ(NormalizeCacheKey("\xE3\x80\x80今天天气真好 .\xE3\x80\x82\xE3\x80\x80"), std::string("今天天气真好"));
+    REQUIRE_EQ(NormalizeCacheKey("今天天气真好？"), std::string("今天天气真好？"));
+    REQUIRE_EQ(NormalizeCacheKey("今天天气真好！"), std::string("今天天气真好！"));
+    REQUIRE_EQ(NormalizeCacheKey("   "), std::string());
+
+    REQUIRE_EQ(CountHanChars(""), std::size_t{0});
+    REQUIRE_EQ(CountHanChars("hello CPU"), std::size_t{0});
+    REQUIRE_EQ(CountHanChars("你"), std::size_t{1});
+    REQUIRE_EQ(CountHanChars("你API"), std::size_t{1});
+    REQUIRE_EQ(CountHanChars("你好"), std::size_t{2});
+    REQUIRE_EQ(CountHanChars("你好CPU。"), std::size_t{2});
+
+    const AiTranslation::Config defaults{};
+    REQUIRE_EQ(defaults.connect_timeout_ms, 2500);
+    REQUIRE_EQ(defaults.request_timeout_ms, 15000);
+}
