@@ -55,3 +55,22 @@ TEST_CASE(network_proxy_picks_https_entry_from_windows_proxy_list)
     REQUIRE(FormatCurlProxyUrl("").empty());
     NetworkProxy::ApplyToCurl(nullptr);
 }
+
+TEST_CASE(network_proxy_bypasses_lan_and_single_label_hosts_unless_custom_proxy)
+{
+    NetworkProxyConfig system_mode{"system", ""};
+    NetworkProxyConfig none_mode{"none", ""};
+    NetworkProxyConfig custom_mode{"custom", "127.0.0.1:7890"};
+
+    REQUIRE(NetworkProxy::ShouldBypassProxyForUrl("http://127.0.0.1:8317/v1/models", system_mode));
+    REQUIRE(NetworkProxy::ShouldBypassProxyForUrl("http://127.0.0.1:8317/v1/models", custom_mode));
+
+    REQUIRE(NetworkProxy::ShouldBypassProxyForUrl("http://tx-sv-ecpa:8317/v1/models", system_mode));
+    REQUIRE(NetworkProxy::ShouldBypassProxyForUrl("http://192.168.1.50:8317/v1/models", system_mode));
+    REQUIRE(NetworkProxy::ShouldBypassProxyForUrl("http://tx-sv-ecpa:8317/v1/models", none_mode));
+    REQUIRE(!NetworkProxy::ShouldBypassProxyForUrl("http://tx-sv-ecpa:8317/v1/models", custom_mode));
+
+    REQUIRE(!NetworkProxy::ShouldBypassProxyForUrl("https://api.openai.com/v1/models", system_mode));
+    REQUIRE(NetworkProxy::ShouldBypassProxyForUrl("https://api.openai.com/v1/models", none_mode));
+    REQUIRE(!NetworkProxy::ShouldBypassProxyForUrl("https://api.openai.com/v1/models", custom_mode));
+}

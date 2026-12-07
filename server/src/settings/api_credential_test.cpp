@@ -1,4 +1,5 @@
 #include "api_credential_test.h"
+#include "ai/ai_provider_store.h"
 #include "ai/bearer_auth_header.h"
 #include "ai/openai_compatible_url.h"
 #include "ai/provider_utils.h"
@@ -76,9 +77,9 @@ void InitCurl()
     std::call_once(once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
-bool IsHttpEndpoint(const std::string &endpoint)
+bool IsFlexibleCustomProvider(std::string_view provider)
 {
-    return endpoint.rfind("https://", 0) == 0 || endpoint.rfind("http://", 0) == 0;
+    return !provider.empty() && (provider == "custom" || !AiAssistant::ProviderStore::IsBuiltinProvider(provider));
 }
 
 std::string ErrorDetail(const HttpResponse &response)
@@ -137,10 +138,7 @@ HttpResponse PerformJsonRequest(const std::string &endpoint, const std::string &
     if (authorization)
         headers = curl_slist_append(headers, authorization->c_str());
     curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
-    if (OpenAiCompatibleUrl::IsLoopbackUrl(endpoint))
-        curl_easy_setopt(curl, CURLOPT_PROXY, "");
-    else
-        NetworkProxy::ApplyToCurl(curl);
+    NetworkProxy::ApplyToCurl(curl, endpoint);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     if (payload)
     {
@@ -166,42 +164,32 @@ HttpResponse PerformJsonRequest(const std::string &endpoint, const std::string &
     return response;
 }
 
-// 由 Chat Completions 地址或 base URL 推出 OpenAI 兼容的 /models 地址。
-// 查询串（如 Azure 的 api-version）原样保留，只改写路径部分。
-std::string ModelListEndpoint(const std::string &endpoint)
-{
-    const std::size_t query_at = endpoint.find_first_of("?#");
-    std::string path = endpoint.substr(0, query_at);
-    const std::string query = query_at == std::string::npos ? std::string() : endpoint.substr(query_at);
-    while (!path.empty() && path.back() == '/')
-        path.pop_back();
-    const auto ends_with = [&path](std::string_view suffix) {
-        return path.size() >= suffix.size() && path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0;
-    };
-    const std::string_view suffix = "/chat/completions";
-    if (ends_with(suffix))
-        path.resize(path.size() - suffix.size());
-    if (!ends_with("/models"))
-        path += "/models";
-    return path + query;
-}
-
 ApiCredentialTest::Result TestChat(const ApiCredentialTest::Request &request, const std::function<bool()> &is_cancelled)
 {
     const std::string token = Value(request, "token");
     const std::string provider = Value(request, "provider");
     const bool local = provider == "local";
+    const bool flexible_custom = IsFlexibleCustomProvider(provider);
     const std::string configured_endpoint = Value(request, "endpoint");
     const std::string endpoint =
-        local ? OpenAiCompatibleUrl::ChatCompletionsEndpoint(configured_endpoint) : configured_endpoint;
+        configured_endpoint.empty() ? std::string{} : OpenAiCompatibleUrl::ChatCompletionsEndpoint(configured_endpoint);
     const std::string model = Value(request, "model");
     if (HasHeaderControlChars(token) || HasHeaderControlChars(endpoint))
         return {false, "API Key 或接口地址包含非法换行或控制字符。"};
-    if (!local && !CloudTranslation::IsUsableSecret(token))
+    if (local || flexible_custom)
+    {
+        if (!token.empty() && !CloudTranslation::IsUsableSecret(token))
+            return {false, "API Key 格式无效，请检查是否填写了占位符。"};
+    }
+    else if (!CloudTranslation::IsUsableSecret(token))
+    {
         return {false, "请先填写有效的 API Key。"};
-    if ((local ? !OpenAiCompatibleUrl::IsLoopbackUrl(endpoint) : !IsHttpEndpoint(endpoint)) || model.empty())
-        return {false, local ? "本地模型地址必须使用 localhost、127.0.0.1 或 ::1，并填写模型名。"
-                             : "请填写有效的 HTTPS 接口地址和模型名。"};
+    }
+    if ((local ? !OpenAiCompatibleUrl::IsLoopbackUrl(endpoint) : !OpenAiCompatibleUrl::IsHttpUrl(endpoint)) ||
+        model.empty())
+        return {false, local ? "本地模型地址必须使用 localhost、127.0.0.1 或 "
+                               "::1，并填写模型名；如需局域网或自定义主机，请切换到 Custom 或新增自定义 API。"
+                             : "请填写有效的 HTTP/HTTPS 接口地址和模型名。"};
     const std::string payload =
         local ? AiTranslation::detail::BuildRequestBody({"local", endpoint, token, model}, {"测试"}, "zh", "en").dump()
               : ApiCredentialTest::detail::BuildChatProbeRequestBody(provider, model, endpoint).dump();
@@ -250,18 +238,28 @@ ModelListResult FetchModels(const Request &request, std::function<bool()> is_can
     if (request.service != "ai.assistant")
         return {false, "不支持的模型列表类型。", {}};
     const std::string token = Value(request, "token");
-    const bool local = Value(request, "provider") == "local";
+    const std::string provider = Value(request, "provider");
+    const bool local = provider == "local";
+    const bool flexible_custom = IsFlexibleCustomProvider(provider);
     const std::string configured_endpoint = Value(request, "endpoint");
     const std::string endpoint =
-        local ? OpenAiCompatibleUrl::ModelsEndpoint(configured_endpoint) : ModelListEndpoint(configured_endpoint);
+        configured_endpoint.empty() ? std::string{} : OpenAiCompatibleUrl::ModelsEndpoint(configured_endpoint);
     if (HasHeaderControlChars(token) || HasHeaderControlChars(endpoint))
         return {false, "API Key 或接口地址包含非法换行或控制字符。", {}};
-    if (!local && !CloudTranslation::IsUsableSecret(token))
+    if (local || flexible_custom)
+    {
+        if (!token.empty() && !CloudTranslation::IsUsableSecret(token))
+            return {false, "API Key 格式无效，请检查是否填写了占位符。", {}};
+    }
+    else if (!CloudTranslation::IsUsableSecret(token))
+    {
         return {false, "请先填写有效的 API Key。", {}};
-    if (local ? !OpenAiCompatibleUrl::IsLoopbackUrl(endpoint) : !IsHttpEndpoint(endpoint))
+    }
+    if (local ? !OpenAiCompatibleUrl::IsLoopbackUrl(endpoint) : !OpenAiCompatibleUrl::IsHttpUrl(endpoint))
         return {false,
-                local ? "本地模型地址必须指向 localhost、127.0.0.1 或 ::1。"
-                      : "请先填写以 http:// 或 https:// 开头的接口地址。",
+                local ? "本地模型地址必须指向 localhost、127.0.0.1 或 ::1；如需局域网或自定义主机，请切换到 Custom "
+                        "或新增自定义 API。"
+                      : "请先填写以 http:// 或 https:// 开头的有效接口地址。",
                 {}};
 
     const HttpResponse response = PerformJsonRequest(endpoint, token, nullptr, is_cancelled, kMaxModelListBytes);
