@@ -314,19 +314,16 @@ TEST_CASE(shipped_fresh_install_defaults_do_not_flip_upgraded_users)
     std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
     REQUIRE(static_cast<bool>(input));
     const std::string installed((std::istreambuf_iterator<char>(input)), {});
-    const std::string previous_defaults = "[general]\ncn_en_mixed_input = false\ncandidate_translations = true\n"
+    const std::string previous_defaults = "[general]\ncandidate_translations = true\n"
                                           "[input]\ndefault_ime_mode = \"english\"\n"
                                           "[appearance]\ncandidate_window_layout = \"vertical\"\n"
-                                          "candidate_skin = \"graphite\"\n"
-                                          "[translation]\ntarget_language = \"ja\"\n";
+                                          "candidate_skin = \"graphite\"\n";
 
     const auto upgraded = toml::parse(MergeConfigIntoTemplate(installed, previous_defaults, previous_defaults));
-    REQUIRE(!upgraded["general"]["cn_en_mixed_input"].value_or(true));
     REQUIRE(upgraded["general"]["candidate_translations"].value_or(false));
     REQUIRE_EQ(upgraded["input"]["default_ime_mode"].value_or(std::string()), std::string("english"));
     REQUIRE_EQ(upgraded["appearance"]["candidate_window_layout"].value_or(std::string()), std::string("vertical"));
     REQUIRE_EQ(upgraded["appearance"]["candidate_skin"].value_or(std::string()), std::string("graphite"));
-    REQUIRE_EQ(upgraded["translation"]["target_language"].value_or(std::string()), std::string("ja"));
 
     // 新装用户拿到的是模板本身。
     const auto fresh = toml::parse(installed);

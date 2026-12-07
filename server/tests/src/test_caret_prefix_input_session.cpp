@@ -248,7 +248,7 @@ TEST_CASE(PrefixCandidatesRefreshAfterResetCache)
     std::filesystem::remove_all(directory);
 }
 
-// pending_suffix 保留原始大小写：光标处插入的大写字母原样留在后缀里。
+// pending_suffix 保留原始大小写：中文拼音状态下忽略大写按键、光标处可插入小写字母，且混合大小写序列的待转后缀原样保留。
 TEST_CASE(CaretPrefixSuffixKeepsTheTypedCasing)
 {
     const auto directory = CreateCaretPrefixFixture();
@@ -258,9 +258,15 @@ TEST_CASE(CaretPrefixSuffixKeepsTheTypedCasing)
         metasequoia::InputSession session(SchemeType::Quanpin, 0, true, true, paths);
         TypeText(session, "ni'hao");
         session.handle_command(metasequoia::Command::MoveHome);
-        REQUIRE(session.handle_character('H').handled);
-        REQUIRE_EQ(session.editing_text(), std::string("Hni'hao"));
+        REQUIRE(!session.handle_character('H').handled);
+        REQUIRE(session.handle_character('w').handled);
+        REQUIRE_EQ(session.editing_text(), std::string("wni'hao"));
         REQUIRE_EQ(session.caret_position(), std::size_t{1});
+
+        session.set_pinyin_sequence("hni'hao");
+        session.set_pinyin_sequence_with_cases("Hni'hao");
+        session.recompute_candidates();
+        REQUIRE_EQ(session.editing_text(), std::string("Hni'hao"));
 
         session.set_caret(0);
         session.recompute_candidates();
