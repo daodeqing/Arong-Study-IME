@@ -3,11 +3,16 @@
 #include "config/ime_config.h"
 #include "defines/globals.h"
 #include "global/globals.h"
+#include "log/candidate_diag_log.h"
 #include "log/ftb_diag_log.h"
 #include "window/candidate_presenter.h"
 #include "window/floating_toolbar_presenter.h"
 #include "window/ime_windows.h"
 #include "window/tray_menu_presenter.h"
+
+#include <dwmapi.h>
+
+#pragma comment(lib, "dwmapi.lib")
 
 namespace
 {
@@ -45,14 +50,157 @@ bool AreSmallWindowPresentersBound()
            FloatingToolbarPresenter::Instance().IsBound();
 }
 
-void PinHostTopmost(HWND hwnd)
+bool IsWindowTopmost(HWND hwnd)
+{
+    return hwnd != nullptr && (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+}
+
+bool IsHostCloaked(HWND hwnd)
+{
+    DWORD cloaked = 0;
+    return hwnd != nullptr && SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+           cloaked != 0;
+}
+
+void SetHostCloakRaw(HWND hwnd, bool cloaked)
 {
     if (!hwnd)
     {
         return;
     }
+    BOOL value = cloaked ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &value, sizeof(value));
+}
+
+bool IsWindowAboveInZOrder(HWND candidate, HWND reference)
+{
+    if (!candidate || !reference || candidate == reference || !IsWindow(reference))
+    {
+        return false;
+    }
+    HWND current = GetWindow(candidate, GW_HWNDNEXT);
+    for (int steps = 0; current && steps < 2048; ++steps)
+    {
+        if (current == reference)
+        {
+            return true;
+        }
+        current = GetWindow(current, GW_HWNDNEXT);
+    }
+    return false;
+}
+
+bool RaiseAboveWindowInNormalBand(HWND hwnd, HWND reference)
+{
     constexpr UINT flag = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flag);
+    HWND insertAfter = HWND_TOP;
+    if (reference && reference != hwnd)
+    {
+        const HWND prev = GetWindow(reference, GW_HWNDPREV);
+        if (prev && prev != hwnd)
+        {
+            insertAfter = prev;
+        }
+    }
+    SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0, flag);
+    if (reference && reference != hwnd && !IsWindowAboveInZOrder(hwnd, reference) && insertAfter != HWND_TOP)
+    {
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flag);
+    }
+    return reference ? IsWindowAboveInZOrder(hwnd, reference) : true;
+}
+
+void PinHostTopmost(HWND hwnd, const wchar_t *reason = nullptr)
+{
+    if (!hwnd)
+    {
+        return;
+    }
+    static bool candidateHiddenTopmostStrippedOnShow = false;
+    const bool wasTopmost = IsWindowTopmost(hwnd);
+    constexpr UINT flag = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+    SetLastError(0);
+    const BOOL ok1 = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flag);
+    const DWORD gle1 = GetLastError();
+    const bool afterSwpTopmost = IsWindowTopmost(hwnd);
+    bool triedHidden = false;
+    bool hiddenTopmost = false;
+    bool afterShowTopmost = afterSwpTopmost;
+    if (!afterSwpTopmost)
+    {
+        const bool wasVisible = IsWindowVisible(hwnd) != FALSE;
+        const bool wasCloaked = IsHostCloaked(hwnd);
+        if (!wasVisible || wasCloaked || hwnd != ::global_hwnd || !candidateHiddenTopmostStrippedOnShow)
+        {
+            triedHidden = true;
+            if (wasVisible)
+            {
+                if (!wasCloaked)
+                {
+                    SetHostCloakRaw(hwnd, true);
+                }
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flag);
+            hiddenTopmost = IsWindowTopmost(hwnd);
+            if (!hiddenTopmost)
+            {
+                const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOPMOST);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flag | SWP_FRAMECHANGED);
+                hiddenTopmost = IsWindowTopmost(hwnd);
+            }
+            if (wasVisible)
+            {
+                ShowWindow(hwnd, SW_SHOWNA);
+                if (!wasCloaked)
+                {
+                    SetHostCloakRaw(hwnd, false);
+                }
+            }
+            afterShowTopmost = IsWindowTopmost(hwnd);
+            if (hwnd == ::global_hwnd && hiddenTopmost && !afterShowTopmost)
+            {
+                candidateHiddenTopmostStrippedOnShow = true;
+            }
+        }
+    }
+    const bool isTopmost = IsWindowTopmost(hwnd);
+    if (hwnd == ::global_hwnd && isTopmost)
+    {
+        candidateHiddenTopmostStrippedOnShow = false;
+    }
+    const bool logCandidateTopmost =
+        hwnd == ::global_hwnd && (!isTopmost || !wasTopmost) && ::DiagnosticLog::IsEnabled();
+    HWND fg = nullptr;
+    bool fgTopmost = false;
+    bool fallbackTop = false;
+    bool aboveFg = false;
+    if (!isTopmost || logCandidateTopmost)
+    {
+        fg = GetForegroundWindow();
+        fgTopmost = fg != nullptr && IsWindowTopmost(fg);
+        if (!isTopmost)
+        {
+            // External policy or anti-cheat drivers can strip WS_EX_TOPMOST from unsigned
+            // overlay windows. Raise above the foreground window in the normal band without
+            // stealing focus.
+            RaiseAboveWindowInNormalBand(hwnd, fg);
+            fallbackTop = true;
+        }
+        if (logCandidateTopmost)
+        {
+            aboveFg = fg != nullptr && IsWindowAboveInZOrder(hwnd, fg);
+        }
+    }
+    if (logCandidateTopmost)
+    {
+        CAND_DIAG_LOGF(L"candidate-topmost reason={} was_topmost={} ok={} gle={} after_swp={} tried_hidden={} "
+                       L"hidden_top={} after_show={} is_topmost={} fallback_top={} fg={:#x} fg_topmost={} above_fg={}",
+                       reason ? reason : L"", wasTopmost, ok1 != FALSE, gle1, afterSwpTopmost, triedHidden,
+                       hiddenTopmost, afterShowTopmost, isTopmost, fallbackTop, reinterpret_cast<uintptr_t>(fg),
+                       fgTopmost, aboveFg);
+    }
 }
 
 void ApplySmallWindowTopmostStep(SmallWindowTopmostStep step)
@@ -63,7 +211,7 @@ void ApplySmallWindowTopmostStep(SmallWindowTopmostStep step)
     switch (step)
     {
     case SmallWindowTopmostStep::Candidate:
-        PinHostTopmost(::global_hwnd);
+        PinHostTopmost(::global_hwnd, L"staggered-step");
         if (CandidatePresenter::Instance().IsBound() && ::is_global_wnd_cand_shown && ::global_hwnd)
         {
             CandidatePresenter::Instance().Present();
@@ -206,25 +354,27 @@ void RenderFloatingToolbarState()
 bool EnsureSmallWindowsTopmost(const wchar_t *reason)
 {
     smallWindowTopmostRequested = true;
-    if (!AreSmallWindowPresentersBound())
+    // Always pin the candidate host immediately rather than waiting for the 1000ms
+    // staggered timer or gating on toolbar/menu presenter binding.
+    if (::global_hwnd && CandidatePresenter::Instance().IsBound())
     {
-        return false;
-    }
-
-    if (smallWindowTopmostApplied)
-    {
-        // Other topmost windows (for example Windows Search) can enter the band
-        // after our staggered sequence has completed. Reassert the candidate host
-        // once the staggered gate is open, and keep an open tray menu above it.
-        PinHostTopmost(::global_hwnd);
+        PinHostTopmost(::global_hwnd, reason);
         if (IsTrayMenuOpenToUser())
         {
             RaiseTrayMenuAboveSmallWindows(L"after-candidate-reassert");
         }
+    }
+    if (!AreSmallWindowPresentersBound())
+    {
+        return ::global_hwnd != nullptr && IsWindowTopmost(::global_hwnd);
+    }
+
+    if (smallWindowTopmostApplied)
+    {
         return true;
     }
     TryApplyPendingLazyTopmost(reason);
-    return smallWindowTopmostApplied;
+    return smallWindowTopmostApplied || (::global_hwnd != nullptr && IsWindowTopmost(::global_hwnd));
 }
 
 bool AreSmallWindowsTopmostApplied()

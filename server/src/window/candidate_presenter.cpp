@@ -156,6 +156,9 @@ struct CandidatePresenter::Impl
     bool contextSubmenuOpen = false;
     bool hostExpandedForMenu = false;
     size_t contextMenuPageIndex = 0;
+    bool lastBeginDrawOk = false;
+    HRESULT lastEndDrawHr = S_OK;
+    HRESULT lastPresentHr = S_OK;
 };
 
 CandidatePresenter::CandidatePresenter() = default;
@@ -897,11 +900,19 @@ void CandidatePresenter::PlaceAndShow(POINT caret, float widthDip, float heightD
     const int firstX = onScreen && x > current.left ? current.left : x;
     const int firstY = onScreen && y > current.top ? current.top : y;
     EnsureSmallWindowsTopmost(L"place-candidate");
+    const bool hasTopmostBeforePlace = (GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
     // WM_SIZE from this resize would present the frame once more right before
     // the explicit Present below; let it only resize the swap chain.
     placingHost_ = true;
-    SetWindowPos(hwnd_, nullptr, firstX, firstY, hostWidthPx, hostHeightPx,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (!hasTopmostBeforePlace)
+    {
+        SetWindowPos(hwnd_, HWND_TOPMOST, firstX, firstY, hostWidthPx, hostHeightPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    else
+    {
+        SetWindowPos(hwnd_, nullptr, firstX, firstY, hostWidthPx, hostHeightPx,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
     placingHost_ = false;
     impl_->resources.EnsureForComposition(hwnd_);
     Present();
@@ -914,16 +925,69 @@ void CandidatePresenter::PlaceAndShow(POINT caret, float widthDip, float heightD
         SetWindowPos(hwnd_, nullptr, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
     }
     SetCandidateHostCloaked(false);
-    // Acceptance trace for the RDP candidate-scale fix: which scale authority
-    // won, and the system's own (potentially diverging) DPI values. Coordinates
-    // and DPI only — never user input, per the diagnostic logging red lines.
-    CAND_DIAG_LOGF(
-        L"candidate-d2d place source={} scale={:.3f} hwnd_dpi={} system_dpi={} remote={} caret=({},{}) "
-        L"size_px=({},{}) host=({},{}) first=({},{}) on_screen={} card_px=({},{} {}w) monitor=({},{})-({},{})",
-        scaleSource == CandidateScaleSource::RdpForeground ? L"rdp-foreground" : L"monitor", scale,
-        GetDpiForWindow(hwnd_), GetDpiForSystem(), GetSystemMetrics(SM_REMOTESESSION) ? 1 : 0, caret.x, caret.y,
-        hostWidthPx, hostHeightPx, x, y, firstX, firstY, onScreen, x + cardLeftPx, y + cardTopPx, cardWidthPx,
-        monitor.left, monitor.top, monitor.right, monitor.bottom);
+    bool hasTopmostAfterUncloak = (GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (!hasTopmostAfterUncloak)
+    {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+        hasTopmostAfterUncloak = (GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        if (!hasTopmostAfterUncloak)
+        {
+            const HWND fg = GetForegroundWindow();
+            HWND insertAfter = HWND_TOP;
+            if (fg && fg != hwnd_)
+            {
+                const HWND prev = GetWindow(fg, GW_HWNDPREV);
+                if (prev && prev != hwnd_)
+                {
+                    insertAfter = prev;
+                }
+            }
+            SetWindowPos(hwnd_, insertAfter, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+        }
+    }
+    if (IsTrayMenuOpenToUser())
+    {
+        RaiseTrayMenuAboveSmallWindows(L"after-place-candidate");
+    }
+    if (::DiagnosticLog::IsEnabled())
+    {
+        const HWND fg = GetForegroundWindow();
+        const LONG_PTR fgEx = fg ? GetWindowLongPtrW(fg, GWL_EXSTYLE) : 0;
+        const bool fgTopmost = (fgEx & WS_EX_TOPMOST) != 0;
+        bool aboveFg = false;
+        if (fg && fg != hwnd_ && IsWindow(fg))
+        {
+            HWND next = GetWindow(hwnd_, GW_HWNDNEXT);
+            for (int steps = 0; next && steps < 2048; ++steps)
+            {
+                if (next == fg)
+                {
+                    aboveFg = true;
+                    break;
+                }
+                next = GetWindow(next, GW_HWNDNEXT);
+            }
+        }
+        const auto hostStyle =
+            static_cast<unsigned long long>(static_cast<ULONG_PTR>(GetWindowLongPtrW(hwnd_, GWL_STYLE)));
+        const auto hostExStyle =
+            static_cast<unsigned long long>(static_cast<ULONG_PTR>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE)));
+        // Acceptance trace for the RDP candidate-scale fix: which scale authority
+        // won, and the system's own (potentially diverging) DPI values. Coordinates
+        // and DPI only — never user input, per the diagnostic logging red lines.
+        CAND_DIAG_LOGF(L"candidate-d2d place source={} scale={:.3f} hwnd_dpi={} system_dpi={} remote={} caret=({},{}) "
+                       L"size_px=({},{}) host=({},{}) first=({},{}) on_screen={} ex_topmost={} card_px=({},{} {}w) "
+                       L"monitor=({},{})-({},{}) style={:#x} ex_style={:#x} fg={:#x} fg_topmost={} above_fg={} "
+                       L"drew={} end_hr={:#x} pres_hr={:#x} comp={} backdrop={}",
+                       scaleSource == CandidateScaleSource::RdpForeground ? L"rdp-foreground" : L"monitor", scale,
+                       GetDpiForWindow(hwnd_), GetDpiForSystem(), GetSystemMetrics(SM_REMOTESESSION) ? 1 : 0, caret.x,
+                       caret.y, hostWidthPx, hostHeightPx, x, y, firstX, firstY, onScreen, hasTopmostAfterUncloak,
+                       x + cardLeftPx, y + cardTopPx, cardWidthPx, monitor.left, monitor.top, monitor.right,
+                       monitor.bottom, hostStyle, hostExStyle, reinterpret_cast<uintptr_t>(fg), fgTopmost, aboveFg,
+                       impl_->lastBeginDrawOk, static_cast<unsigned>(impl_->lastEndDrawHr),
+                       static_cast<unsigned>(impl_->lastPresentHr), impl_->resources.UsesComposition(),
+                       impl_->resources.UsesBackdropComposition());
+    }
 }
 
 void CandidatePresenter::ShowFromGlobalState()
@@ -1189,10 +1253,14 @@ void CandidatePresenter::Present()
     impl_->resources.Resize(width, height);
     // Samples the animation clock for this frame and starts the next-frame deadline over.
     impl_->resources.BeginFrame();
+    impl_->lastBeginDrawOk = false;
+    impl_->lastEndDrawHr = E_FAIL;
+    impl_->lastPresentHr = E_FAIL;
     if (!impl_->resources.BeginDraw())
     {
         return;
     }
+    impl_->lastBeginDrawOk = true;
     ID2D1RenderTarget *target = impl_->resources.GetRenderTarget();
     target->Clear(D2D1::ColorF(0, 0.0f));
     if (msimeui::Scene *scene = impl_->window->GetScene())
@@ -1217,12 +1285,17 @@ void CandidatePresenter::Present()
         impl_->resources.SetBackdrop(impl_->card->GetBounds(), backdropRadiusDip_);
     }
     const HRESULT hr = impl_->resources.EndDraw();
+    impl_->lastEndDrawHr = hr;
     if (hr == D2DERR_RECREATE_TARGET)
     {
         impl_->resources.DiscardTarget();
         return;
     }
-    impl_->resources.Present();
+    impl_->lastPresentHr = impl_->resources.Present();
+    if (impl_->lastPresentHr == DXGI_ERROR_DEVICE_REMOVED || impl_->lastPresentHr == DXGI_ERROR_DEVICE_RESET)
+    {
+        impl_->resources.DiscardTarget();
+    }
 }
 
 void CandidatePresenter::PresentEmptyFrame()

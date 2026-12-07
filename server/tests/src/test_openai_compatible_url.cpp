@@ -38,3 +38,29 @@ TEST_CASE(OpenAiCompatibleProviderRequiresLoopbackAndOmitsEmptyAuthorization)
     REQUIRE(authorization.has_value());
     REQUIRE_EQ(*authorization, std::string("Authorization: Bearer local-secret"));
 }
+
+TEST_CASE(OpenAiCompatibleUrlAcceptsCustomHttpHostsAndClassifiesDirectLocal)
+{
+    const std::string base = "http://tx-sv-ecpa:8317/v1";
+    REQUIRE(OpenAiCompatibleUrl::IsHttpUrl(base));
+    REQUIRE_EQ(OpenAiCompatibleUrl::ChatCompletionsEndpoint(base),
+               std::string("http://tx-sv-ecpa:8317/v1/chat/completions"));
+    REQUIRE_EQ(OpenAiCompatibleUrl::ModelsEndpoint(base), std::string("http://tx-sv-ecpa:8317/v1/models"));
+    REQUIRE(!OpenAiCompatibleUrl::IsLoopbackUrl(base));
+    REQUIRE(OpenAiCompatibleUrl::IsDirectLocalUrl(base));
+
+    REQUIRE(OpenAiCompatibleUrl::IsHttpUrl("https://api.example.com/v1"));
+    REQUIRE(!OpenAiCompatibleUrl::IsDirectLocalUrl("https://api.example.com/v1"));
+    REQUIRE(!OpenAiCompatibleUrl::IsDirectLocalUrl("http://192.168.1.1.example.com/v1"));
+    REQUIRE(OpenAiCompatibleUrl::IsDirectLocalUrl("http://192.168.1.50:8317/v1"));
+    REQUIRE(OpenAiCompatibleUrl::IsDirectLocalUrl("http://10.0.0.8:8080/v1"));
+    REQUIRE(OpenAiCompatibleUrl::IsDirectLocalUrl("http://100.88.1.2:8317/v1"));
+    REQUIRE(OpenAiCompatibleUrl::IsDirectLocalUrl("http://my-box.ts.net:8317/v1"));
+    REQUIRE(OpenAiCompatibleUrl::IsDirectLocalUrl("http://ollama.local:11434/v1"));
+
+    REQUIRE(!OpenAiCompatibleUrl::IsHttpUrl("ftp://tx-sv-ecpa:8317/v1"));
+    REQUIRE(!OpenAiCompatibleUrl::IsHttpUrl("http://tx-sv-ecpa:99999/v1"));
+    REQUIRE(!OpenAiCompatibleUrl::IsHttpUrl("http://user:pass@tx-sv-ecpa:8317/v1"));
+    REQUIRE(!OpenAiCompatibleUrl::IsHttpUrl("http://tx-sv-ecpa:8317/v1\r\nX: 1"));
+    REQUIRE(!OpenAiCompatibleUrl::IsHttpUrl("http:///v1"));
+}

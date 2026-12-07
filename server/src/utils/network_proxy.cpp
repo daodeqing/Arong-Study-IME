@@ -1,5 +1,6 @@
 #include "utils/network_proxy.h"
 
+#include "ai/openai_compatible_url.h"
 #include "config/ime_config.h"
 
 #include <cwctype>
@@ -139,6 +140,17 @@ HINTERNET OpenWinHttpSession(const wchar_t *user_agent)
                        0);
 }
 
+bool ShouldBypassProxyForUrl(const std::string &endpoint, const NetworkProxyConfig &config)
+{
+    if (OpenAiCompatibleUrl::IsLoopbackUrl(endpoint))
+        return true;
+    if (config.mode == "none")
+        return true;
+    if (config.mode != "custom" && OpenAiCompatibleUrl::IsDirectLocalUrl(endpoint))
+        return true;
+    return false;
+}
+
 void ApplyToCurl(CURL *curl)
 {
     if (curl == nullptr)
@@ -159,6 +171,20 @@ void ApplyToCurl(CURL *curl)
         return; // 系统没设静态代理：保持 libcurl 默认（直连，或沿用环境变量）。
     const std::string url = FormatCurlProxyUrl(server);
     curl_easy_setopt(curl, CURLOPT_PROXY, url.c_str());
+}
+
+void ApplyToCurl(CURL *curl, const std::string &endpoint)
+{
+    if (curl == nullptr)
+        return;
+    const NetworkProxyConfig config = GetConfiguredNetworkProxy();
+    if (ShouldBypassProxyForUrl(endpoint, config))
+    {
+        curl_easy_setopt(curl, CURLOPT_NOPROXY, kCurlNoProxy);
+        curl_easy_setopt(curl, CURLOPT_PROXY, "");
+        return;
+    }
+    ApplyToCurl(curl);
 }
 
 } // namespace NetworkProxy

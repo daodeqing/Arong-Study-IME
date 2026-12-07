@@ -1,5 +1,6 @@
 #include "ai_translation.h"
 
+#include "ai/ai_provider_store.h"
 #include "ai/chat_completions.h"
 #include "ai/chat_request_params.h"
 #include "ai/openai_compatible_url.h"
@@ -157,6 +158,14 @@ std::vector<std::string> ParseTranslations(const std::string &content, size_t ex
 }
 } // namespace
 
+namespace
+{
+bool IsFlexibleCustomProvider(std::string_view provider)
+{
+    return !provider.empty() && (provider == "custom" || !AiAssistant::ProviderStore::IsBuiltinProvider(provider));
+}
+} // namespace
+
 namespace AiTranslation
 {
 std::vector<std::string> ParseTranslations(const std::string &content, size_t expected)
@@ -166,9 +175,9 @@ std::vector<std::string> ParseTranslations(const std::string &content, size_t ex
 
 Config FromConfiguredTranslation(const TranslationConfig &config)
 {
-    const std::string endpoint = config.ai.provider == "local"
-                                     ? OpenAiCompatibleUrl::ChatCompletionsEndpoint(config.ai.endpoint)
-                                     : CloudTranslation::TrimSecret(config.ai.endpoint);
+    const std::string raw_endpoint = CloudTranslation::TrimSecret(config.ai.endpoint);
+    const std::string endpoint =
+        raw_endpoint.empty() ? std::string{} : OpenAiCompatibleUrl::ChatCompletionsEndpoint(raw_endpoint);
     return {config.ai.provider,
             endpoint,
             CloudTranslation::TrimSecret(config.ai.token),
@@ -184,8 +193,11 @@ bool IsUsableConfig(const Config &config)
     if (config.provider == "local")
         return OpenAiCompatibleUrl::IsLoopbackUrl(config.endpoint) && !config.model.empty() &&
                (config.token.empty() || CloudTranslation::IsUsableSecret(config.token));
+    if (IsFlexibleCustomProvider(config.provider))
+        return OpenAiCompatibleUrl::IsHttpUrl(config.endpoint) && !config.model.empty() &&
+               (config.token.empty() || CloudTranslation::IsUsableSecret(config.token));
     return CloudTranslation::IsUsableSecret(config.token) && !config.model.empty() &&
-           (config.endpoint.rfind("https://", 0) == 0 || config.endpoint.rfind("http://", 0) == 0);
+           OpenAiCompatibleUrl::IsHttpUrl(config.endpoint);
 }
 
 namespace detail
