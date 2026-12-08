@@ -103,16 +103,24 @@ if pkg-config --exists Fcitx5Core 2>/dev/null; then
   build_addon="ON"
 fi
 
+build_app="OFF"
+if pkg-config --exists Qt6Widgets 2>/dev/null || [[ -f /usr/lib/cmake/Qt6Widgets/Qt6WidgetsConfig.cmake ]]; then
+  build_app="ON"
+fi
+
 cmake -S omarchy -B omarchy/build-remote -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
   -DARONG_BUILD_ADDON="$build_addon" \
   -DARONG_BUILD_CTL=ON \
+  -DARONG_BUILD_APP="$build_app" \
   -DBUILD_TESTING=ON \
   -DARONG_ENABLE_SANITIZERS=ON \
   -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
 cmake --build omarchy/build-remote --parallel
-ctest --test-dir omarchy/build-remote --output-on-failure --no-tests=error
-ARONG_STUDYCTL="$PWD/omarchy/build-remote/arong-studyctl" bash omarchy/tests/test_ctl_cli.sh
+QT_QPA_PLATFORM=offscreen ctest --test-dir omarchy/build-remote --output-on-failure --no-tests=error
+ARONG_STUDYCTL="$PWD/omarchy/build-remote/arong-studyctl" \
+ARONG_STUDY_APP="$PWD/omarchy/build-remote/arong-study-app" \
+  bash omarchy/tests/test_ctl_cli.sh
 
 if [[ "$SKIP_BENCH" == false ]] && [[ -f engine/CMakeLists.txt ]]; then
   if cmake -S engine -B engine/build-remote -G Ninja \

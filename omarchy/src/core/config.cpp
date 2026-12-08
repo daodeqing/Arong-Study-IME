@@ -592,6 +592,9 @@ bool IsUsableSecret(std::string_view token) {
 }
 
 bool IsUsableApiConfig(const Config &config) {
+    if (openai_url::HasControlChars(config.endpoint)) {
+        return false;
+    }
     const std::string endpoint = openai_url::ChatCompletionsEndpoint(config.endpoint);
     if (!openai_url::IsHttpOrHttpsUrl(endpoint)) {
         return false;
@@ -599,10 +602,16 @@ bool IsUsableApiConfig(const Config &config) {
     if (Trim(config.model).empty()) {
         return false;
     }
-    if (openai_url::IsLoopbackUrl(endpoint)) {
-        return true;
+    const std::string api_key = ResolveApiKey(config);
+    if (openai_url::HasControlChars(api_key)) {
+        return false;
     }
-    return IsUsableSecret(ResolveApiKey(config));
+    const std::string provider = ToLower(Trim(config.provider));
+    const bool optional_key = openai_url::IsDirectLocalUrl(endpoint) || provider == "custom";
+    if (optional_key) {
+        return api_key.empty() || IsUsableSecret(api_key);
+    }
+    return IsUsableSecret(api_key);
 }
 
 } // namespace arong_study

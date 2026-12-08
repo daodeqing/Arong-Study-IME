@@ -32,10 +32,10 @@ sudo pacman -U fcitx5-arong-study-*-x86_64.pkg.tar.zst
 arong-studyctl --enable
 ```
 
-4. 配置 OpenAI 兼容翻译接口并检查环境健康度：
+4. 打开图形设置应用（应用启动器搜索「阿龍学习输入法」、状态栏面板点击「打开设置应用」，或终端运行 `arong-study-app` / `arong-studyctl --app`），输入接口网址与密钥即可拉取并选择模型、测试连通性并保存配置：
 
 ```bash
-arong-studyctl --config
+arong-study-app        # 启动图形设置窗口（也可通过终端向导：arong-studyctl --config）
 arong-studyctl --doctor
 ```
 
@@ -78,8 +78,10 @@ arong-studyctl --enable --plugin-dir "$plugin_dir"
 | `arong-studyctl --enable` | 原子备份 `~/.config/fcitx5/{config,profile}` 到 `~/.local/state/community.arong-study-ime/backups/<时间戳>/`，将 `arongstudy` 加入当前 Fcitx5 输入法组，写入 `0600` 权限默认配置 `~/.config/arong-study-ime/config.toml`，并自动执行 `arong-studyctl copies the package plugin into ~/.config/omarchy/plugins and rescans it` |
 | `arong-studyctl --disable` | 停用 Omarchy 插件并从当前 Fcitx5 组移除 `arongstudy`（保留用户配置与历史备份） |
 | `arong-studyctl --rollback` | 原子恢复最近一次 Fcitx5 配置备份 |
+| `arong-studyctl --app` | 打开原生 Qt6 桌面设置应用（支持输入网址、密钥、获取/搜索/选择模型、测试连通性与热重载） |
 | `arong-studyctl --config` | 交互式配置 Base URL、API Key、Model、翻译场景（`daily`/`casual`/`academic`/`creative`）和双拼方案，以 `0600` 权限原子落盘并通过 D-Bus 热重载 |
-| `arong-studyctl --test-api` | 测试 `/v1/chat/completions` 连通性与响应延迟（不打印密钥） |
+| `arong-studyctl --list-models` | 请求 `/models` 接口列出当前配置（或 `--endpoint` 指定地址）的可用模型（支持 `--json`） |
+| `arong-studyctl --test-api` | 测试 `/chat/completions` 连通性与响应延迟（支持 `--endpoint`/`--model` 覆盖，不打印密钥） |
 | `arong-studyctl --doctor` | 全面诊断 `omarchy-fcitx5.service`、Fcitx5 D-Bus、`arongstudy` 注册状态、`libime` 词库、`cet.bin` 完整性、Wayland/XWayland 环境变量、Chromium/Electron 参数与配置权限 |
 | `arong-studyctl --status` | 输出当前状态 JSON |
 | `arong-studyctl --toggle` | 切换 Fcitx5 输入法激活状态 |
@@ -123,19 +125,20 @@ arong-studyctl --enable --plugin-dir "$plugin_dir"
 
 ## 从源码构建与云端 CI
 
-### Arch Linux 完整构建（含 Fcitx5 插件、CLI、CET 词典与单元测试）
+### Arch Linux 完整构建（含 Fcitx5 插件、CLI、Qt6 设置应用、CET 词典与单元测试）
 
 ```bash
-sudo pacman -S --needed cmake ninja extra-cmake-modules fcitx5 libime boost curl nlohmann-json python systemd-libs
+sudo pacman -S --needed cmake ninja extra-cmake-modules fcitx5 libime boost curl nlohmann-json python systemd-libs qt6-base hicolor-icon-theme
 cmake -S omarchy -B omarchy/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=/usr \
   -DARONG_BUILD_ADDON=ON \
   -DARONG_BUILD_CTL=ON \
+  -DARONG_BUILD_APP=ON \
   -DBUILD_TESTING=ON \
   -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
 cmake --build omarchy/build --parallel
-ctest --test-dir omarchy/build --output-on-failure
+QT_QPA_PLATFORM=offscreen ctest --test-dir omarchy/build --output-on-failure
 ```
 
 ### Ubuntu / CI 无 Fcitx5 便携核心 + ASan/UBSan 单元测试
@@ -145,20 +148,21 @@ cmake -S omarchy -B omarchy/build-sanitizers -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
   -DARONG_BUILD_ADDON=OFF \
   -DARONG_BUILD_CTL=ON \
+  -DARONG_BUILD_APP=ON \
   -DBUILD_TESTING=ON \
   -DARONG_ENABLE_SANITIZERS=ON \
   -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
 cmake --build omarchy/build-sanitizers --parallel
-ctest --test-dir omarchy/build-sanitizers --output-on-failure
+QT_QPA_PLATFORM=offscreen ctest --test-dir omarchy/build-sanitizers --output-on-failure
 ```
 
-云端工作流位于 [`.github/workflows/omarchy.yml`](../.github/workflows/omarchy.yml)，自动执行 `clang-format 18.1.8`、`shellcheck`、`manifest.json` 校验、ASan/UBSan 单元测试、Arch 容器 `qmllint`、`makepkg`、`namcap` 及三类发布产物打包。
+云端工作流位于 [`.github/workflows/omarchy.yml`](../.github/workflows/omarchy.yml)，自动执行 `clang-format 18.1.8`、`shellcheck`、`desktop-file-validate`、`manifest.json` 校验、ASan/UBSan 单元测试、Arch 容器 `qmllint`、`makepkg`、`namcap` 及三类发布产物打包。
 
 ---
 
 ## English Quick Start
 
-**Arong Study IME — Omarchy Edition (`fcitx5-arong-study`)** is a native C++20 Fcitx5 `InputMethodEngineV3` powered by Arch `extra`'s `libime`, paired with an event-driven `sd-bus` controller (`arong-studyctl`) and an Omarchy 4 Quickshell bar widget (`community.arong-study-ime`).
+**Arong Study IME — Omarchy Edition (`fcitx5-arong-study`)** is a native C++20 Fcitx5 `InputMethodEngineV3` powered by Arch `extra`'s `libime`, paired with an event-driven `sd-bus` controller (`arong-studyctl`), a native Qt6 desktop settings app (`arong-study-app`), and an Omarchy 4 Quickshell bar widget (`community.arong-study-ime`).
 
 1. **Install the Arch package** from [GitHub Releases](https://github.com/daodeqing/Arong-Study-IME/releases):
    ```bash
@@ -169,9 +173,9 @@ ctest --test-dir omarchy/build-sanitizers --output-on-failure
    ```bash
    arong-studyctl --enable
    ```
-3. **Configure your OpenAI-compatible API endpoint & verify health**:
+3. **Open the settings app to enter your Base URL & API key, pick a model, and test connectivity**:
    ```bash
-   arong-studyctl --config
+   arong-study-app        # or: arong-studyctl --app / terminal wizard: arong-studyctl --config
    arong-studyctl --doctor
    ```
 4. **Keybindings**: `Shift` toggles English/Chinese output & punctuation; `Space`/`1-9` accumulates Chinese clauses; `Enter` commits English translation (waiting asynchronously if still in flight); `Ctrl+Enter` commits Chinese; `Backspace` undoes; `Esc` cancels.
