@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "community.arong-study-ime",
+  "name": "Arong Study IME",
+  "version": "0.9.2",
+  "author": "Arong Study IME contributors",
+  "license": "GPL-3.0-or-later",
+  "description": "Native Fcitx5/LibIME Chinese-English study input method with sentence translation, CET-4/6 vocabulary glosses, and zero-polling status bar widget for Omarchy.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Arong Study IME",
+    "description": "Zero-polling English/Chinese input and sentence translation status, prompt presets, CET gloss controls, and guided setup.",
+    "category": "Input",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
