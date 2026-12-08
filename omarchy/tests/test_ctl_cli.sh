@@ -533,6 +533,20 @@ state_root.mkdir(parents=True, exist_ok=True)
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
+    def do_GET(self):
+        if self.path == "/v1/models":
+            payload = json.dumps({
+                "object": "list",
+                "data": [{"id": "qwen2.5:7b"}, {"id": "local-test"}],
+            }).encode("utf-8")
+            self.send_response(200)
+        else:
+            payload = json.dumps({"error": {"message": "not found"}}).encode("utf-8")
+            self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         _ = self.rfile.read(length)
@@ -566,11 +580,75 @@ try:
     assert obj["latency_ms"] >= 0, obj
     assert obj["model"] == "local-test", obj
     assert obj["sample"] == "Hello, weather is nice today.", obj
+
+    list_res = subprocess.run(
+        [
+            ctl_bin,
+            "--list-models",
+            "--json",
+            "--config-root",
+            str(cfg_root),
+            "--endpoint",
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    list_obj = json.loads(list_res.stdout)
+    assert list_obj["ok"] is True, list_obj
+    assert list_obj["http_code"] == 200, list_obj
+    assert list_obj["models"] == ["local-test", "qwen2.5:7b"], list_obj
+
+    override_res = subprocess.run(
+        [
+            ctl_bin,
+            "--test-api",
+            "--json",
+            "--config-root",
+            str(cfg_root),
+            "--endpoint",
+            f"http://127.0.0.1:{port}/v1",
+            "--model",
+            "qwen2.5:7b",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    override_obj = json.loads(override_res.stdout)
+    assert override_obj["ok"] is True, override_obj
+    assert override_obj["model"] == "qwen2.5:7b", override_obj
 finally:
     srv.shutdown()
     srv.server_close()
 PY
-pass "arong-studyctl --test-api --json reports structured errors and loopback latency/sample"
+pass "arong-studyctl --list-models and --test-api --json support model discovery and overrides"
+
+app_dry_out="$("$CTL_BIN" --app --dry-run --config-root "$cfg_root" --state-root "$state_root")"
+assert_contains "$app_dry_out" "[dry-run]" "--app --dry-run missing dry-run marker"
+assert_contains "$app_dry_out" "--config-root" "--app --dry-run did not forward --config-root"
+
+app_bin="${ARONG_STUDY_APP:-}"
+if [[ -z "$app_bin" ]]; then
+  ctl_dir="$(dirname -- "$CTL_BIN")"
+  if [[ -x "${ctl_dir}/arong-study-app" ]]; then
+    app_bin="${ctl_dir}/arong-study-app"
+  fi
+fi
+if [[ -n "$app_bin" && -x "$app_bin" ]]; then
+  app_ver="$("$app_bin" --version)"
+  assert_contains "$app_ver" "arong-study-app" "arong-study-app --version missing binary name"
+  app_help="$("$app_bin" --help)"
+  assert_contains "$app_help" "--config-root" "arong-study-app --help missing --config-root"
+fi
+
+[[ -f "${OMARCHY_DIR}/desktop/arong-study-ime.desktop" ]] || fail "missing desktop file"
+[[ -f "${OMARCHY_DIR}/desktop/arong-study-ime.svg" ]] || fail "missing svg icon"
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  desktop-file-validate "${OMARCHY_DIR}/desktop/arong-study-ime.desktop"
+fi
+pass "arong-study-app CLI flags and desktop launcher assets verified"
 
 # Strict --doctor checks: 0600 permissions fail, classicui/environment.d/dev_spoken/plugin validate
 doc_cfg="${test_root}/doc-cfg"

@@ -6,8 +6,9 @@ post_install() {
 ==> Quick start:
     1. Enable the Fcitx5 addon and Omarchy 4 bar widget:
        arong-studyctl --enable
-    2. Configure your OpenAI-compatible API endpoint and prompt preset:
-       arong-studyctl --config
+    2. Open the desktop settings app (or search "阿龍学习输入法" in your launcher)
+       to enter your API URL & key, pick a model, and test connectivity:
+       arong-study-app   (or terminal wizard: arong-studyctl --config)
     3. Verify Fcitx5, Wayland, D-Bus, and CET-4/6 dictionary health:
        arong-studyctl --doctor
 EOF
@@ -19,6 +20,7 @@ post_upgrade() {
 ==> Refresh the active Fcitx5 addon and Omarchy 4 plugin:
     arong-studyctl --enable
     arong-studyctl --doctor
+==> Launch the settings app anytime with: arong-study-app (or arong-studyctl --app)
 EOF
 }
 

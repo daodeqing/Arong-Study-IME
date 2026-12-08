@@ -57,6 +57,8 @@ jobs:
             libcurl4-openssl-dev \
             nlohmann-json3-dev \
             libsystemd-dev \
+            qt6-base-dev \
+            desktop-file-utils \
             python3-venv
 
       - name: Install pinned clang-format 18.1.8
@@ -78,7 +80,7 @@ jobs:
           fi
           /tmp/arong-cf-venv/bin/clang-format --dry-run --Werror --style=file "${cpp_files[@]}"
 
-      - name: Lint shell scripts with shellcheck
+      - name: Lint shell scripts and desktop entry
         run: |
           set -euo pipefail
           shellcheck --severity=warning \
@@ -86,6 +88,7 @@ jobs:
             omarchy/scripts/sync-and-test-remote.sh \
             omarchy/tests/test_ctl_cli.sh \
             omarchy/packaging/arong-study-ime.install
+          desktop-file-validate omarchy/desktop/arong-study-ime.desktop
 
       - name: Validate Omarchy 4 plugin manifest schema and version parity
         run: |
@@ -190,13 +193,14 @@ jobs:
           print(f"Validated {len(lines)} converted libime supplement entries.")
           PY
 
-      - name: Configure and build portable core & CLI with ASan + UBSan
+      - name: Configure and build portable core, CLI & Qt6 app with ASan + UBSan
         run: |
           set -euo pipefail
           cmake -S omarchy -B omarchy/build-sanitizers -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DARONG_BUILD_ADDON=OFF \
             -DARONG_BUILD_CTL=ON \
+            -DARONG_BUILD_APP=ON \
             -DBUILD_TESTING=ON \
             -DARONG_ENABLE_SANITIZERS=ON \
             -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
@@ -205,9 +209,9 @@ jobs:
       - name: Run C++ unit tests under ASan + UBSan
         run: |
           set -euo pipefail
-          ctest --test-dir omarchy/build-sanitizers --output-on-failure --no-tests=error
+          QT_QPA_PLATFORM=offscreen ctest --test-dir omarchy/build-sanitizers --output-on-failure --no-tests=error
 
-      - name: Run arong-studyctl CLI integration tests
+      - name: Run arong-studyctl CLI & app integration tests
         run: |
           set -euo pipefail
           mapfile -t ctl_bins < <(
@@ -218,7 +222,15 @@ jobs:
             echo '::error::Built arong-studyctl binary not found under omarchy/build-sanitizers'
             exit 1
           fi
-          ARONG_STUDYCTL="$PWD/$ctl_bin" bash omarchy/tests/test_ctl_cli.sh
+          mapfile -t app_bins < <(
+            find omarchy/build-sanitizers -maxdepth 4 -type f -name 'arong-study-app' -perm -111 | sort
+          )
+          app_bin="${app_bins[0]:-}"
+          if [[ -z "$app_bin" ]]; then
+            echo '::error::Built arong-study-app binary not found under omarchy/build-sanitizers'
+            exit 1
+          fi
+          ARONG_STUDYCTL="$PWD/$ctl_bin" ARONG_STUDY_APP="$PWD/$app_bin" bash omarchy/tests/test_ctl_cli.sh
 
   arch-build-and-package:
     name: Arch Linux build & package
@@ -249,6 +261,9 @@ jobs:
             python \
             systemd-libs \
             namcap \
+            qt6-base \
+            hicolor-icon-theme \
+            desktop-file-utils \
             qt6-declarative \
             tar \
             gzip
@@ -264,7 +279,7 @@ jobs:
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
 
-      - name: Lint Omarchy 4 QML plugin files with qmllint
+      - name: Lint Omarchy 4 QML plugin files and desktop entry
         run: |
           set -euo pipefail
           qmllint_bin=""
@@ -281,8 +296,9 @@ jobs:
           "$qmllint_bin" -I omarchy/tests/qml-stubs \
             omarchy/plugin/BarWidget.qml \
             omarchy/plugin/Panel.qml
+          desktop-file-validate omarchy/desktop/arong-study-ime.desktop
 
-      - name: Configure, build, and test full Fcitx5 addon + CLI (Release)
+      - name: Configure, build, and test full Fcitx5 addon + CLI + Qt6 app (Release)
         run: |
           set -euo pipefail
           cmake -S omarchy -B omarchy/build-arch -G Ninja \
@@ -290,11 +306,12 @@ jobs:
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DARONG_BUILD_ADDON=ON \
             -DARONG_BUILD_CTL=ON \
+            -DARONG_BUILD_APP=ON \
             -DBUILD_TESTING=ON \
             -DARONG_ENABLE_SANITIZERS=OFF \
             -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
           cmake --build omarchy/build-arch --parallel
-          ctest --test-dir omarchy/build-arch --output-on-failure --no-tests=error
+          QT_QPA_PLATFORM=offscreen ctest --test-dir omarchy/build-arch --output-on-failure --no-tests=error
 
       - name: Package Arch .pkg.tar.zst via makepkg and lint with namcap
         env:
@@ -345,6 +362,10 @@ jobs:
 
           pkg_files="$(bsdtar -tf "$pkg_file")"
           for expected_entry in \
+            'usr/bin/arong-studyctl' \
+            'usr/bin/arong-study-app' \
+            'usr/share/applications/arong-study-ime.desktop' \
+            'usr/share/icons/hicolor/scalable/apps/arong-study-ime.svg' \
             'usr/share/arong-study-ime/cet.bin' \
             'usr/share/arong-study-ime/arong_dev_spoken.dict'; do
             if ! printf '%s\n' "$pkg_files" | grep -Fxq "$expected_entry"; then
@@ -352,7 +373,7 @@ jobs:
               exit 1
             fi
           done
-          echo "Verified cet.bin and arong_dev_spoken.dict in $pkg_file."
+          echo "Verified binaries, desktop entry, icon, cet.bin, and arong_dev_spoken.dict in $pkg_file."
 
       - name: Build portable bundle and standalone Omarchy 4 plugin archive
         env:

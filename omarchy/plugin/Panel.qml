@@ -40,7 +40,7 @@ Panel {
   property string errorText: ""
 
   readonly property int controlCount: 17
-  readonly property int activeControlCount: root.advancedExpanded ? root.controlCount : 7
+  readonly property int activeControlCount: root.advancedExpanded ? root.controlCount : 8
   readonly property var barIdentity: root.hostWidget || root
   readonly property string setupPath: root.localPath(Qt.resolvedUrl("scripts/setup"))
   readonly property color foreground: root.bar ? root.bar.foreground : Color.foreground
@@ -155,8 +155,8 @@ Panel {
 
   function toggleAdvanced() {
     root.advancedExpanded = !root.advancedExpanded
-    if (!root.advancedExpanded && root.focusIndex > 6) {
-      root.focusIndex = 6
+    if (!root.advancedExpanded && root.focusIndex > 7) {
+      root.focusIndex = 7
     }
   }
 
@@ -185,7 +185,7 @@ Panel {
   function launchConfig() {
     if (root.commandBusy || root.controlPath === "") return
     root.close()
-    Quickshell.execDetached(["omarchy", "launch", "terminal", root.controlPath, "--config"])
+    Quickshell.execDetached([root.controlPath, "--app"])
   }
 
   function launchDoctor() {
@@ -240,15 +240,15 @@ Panel {
       case 3: root.setPromptPreset("casual"); break
       case 4: root.setPromptPreset("academic"); break
       case 5: root.setPromptPreset("creative"); break
-      case 6: root.toggleAdvanced(); break
-      case 7: root.toggleSchema(); break
-      case 8: root.toggleFuzzy(); break
-      case 9: root.toggleCetGloss(); break
-      case 10: root.setStartupLanguage("en"); break
-      case 11: root.setStartupLanguage("cn"); break
-      case 12: root.testApi(); break
-      case 13: root.syncTheme(); break
-      case 14: root.launchConfig(); break
+      case 6: root.launchConfig(); break
+      case 7: root.toggleAdvanced(); break
+      case 8: root.toggleSchema(); break
+      case 9: root.toggleFuzzy(); break
+      case 10: root.toggleCetGloss(); break
+      case 11: root.setStartupLanguage("en"); break
+      case 12: root.setStartupLanguage("cn"); break
+      case 13: root.testApi(); break
+      case 14: root.syncTheme(); break
       case 15: root.launchDoctor(); break
       case 16: root.launchSetup(); break
       default: break
@@ -525,17 +525,31 @@ Panel {
 
         Button {
           width: content.width
+          text: "打开设置应用（API 与模型）"
+          iconText: "✎"
+          leftAlign: true
+          bordered: true
+          hasCursor: root.focusIndex === 6
+          enabled: !root.commandBusy
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: root.launchConfig()
+          onHovered: function(isHovered) { if (isHovered) root.focusIndex = 6 }
+        }
+
+        Button {
+          width: content.width
           text: root.advancedExpanded ? "高级与配置 ▾" : "高级与配置 ▸"
           iconText: "⚙"
           leftAlign: true
           bordered: true
           selected: root.advancedExpanded
-          hasCursor: root.focusIndex === 6
+          hasCursor: root.focusIndex === 7
           enabled: !root.commandBusy
           foreground: root.foreground
           fontFamily: root.fontFamily
           onClicked: root.toggleAdvanced()
-          onHovered: function(isHovered) { if (isHovered) root.focusIndex = 6 }
+          onHovered: function(isHovered) { if (isHovered) root.focusIndex = 7 }
         }
 
         Column {
@@ -552,12 +566,12 @@ Panel {
             iconText: root.inputSchema === "shuangpin" ? "双" : "全"
             leftAlign: true
             selected: root.inputSchema === "shuangpin"
-            hasCursor: root.focusIndex === 7
+            hasCursor: root.focusIndex === 8
             enabled: !root.commandBusy && root.isReady
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.toggleSchema()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 7 }
+            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 8 }
           }
 
           Button {
@@ -566,12 +580,12 @@ Panel {
             iconText: root.fuzzyPinyin ? "●" : "○"
             leftAlign: true
             selected: root.fuzzyPinyin
-            hasCursor: root.focusIndex === 8
+            hasCursor: root.focusIndex === 9
             enabled: !root.commandBusy && root.isReady
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.toggleFuzzy()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 8 }
+            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 9 }
           }
 
           Button {
@@ -580,12 +594,12 @@ Panel {
             iconText: root.cetGloss ? "●" : "○"
             leftAlign: true
             selected: root.cetGloss
-            hasCursor: root.focusIndex === 9
+            hasCursor: root.focusIndex === 10
             enabled: !root.commandBusy && root.isReady
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.toggleCetGloss()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 9 }
+            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 10 }
           }
 
           Text {
@@ -609,12 +623,12 @@ Panel {
               iconText: root.startupLanguage === "en" ? "●" : "○"
               leftAlign: true
               selected: root.startupLanguage === "en"
-              hasCursor: root.focusIndex === 10
+              hasCursor: root.focusIndex === 11
               enabled: !root.commandBusy
               foreground: root.foreground
               fontFamily: root.fontFamily
               onClicked: root.setStartupLanguage("en")
-              onHovered: function(isHovered) { if (isHovered) root.focusIndex = 10 }
+              onHovered: function(isHovered) { if (isHovered) root.focusIndex = 11 }
             }
 
             Button {
@@ -623,12 +637,12 @@ Panel {
               iconText: root.startupLanguage === "cn" ? "●" : "○"
               leftAlign: true
               selected: root.startupLanguage === "cn"
-              hasCursor: root.focusIndex === 11
+              hasCursor: root.focusIndex === 12
               enabled: !root.commandBusy && root.isReady
               foreground: root.foreground
               fontFamily: root.fontFamily
               onClicked: root.setStartupLanguage("cn")
-              onHovered: function(isHovered) { if (isHovered) root.focusIndex = 11 }
+              onHovered: function(isHovered) { if (isHovered) root.focusIndex = 12 }
             }
           }
 
@@ -638,12 +652,12 @@ Panel {
             iconText: "⚡"
             leftAlign: true
             bordered: true
-            hasCursor: root.focusIndex === 12
+            hasCursor: root.focusIndex === 13
             enabled: !root.commandBusy && root.isReady
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.testApi()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 12 }
+            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 13 }
           }
 
           Text {
@@ -662,25 +676,11 @@ Panel {
             iconText: "◐"
             leftAlign: true
             bordered: true
-            hasCursor: root.focusIndex === 13
+            hasCursor: root.focusIndex === 14
             enabled: !root.commandBusy
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.syncTheme()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 13 }
-          }
-
-          Button {
-            width: advancedSection.width
-            text: "配置 API 与模型"
-            iconText: "✎"
-            leftAlign: true
-            bordered: true
-            hasCursor: root.focusIndex === 14
-            enabled: !root.commandBusy && root.isReady
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.launchConfig()
             onHovered: function(isHovered) { if (isHovered) root.focusIndex = 14 }
           }
 

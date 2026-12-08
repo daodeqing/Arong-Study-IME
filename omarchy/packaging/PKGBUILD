@@ -1,8 +1,8 @@
 # Maintainer: Haolong Luo <daodeqing@users.noreply.github.com>
 pkgname=fcitx5-arong-study
-pkgver=0.9.1
+pkgver=0.9.2
 pkgrel=1
-pkgdesc='Arong Study IME for Arch/Omarchy: native C++20 Fcitx5 Pinyin, async sentence translation, and CET-4/6 glosses'
+pkgdesc='Arong Study IME for Arch/Omarchy: native C++20 Fcitx5 Pinyin, async sentence translation, CET-4/6 glosses, and Qt6 settings app'
 arch=('x86_64')
 url='https://github.com/daodeqing/Arong-Study-IME'
 license=('GPL-3.0-or-later')
@@ -12,6 +12,8 @@ depends=(
     'curl'
     'systemd-libs'
     'glibc'
+    'qt6-base'
+    'hicolor-icon-theme'
 )
 makedepends=(
     'cmake'
@@ -22,6 +24,7 @@ makedepends=(
     'python'
 )
 optdepends=(
+    'qt6-wayland: Native Wayland platform support for arong-study-app'
     'qt6-declarative: Omarchy 4 Quickshell status bar widget plugin'
     'waybar: Omarchy 3 / Waybar status indicator via arong-studyctl watch --waybar'
 )
@@ -36,6 +39,7 @@ build() {
         -DCMAKE_INSTALL_PREFIX=/usr \
         -DARONG_BUILD_ADDON=ON \
         -DARONG_BUILD_CTL=ON \
+        -DARONG_BUILD_APP=ON \
         -DBUILD_TESTING=ON \
         -DARONG_ENABLE_SANITIZERS=OFF \
         -DARONG_CET_JSON_PATH="$srcdir/Arong-Study-IME-$pkgver/server/assets/vocabulary/cet.json"
@@ -43,7 +47,7 @@ build() {
 }
 
 check() {
-    ctest --test-dir build --output-on-failure --no-tests=error
+    QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error
 }
 
 package() {

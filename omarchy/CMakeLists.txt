@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-set(ARONG_VERSION "0.9.0")
+set(ARONG_VERSION "0.9.2")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../version.txt")
     file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../version.txt" ARONG_VERSION_LINES LIMIT_COUNT 1)
     list(GET ARONG_VERSION_LINES 0 ARONG_VERSION_RAW)
@@ -17,6 +17,7 @@ include(CTest)
 
 option(ARONG_BUILD_ADDON "Build the native Fcitx5 C++20 addon (requires Fcitx5Core and LibIMEPinyin)" ON)
 option(ARONG_BUILD_CTL "Build the native arong-studyctl CLI (requires libsystemd and libcurl)" ON)
+option(ARONG_BUILD_APP "Build the native Qt6 desktop settings application (requires Qt6 Widgets)" ON)
 option(ARONG_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 set(ARONG_CET_JSON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../server/assets/vocabulary/cet.json"
     CACHE FILEPATH "Path to cet.json source dictionary")
@@ -38,8 +39,9 @@ if(ARONG_ENABLE_SANITIZERS)
     set(ARONG_SANITIZER_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -g)
 endif()
 
-# Shared portable C++20 core library (linked by addon, ctl, and unit tests)
+# Shared portable C++20 core library (linked by addon, ctl, app, and unit tests)
 add_library(arong_study_core STATIC
+    src/core/api_client.cpp
     src/core/config.cpp
     src/core/cet_dictionary.cpp
     src/core/sentence_state.cpp
@@ -83,7 +85,9 @@ endif()
 
 # Native C++20 CLI & zero-polling D-Bus watcher
 if(ARONG_BUILD_CTL)
-    pkg_check_modules(LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+    if(NOT TARGET PkgConfig::LIBSYSTEMD)
+        pkg_check_modules(LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+    endif()
     add_executable(arong-studyctl src/ctl/main.cpp)
     target_link_libraries(arong-studyctl
         PRIVATE
@@ -96,6 +100,41 @@ if(ARONG_BUILD_CTL)
         target_link_options(arong-studyctl PRIVATE ${ARONG_SANITIZER_FLAGS})
     endif()
     install(TARGETS arong-studyctl RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
+# Native Qt6 Widgets desktop settings application
+if(ARONG_BUILD_APP)
+    if(NOT TARGET PkgConfig::LIBSYSTEMD)
+        pkg_check_modules(LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+    endif()
+    find_package(Qt6 REQUIRED COMPONENTS Widgets)
+
+    add_library(arong_study_app_lib STATIC
+        src/app/settings_window.cpp
+        src/app/settings_window.h
+    )
+    set_target_properties(arong_study_app_lib PROPERTIES AUTOMOC ON)
+    target_include_directories(arong_study_app_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(arong_study_app_lib
+        PUBLIC
+            arong_study_core
+            Qt6::Widgets
+            PkgConfig::LIBSYSTEMD
+    )
+    target_compile_options(arong_study_app_lib PRIVATE ${ARONG_STRICT_WARNINGS} ${ARONG_SANITIZER_FLAGS})
+    if(ARONG_ENABLE_SANITIZERS)
+        target_link_options(arong_study_app_lib PUBLIC ${ARONG_SANITIZER_FLAGS})
+    endif()
+
+    add_executable(arong-study-app src/app/main.cpp)
+    target_link_libraries(arong-study-app PRIVATE arong_study_app_lib)
+    target_compile_options(arong-study-app PRIVATE ${ARONG_STRICT_WARNINGS} ${ARONG_SANITIZER_FLAGS})
+    if(ARONG_ENABLE_SANITIZERS)
+        target_link_options(arong-study-app PRIVATE ${ARONG_SANITIZER_FLAGS})
+    endif()
+    install(TARGETS arong-study-app RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES desktop/arong-study-ime.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+    install(FILES desktop/arong-study-ime.svg DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
 endif()
 
 # Native Fcitx5 C++20 InputMethodEngineV3 addon
