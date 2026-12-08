@@ -106,18 +106,39 @@ int main() {
     empty_custom.prompt_id = "custom_1";
     EXPECT(prompts::ResolvePrompt(empty_custom) == prompts::BuiltinPresets()[0].prompt);
 
-    // API usability rules (loopback allows empty token; remote requires real secret)
+    // API usability rules (direct-local & custom allow empty token; builtin remote requires real secret)
     Config local_cfg;
     local_cfg.endpoint = "http://127.0.0.1:8317/v1";
     local_cfg.model = "qwen3";
     local_cfg.token = "";
     EXPECT(IsUsableApiConfig(local_cfg));
 
+    Config lan_cfg;
+    lan_cfg.provider = "local";
+    lan_cfg.endpoint = "http://192.168.1.20:11434/v1";
+    lan_cfg.model = "qwen2.5:7b";
+    lan_cfg.token = "";
+    EXPECT(IsUsableApiConfig(lan_cfg));
+
+    Config custom_remote_cfg;
+    custom_remote_cfg.provider = "custom";
+    custom_remote_cfg.endpoint = "https://gateway.example.com/v1";
+    custom_remote_cfg.model = "my-model";
+    custom_remote_cfg.token = "";
+    EXPECT(IsUsableApiConfig(custom_remote_cfg));
+    custom_remote_cfg.token = "YOUR_API_KEY";
+    EXPECT(!IsUsableApiConfig(custom_remote_cfg));
+    custom_remote_cfg.token = "sk-good\ninjected";
+    EXPECT(!IsUsableApiConfig(custom_remote_cfg));
+
     Config remote_cfg;
+    remote_cfg.provider = "openai";
     remote_cfg.endpoint = "https://api.openai.com/v1";
     remote_cfg.model = "gpt-5-mini";
     remote_cfg.token = "YOUR_API_KEY";
     EXPECT(!IsUsableSecret(remote_cfg.token));
+    EXPECT(!IsUsableApiConfig(remote_cfg));
+    remote_cfg.token = "";
     EXPECT(!IsUsableApiConfig(remote_cfg));
     remote_cfg.token = "sk-real-key-9999";
     EXPECT(IsUsableApiConfig(remote_cfg));

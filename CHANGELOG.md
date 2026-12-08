@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.2（2026-12-08）
+
+- **新增 Linux 原生图形设置应用 (`arong-study-app`)**：基于 C++20 与 Qt6 Widgets 打造，附带 `.desktop` 启动器条目与应用图标（可通过应用启动器搜索「阿龍学习输入法」、Omarchy 状态栏面板或 `arong-studyctl --app` 打开），支持输入 OpenAI 兼容接口网址与可选 API 密钥，实时规范化接口预览，一键拉取并搜索选择模型列表，使用当前表单配置异步测试 `/chat/completions` 连通性并原子写入 `0600` 配置且热重载 Fcitx5。
+- **对齐 Linux 端自定义 API 与代理绕过规则**：支持 `custom` 及局域网/单标签主机名/Tailscale（`100.64.0.0/10`、`.ts.net`、`.local` 等）可选 API Key 与自动绕过系统代理直连；`arong-studyctl` 新增 `--list-models`、`--app` 及 `--endpoint`/`--model`/`--provider` 参数覆盖，并增强 `--config` 交互向导中的模型获取选择体验。
+
 ## 0.9.1（2026-12-07）
 
 - **修复 Windows 候选窗置顶与显示异常**：创建候选窗时直接携带 `WS_EX_TOPMOST`，并在可见态置顶失效时自动执行隐藏态置顶恢复与前景窗口相对 Z-order 回退；补充 DXGI 设备丢失自动重建保护。

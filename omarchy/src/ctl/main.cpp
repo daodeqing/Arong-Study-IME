@@ -1,9 +1,9 @@
+#include "core/api_client.h"
 #include "core/cet_dictionary.h"
 #include "core/config.h"
 #include "core/openai_url.h"
 #include "core/prompt_presets.h"
 
-#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <systemd/sd-bus.h>
 
@@ -40,7 +40,7 @@
 #include <vector>
 
 #ifndef ARONG_STUDY_VERSION
-#define ARONG_STUDY_VERSION "0.9.0"
+#define ARONG_STUDY_VERSION "0.9.2"
 #endif
 
 namespace {
@@ -52,7 +52,6 @@ constexpr const char *kArongPath = "/org/fcitx/Fcitx5/ArongStudy";
 constexpr const char *kArongIface = "org.fcitx.Fcitx5.ArongStudy1";
 constexpr const char *kPluginId = "community.arong-study-ime";
 constexpr const char *kDefaultPluginDir = "/usr/share/arong-study-ime/omarchy-plugin";
-constexpr std::size_t kMaxHttpResponseBytes = 1024U * 1024U;
 
 volatile std::sig_atomic_t g_stop_requested = 0;
 int g_signal_pipe_write_fd = -1;
@@ -133,53 +132,15 @@ struct FdGuard {
     }
 };
 
-struct CurlGlobalGuard {
-    bool ok = false;
-    CurlGlobalGuard() {
-        ok = (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
-    }
-    ~CurlGlobalGuard() {
-        if (ok) {
-            curl_global_cleanup();
-        }
-    }
-    CurlGlobalGuard(const CurlGlobalGuard &) = delete;
-    CurlGlobalGuard &operator=(const CurlGlobalGuard &) = delete;
-};
-
-struct CurlHandle {
-    CURL *raw = nullptr;
-    CurlHandle() : raw(curl_easy_init()) {}
-    ~CurlHandle() {
-        if (raw != nullptr) {
-            curl_easy_cleanup(raw);
-        }
-    }
-    CurlHandle(const CurlHandle &) = delete;
-    CurlHandle &operator=(const CurlHandle &) = delete;
-};
-
-struct CurlSlist {
-    curl_slist *raw = nullptr;
-    CurlSlist() = default;
-    ~CurlSlist() {
-        if (raw != nullptr) {
-            curl_slist_free_all(raw);
-        }
-    }
-    CurlSlist(const CurlSlist &) = delete;
-    CurlSlist &operator=(const CurlSlist &) = delete;
-    void Append(const std::string &header) {
-        raw = curl_slist_append(raw, header.c_str());
-    }
-};
-
 struct Options {
     std::string command;
     std::string arg;
     std::filesystem::path config_root;
     std::filesystem::path state_root;
     std::filesystem::path plugin_dir;
+    std::string endpoint_override;
+    std::string model_override;
+    std::string provider_override;
     bool dry_run = false;
     bool no_plugin = false;
     bool waybar = false;
@@ -2321,7 +2282,7 @@ std::string PromptSecret(std::string_view label, std::string_view current) {
     if (!current.empty()) {
         std::cout << " [configured, Enter to keep, '-' to clear]";
     } else {
-        std::cout << " [optional for local loopback]";
+        std::cout << " [optional for local/LAN/custom]";
     }
     std::cout << ": " << std::flush;
 
@@ -2355,6 +2316,43 @@ std::string PromptSecret(std::string_view label, std::string_view current) {
     return trimmed;
 }
 
+void ApplyApiOverrides(const Options &opts, arong_study::Config &cfg) {
+    if (!opts.provider_override.empty()) {
+        cfg.provider = ToLower(Trim(opts.provider_override));
+    }
+    if (!opts.endpoint_override.empty()) {
+        cfg.endpoint = arong_study::openai_url::NormalizeBaseUrl(opts.endpoint_override);
+        if (opts.provider_override.empty() && cfg.provider == "local" &&
+            !arong_study::openai_url::IsLoopbackUrl(cfg.endpoint)) {
+            cfg.provider = arong_study::openai_url::InferProviderFromBaseUrl(cfg.endpoint);
+        }
+    }
+    if (!opts.model_override.empty()) {
+        cfg.model = Trim(opts.model_override);
+    }
+}
+
+std::optional<std::size_t> ParsePositiveIndex(std::string_view text, std::size_t max_value) {
+    const std::string trimmed = Trim(text);
+    if (trimmed.empty()) {
+        return std::nullopt;
+    }
+    std::size_t value = 0;
+    for (const unsigned char ch : trimmed) {
+        if (!std::isdigit(ch)) {
+            return std::nullopt;
+        }
+        value = value * 10 + static_cast<std::size_t>(ch - '0');
+        if (value > max_value) {
+            return std::nullopt;
+        }
+    }
+    if (value == 0 || value > max_value) {
+        return std::nullopt;
+    }
+    return value - 1;
+}
+
 int RunConfigWizardCommand(const Options &opts) {
     const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
     arong_study::Config cfg;
@@ -2380,9 +2378,40 @@ int RunConfigWizardCommand(const Options &opts) {
         return 1;
     }
     cfg.endpoint = norm_endpoint;
+    if (cfg.provider == "local" && !arong_study::openai_url::IsLoopbackUrl(cfg.endpoint)) {
+        cfg.provider = arong_study::openai_url::InferProviderFromBaseUrl(cfg.endpoint);
+    }
 
     cfg.token = PromptSecret("API Key (stored 0600; or set ARONG_API_KEY env)", cfg.token);
-    cfg.model = PromptLine("Model name (e.g. gpt-4o-mini, deepseek-chat, qwen2.5:7b)", cfg.model);
+
+    const std::string fetch_ans = ToLower(PromptLine("Fetch available models from /models now? (Y/n)", "y"));
+    if (fetch_ans != "n" && fetch_ans != "no" && fetch_ans != "off" && fetch_ans != "0") {
+        std::cout << "Fetching models from " << arong_study::openai_url::ModelsEndpoint(cfg.endpoint) << "...\n";
+        const arong_study::ModelListResult fetched = arong_study::FetchModels(cfg);
+        if (fetched.ok) {
+            constexpr std::size_t kMaxShown = 40;
+            const std::size_t shown = std::min(fetched.models.size(), kMaxShown);
+            std::cout << "Found " << fetched.models.size() << " model(s) (" << fetched.latency_ms << " ms):\n";
+            for (std::size_t i = 0; i < shown; ++i) {
+                std::cout << "  " << (i + 1) << ". " << fetched.models[i] << '\n';
+            }
+            if (fetched.models.size() > kMaxShown) {
+                std::cout << "  ... (" << (fetched.models.size() - kMaxShown)
+                          << " more; type exact model name or use 'arong-study-app')\n";
+            }
+            const std::string picked = PromptLine("Select model number or enter model name", cfg.model);
+            if (const auto idx = ParsePositiveIndex(picked, fetched.models.size()); idx.has_value()) {
+                cfg.model = fetched.models[*idx];
+            } else {
+                cfg.model = picked;
+            }
+        } else {
+            std::cerr << "Warning: failed fetching models (" << fetched.error << "); enter model manually.\n";
+            cfg.model = PromptLine("Model name (e.g. gpt-4o-mini, deepseek-chat, qwen2.5:7b)", cfg.model);
+        }
+    } else {
+        cfg.model = PromptLine("Model name (e.g. gpt-4o-mini, deepseek-chat, qwen2.5:7b)", cfg.model);
+    }
 
     const std::string prompt_id =
         ToLower(PromptLine("Scene prompt preset (daily/casual/academic/creative)", cfg.prompt_id));
@@ -2430,187 +2459,155 @@ int RunConfigWizardCommand(const Options &opts) {
     return 0;
 }
 
-struct CurlResponseBuffer {
-    std::string body;
-    bool overflow = false;
-};
+int RunListModelsCommand(const Options &opts) {
+    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
+    arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
+    ApplyApiOverrides(opts, cfg);
 
-std::size_t CurlWriteCallback(char *ptr, std::size_t size, std::size_t nmemb, void *userdata) {
-    auto *buf = static_cast<CurlResponseBuffer *>(userdata);
-    if (buf == nullptr) {
-        return 0;
+    const arong_study::ModelListResult res = arong_study::FetchModels(cfg);
+    if (opts.json_output) {
+        nlohmann::json out = {
+            {"ok", res.ok},
+            {"http_code", res.http_code},
+            {"latency_ms", res.latency_ms},
+            {"endpoint", res.endpoint},
+            {"models", res.models},
+        };
+        if (!res.ok) {
+            out["error"] = res.error;
+        }
+        std::cout << out.dump() << '\n';
+        return res.ok ? 0 : 1;
     }
-    const std::size_t bytes = size * nmemb;
-    if (bytes > kMaxHttpResponseBytes || buf->body.size() > kMaxHttpResponseBytes - bytes) {
-        buf->overflow = true;
-        return 0;
+
+    if (!res.ok) {
+        std::cerr << "FAIL";
+        if (res.http_code > 0 || res.latency_ms > 0) {
+            std::cerr << " (";
+            if (res.http_code > 0) {
+                std::cerr << "HTTP " << res.http_code << ", ";
+            }
+            std::cerr << res.latency_ms << " ms)";
+        }
+        std::cerr << ": " << res.error << '\n';
+        return 1;
     }
-    buf->body.append(ptr, bytes);
-    return bytes;
-}
 
-bool IsOpenAiReasoningModel(std::string_view model) {
-    const std::string lower = ToLower(Trim(model));
-    return lower.rfind("o1", 0) == 0 || lower.rfind("o3", 0) == 0 || lower.rfind("o4", 0) == 0 ||
-           lower.rfind("gpt-5", 0) == 0;
-}
-
-std::string StripUrlQueryForDisplay(std::string_view url) {
-    const std::size_t q = url.find_first_of("?#");
-    return q == std::string_view::npos ? std::string(url) : std::string(url.substr(0, q));
+    std::cout << "Found " << res.models.size() << " model(s) from " << res.endpoint << " (" << res.latency_ms
+              << " ms):\n";
+    for (const std::string &model : res.models) {
+        std::cout << "  " << model << '\n';
+    }
+    return 0;
 }
 
 int RunTestApiCommand(const Options &opts) {
     const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
-    const arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
+    arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
+    ApplyApiOverrides(opts, cfg);
 
-    const std::string endpoint = arong_study::openai_url::ChatCompletionsEndpoint(cfg.endpoint);
-    const std::string ep_display = StripUrlQueryForDisplay(endpoint.empty() ? cfg.endpoint : endpoint);
-
-    auto fail_result = [&](long http_code, long long elapsed_ms, const std::string &err_msg) {
-        if (opts.json_output) {
-            const nlohmann::json j = {
-                {"ok", false},        {"http_code", http_code}, {"latency_ms", elapsed_ms},
-                {"model", cfg.model}, {"endpoint", ep_display}, {"error", err_msg},
-            };
-            std::cout << j.dump() << '\n';
-        } else {
-            std::cerr << "FAIL";
-            if (http_code > 0 || elapsed_ms > 0) {
-                std::cerr << " (";
-                if (http_code > 0) {
-                    std::cerr << "HTTP " << http_code << ", ";
-                }
-                std::cerr << elapsed_ms << " ms)";
-            }
-            std::cerr << ": " << err_msg << '\n';
-        }
-        return 1;
-    };
-
-    if (!arong_study::openai_url::IsHttpOrHttpsUrl(endpoint)) {
-        return fail_result(0, 0, "invalid endpoint URL in " + cfg_path.string() + " (run 'arong-studyctl --config')");
-    }
-    if (Trim(cfg.model).empty()) {
-        return fail_result(0, 0, "model name is empty in " + cfg_path.string() + " (run 'arong-studyctl --config')");
-    }
-    const std::string api_key = arong_study::ResolveApiKey(cfg);
-    if (!arong_study::openai_url::IsLoopbackUrl(endpoint) && !arong_study::IsUsableSecret(api_key)) {
-        return fail_result(0, 0, "API key is missing for remote endpoint; configure token or set ARONG_API_KEY");
+    if (!opts.json_output && !cfg.endpoint.empty() && !Trim(cfg.model).empty()) {
+        std::cout << "Testing "
+                  << arong_study::openai_url::StripQueryForDisplay(
+                         arong_study::openai_url::ChatCompletionsEndpoint(cfg.endpoint))
+                  << " (model=" << Trim(cfg.model) << ")...\n";
     }
 
-    CurlGlobalGuard curl_guard;
-    if (!curl_guard.ok) {
-        return fail_result(0, 0, "curl_global_init failed");
-    }
-    CurlHandle curl;
-    if (curl.raw == nullptr) {
-        return fail_result(0, 0, "curl_easy_init failed");
-    }
-
-    nlohmann::json req;
-    req["model"] = cfg.model;
-    req["messages"] = nlohmann::json::array({
-        {{"role", "system"},
-         {"content", "Translate Chinese to natural English. Return only the translation without notes."}},
-        {{"role", "user"}, {"content", "你好，今天天气不错。"}},
-    });
-    if (IsOpenAiReasoningModel(cfg.model)) {
-        req["max_completion_tokens"] = 64;
-        req["reasoning_effort"] = "low";
-    } else {
-        req["temperature"] = 0.2;
-        req["max_tokens"] = 64;
-    }
-    if (ToLower(cfg.provider) == "deepseek") {
-        req["thinking"] = {{"type", "disabled"}};
-    }
-    const std::string req_body = req.dump();
-
-    CurlSlist headers;
-    headers.Append("Content-Type: application/json");
-    headers.Append("Accept: application/json");
-    if (!api_key.empty()) {
-        headers.Append("Authorization: Bearer " + api_key);
-    }
-
-    CurlResponseBuffer resp;
-    const long connect_ms = static_cast<long>(std::clamp(cfg.connect_timeout_ms, 200, 30000));
-    const long total_ms = static_cast<long>(std::clamp(cfg.request_timeout_ms, 1000, 120000));
-
-    curl_easy_setopt(curl.raw, CURLOPT_URL, endpoint.c_str());
-    curl_easy_setopt(curl.raw, CURLOPT_HTTPHEADER, headers.raw);
-    curl_easy_setopt(curl.raw, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl.raw, CURLOPT_POSTFIELDS, req_body.c_str());
-    curl_easy_setopt(curl.raw, CURLOPT_POSTFIELDSIZE, static_cast<long>(req_body.size()));
-    curl_easy_setopt(curl.raw, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl.raw, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
-    curl_easy_setopt(curl.raw, CURLOPT_TIMEOUT_MS, total_ms);
-    curl_easy_setopt(curl.raw, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(curl.raw, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl.raw, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(curl.raw, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(kMaxHttpResponseBytes));
-    curl_easy_setopt(curl.raw, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
-    curl_easy_setopt(curl.raw, CURLOPT_WRITEDATA, &resp);
-
-    if (cfg.proxy_mode == "none" || (cfg.proxy_mode == "system" && arong_study::openai_url::IsLoopbackUrl(endpoint))) {
-        curl_easy_setopt(curl.raw, CURLOPT_PROXY, "");
-    } else if (cfg.proxy_mode == "custom" && !Trim(cfg.proxy_server).empty()) {
-        curl_easy_setopt(curl.raw, CURLOPT_PROXY, cfg.proxy_server.c_str());
-    }
-
-    if (!opts.json_output) {
-        std::cout << "Testing " << ep_display << " (model=" << cfg.model << ")...\n";
-    }
-    const auto t0 = std::chrono::steady_clock::now();
-    const CURLcode rc = curl_easy_perform(curl.raw);
-    const auto t1 = std::chrono::steady_clock::now();
-    const long long elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-
-    if (rc != CURLE_OK) {
-        const std::string msg = resp.overflow ? "response exceeded 1 MiB safety cap" : curl_easy_strerror(rc);
-        return fail_result(0, elapsed_ms, msg);
-    }
-
-    long http_code = 0;
-    curl_easy_getinfo(curl.raw, CURLINFO_RESPONSE_CODE, &http_code);
-    if (http_code < 200 || http_code >= 300) {
-        std::string err_msg = "HTTP " + std::to_string(http_code);
-        const auto err_json = nlohmann::json::parse(resp.body, nullptr, false);
-        if (!err_json.is_discarded() && err_json.contains("error") && err_json["error"].is_object() &&
-            err_json["error"].contains("message") && err_json["error"]["message"].is_string()) {
-            err_msg += ": " + err_json["error"]["message"].get<std::string>();
-        }
-        return fail_result(http_code, elapsed_ms, err_msg);
-    }
-
-    const auto parsed = nlohmann::json::parse(resp.body, nullptr, false);
-    if (parsed.is_discarded() || !parsed.contains("choices") || !parsed["choices"].is_array() ||
-        parsed["choices"].empty()) {
-        return fail_result(http_code, elapsed_ms, "unexpected JSON response format");
-    }
-    const auto &first = parsed["choices"][0];
-    std::string preview;
-    if (first.contains("message") && first["message"].is_object() && first["message"].contains("content") &&
-        first["message"]["content"].is_string()) {
-        preview = Trim(first["message"]["content"].get<std::string>());
-    }
+    const arong_study::ApiConnectionResult res = arong_study::TestChatConnection(cfg);
     if (opts.json_output) {
         nlohmann::json out = {
-            {"ok", true},         {"http_code", http_code}, {"latency_ms", elapsed_ms},
-            {"model", cfg.model}, {"endpoint", ep_display},
+            {"ok", res.ok},       {"http_code", res.http_code}, {"latency_ms", res.latency_ms},
+            {"model", res.model}, {"endpoint", res.endpoint},
         };
-        if (!preview.empty()) {
-            out["sample"] = preview;
+        if (res.ok) {
+            if (!res.sample.empty()) {
+                out["sample"] = res.sample;
+            }
+        } else {
+            out["error"] = res.error;
         }
         std::cout << out.dump() << '\n';
-    } else {
-        std::cout << "OK (HTTP " << http_code << ", " << elapsed_ms << " ms)\n";
-        if (!preview.empty()) {
-            std::cout << "Sample translation: " << preview << '\n';
+        return res.ok ? 0 : 1;
+    }
+
+    if (!res.ok) {
+        std::cerr << "FAIL";
+        if (res.http_code > 0 || res.latency_ms > 0) {
+            std::cerr << " (";
+            if (res.http_code > 0) {
+                std::cerr << "HTTP " << res.http_code << ", ";
+            }
+            std::cerr << res.latency_ms << " ms)";
         }
+        std::cerr << ": " << res.error << '\n';
+        return 1;
+    }
+
+    std::cout << "OK (HTTP " << res.http_code << ", " << res.latency_ms << " ms)\n";
+    if (!res.sample.empty()) {
+        std::cout << "Sample translation: " << res.sample << '\n';
     }
     return 0;
+}
+
+std::string ResolveAppExecutable() {
+    if (const char *env_app = std::getenv("ARONG_STUDY_APP"); env_app != nullptr && env_app[0] != '\0') {
+        if (::access(env_app, X_OK) == 0) {
+            return env_app;
+        }
+    }
+    std::error_code ec;
+    const auto self_exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec && !self_exe.empty()) {
+        const auto sibling = self_exe.parent_path() / "arong-study-app";
+        if (::access(sibling.c_str(), X_OK) == 0) {
+            return sibling.string();
+        }
+    }
+    if (CommandExistsOnPath("arong-study-app")) {
+        return "arong-study-app";
+    }
+    return {};
+}
+
+int RunAppCommand(const Options &opts) {
+    const std::string resolved = ResolveAppExecutable();
+    std::vector<std::string> argv;
+    argv.push_back(resolved.empty() ? std::string("arong-study-app") : resolved);
+    if (!opts.config_root.empty()) {
+        argv.push_back("--config-root");
+        argv.push_back(opts.config_root.string());
+    }
+    if (!opts.state_root.empty()) {
+        argv.push_back("--state-root");
+        argv.push_back(opts.state_root.string());
+    }
+
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would launch:";
+        for (const std::string &tok : argv) {
+            std::cout << ' ' << tok;
+        }
+        std::cout << '\n';
+        return 0;
+    }
+
+    if (resolved.empty()) {
+        std::cerr << "arong-studyctl: arong-study-app executable not found (run 'arong-studyctl --config' in "
+                     "terminal instead).\n";
+        return 1;
+    }
+
+    std::vector<char *> c_argv;
+    c_argv.reserve(argv.size() + 1);
+    for (std::string &tok : argv) {
+        c_argv.push_back(tok.data());
+    }
+    c_argv.push_back(nullptr);
+
+    ::execvp(c_argv[0], c_argv.data());
+    std::cerr << "arong-studyctl: failed launching " << argv[0] << ": " << std::strerror(errno) << '\n';
+    return 127;
 }
 
 bool FileContainsAnyFlag(const std::filesystem::path &path, const std::vector<std::string_view> &needles) {
@@ -2828,7 +2825,8 @@ int RunDoctorCommand(const Options &opts) {
         const arong_study::Config cfg = arong_study::LoadConfig(arong_cfg_path);
         const std::string endpoint = arong_study::openai_url::ChatCompletionsEndpoint(cfg.endpoint);
         if (arong_study::IsUsableApiConfig(cfg)) {
-            ok("Translation API", "configured (" + StripUrlQueryForDisplay(endpoint) + ", model=" + cfg.model + ")");
+            ok("Translation API",
+               "configured (" + arong_study::openai_url::StripQueryForDisplay(endpoint) + ", model=" + cfg.model + ")");
         } else {
             warn("Translation API",
                  "endpoint/model/key incomplete for sentence translation (run 'arong-studyctl --config')");
@@ -2937,7 +2935,9 @@ void PrintUsage() {
               << "  --set-schema <scheme>        Set input scheme (quanpin | shuangpin | shuangpin:<layout>)\n"
               << "  --set-fuzzy <on|off>         Enable or disable fuzzy pinyin\n"
               << "  --sync-theme                 Sync Omarchy color theme into Fcitx5 classicui\n"
+              << "  --app, app                   Launch the native Qt6 desktop settings application\n"
               << "  --config, config             Interactive terminal setup wizard (0600 atomic save)\n"
+              << "  --list-models, list-models   Fetch available models from /models endpoint\n"
               << "  --test-api, test-api         Test configured OpenAI-compatible translation endpoint\n"
               << "  --doctor, doctor             Run Fcitx5, LibIME, CET, Wayland & API diagnostics\n"
               << "  --version, -V                Print version\n"
@@ -2946,9 +2946,12 @@ void PrintUsage() {
               << "  --config-root <dir>          Override XDG config root (for hermetic testing)\n"
               << "  --state-root <dir>           Override XDG state root (backups directory)\n"
               << "  --plugin-dir <dir>           Override Omarchy plugin source directory\n"
+              << "  --endpoint <url>             Override Base URL for --list-models / --test-api\n"
+              << "  --model <name>               Override model name for --test-api\n"
+              << "  --provider <name>            Override provider preset for --list-models / --test-api\n"
               << "  --dry-run                    Print planned changes without modifying files or D-Bus\n"
               << "  --no-plugin                  Skip Omarchy plugin add/disable during enable/disable\n"
-              << "  --json                       Emit machine-readable JSON output (with --test-api)\n"
+              << "  --json                       Emit machine-readable JSON output (--test-api / --list-models)\n"
               << "  --pause                      Wait for Enter on TTY before exiting\n";
 }
 
@@ -2958,16 +2961,20 @@ bool CommandTakesValue(std::string_view cmd) {
 }
 
 std::string NormalizeCommand(std::string_view raw) {
+    std::string normalized;
     if (raw.size() > 2 && raw[0] == '-' && raw[1] == '-') {
-        return std::string(raw.substr(2));
+        normalized = std::string(raw.substr(2));
+    } else if (raw == "-h") {
+        normalized = "help";
+    } else if (raw == "-V") {
+        normalized = "version";
+    } else {
+        normalized = std::string(raw);
     }
-    if (raw == "-h") {
-        return "help";
+    if (normalized == "gui" || normalized == "settings") {
+        return "app";
     }
-    if (raw == "-V") {
-        return "version";
-    }
-    return std::string(raw);
+    return normalized;
 }
 
 bool ParseArgs(int argc, char **argv, Options *opts, std::string *error_out) {
@@ -2991,6 +2998,24 @@ bool ParseArgs(int argc, char **argv, Options *opts, std::string *error_out) {
                 return false;
             }
             opts->plugin_dir = argv[++i];
+        } else if (tok == "--endpoint") {
+            if (i + 1 >= argc) {
+                *error_out = "--endpoint requires a URL argument";
+                return false;
+            }
+            opts->endpoint_override = argv[++i];
+        } else if (tok == "--model") {
+            if (i + 1 >= argc) {
+                *error_out = "--model requires a model name argument";
+                return false;
+            }
+            opts->model_override = argv[++i];
+        } else if (tok == "--provider") {
+            if (i + 1 >= argc) {
+                *error_out = "--provider requires a provider name argument";
+                return false;
+            }
+            opts->provider_override = argv[++i];
         } else if (tok == "--dry-run") {
             opts->dry_run = true;
         } else if (tok == "--no-plugin") {
@@ -3003,10 +3028,11 @@ bool ParseArgs(int argc, char **argv, Options *opts, std::string *error_out) {
             opts->json_output = true;
         } else if (opts->command.empty()) {
             const std::string cmd = NormalizeCommand(tok);
-            static constexpr std::array<std::string_view, 20> kValid = {
-                "watch",           "enable",   "disable",     "rollback",   "status",  "toggle",     "toggle-output",
-                "toggle-sentence", "set-mode", "set-startup", "set-prompt", "set-cet", "set-schema", "set-fuzzy",
-                "sync-theme",      "config",   "test-api",    "doctor",     "help",    "version",
+            static constexpr std::array<std::string_view, 22> kValid = {
+                "watch",         "enable",          "disable",    "rollback",    "status",     "toggle",
+                "toggle-output", "toggle-sentence", "set-mode",   "set-startup", "set-prompt", "set-cet",
+                "set-schema",    "set-fuzzy",       "sync-theme", "app",         "config",     "list-models",
+                "test-api",      "doctor",          "help",       "version",
             };
             const bool valid = std::any_of(kValid.begin(), kValid.end(), [&](std::string_view v) { return v == cmd; });
             if (!valid) {
@@ -3090,8 +3116,12 @@ int main(int argc, char **argv) {
         rc = RunSetFuzzyCommand(opts);
     } else if (opts.command == "sync-theme") {
         rc = RunSyncThemeCommand(opts);
+    } else if (opts.command == "app") {
+        rc = RunAppCommand(opts);
     } else if (opts.command == "config") {
         rc = RunConfigWizardCommand(opts);
+    } else if (opts.command == "list-models") {
+        rc = RunListModelsCommand(opts);
     } else if (opts.command == "test-api") {
         rc = RunTestApiCommand(opts);
     } else if (opts.command == "doctor") {

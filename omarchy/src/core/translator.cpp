@@ -511,7 +511,8 @@ std::string SentenceTranslator::ParseTranslationText(std::string_view content) {
 HttpResponse SentenceTranslator::DefaultCurlTransport(const std::string &endpoint, const std::string &token,
                                                       const std::string &body_json, const Config &config,
                                                       const std::function<bool()> &is_cancelled) {
-    if (!openai_url::IsHttpOrHttpsUrl(endpoint)) {
+    if (openai_url::HasControlChars(endpoint) || openai_url::HasControlChars(token) ||
+        !openai_url::IsHttpOrHttpsUrl(endpoint)) {
         return {std::nullopt};
     }
 
@@ -556,10 +557,14 @@ HttpResponse SentenceTranslator::DefaultCurlTransport(const std::string &endpoin
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<std::function<bool()> *>(&is_cancelled));
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ArongStudyIME-Omarchy/1.0");
 
-    if (openai_url::IsLoopbackUrl(endpoint) || config.proxy_mode == "none") {
+    if (openai_url::ShouldBypassProxy(endpoint, config.proxy_mode)) {
+        curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
         curl_easy_setopt(curl, CURLOPT_PROXY, "");
-    } else if (config.proxy_mode == "custom" && !config.proxy_server.empty()) {
-        curl_easy_setopt(curl, CURLOPT_PROXY, config.proxy_server.c_str());
+    } else if (ToLower(Trim(config.proxy_mode)) == "custom") {
+        const std::string proxy_server = Trim(config.proxy_server);
+        if (!proxy_server.empty() && !openai_url::HasControlChars(proxy_server)) {
+            curl_easy_setopt(curl, CURLOPT_PROXY, proxy_server.c_str());
+        }
     }
 
     CURLcode rc = CURLE_FAILED_INIT;
