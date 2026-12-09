@@ -93,6 +93,7 @@ jobs:
           set -euo pipefail
           shellcheck --severity=warning \
             omarchy/plugin/scripts/setup \
+            omarchy/scripts/render-pkgbuild.sh \
             omarchy/scripts/sync-and-test-remote.sh \
             omarchy/tests/test_ctl_cli.sh \
             omarchy/packaging/arong-study-ime.install
@@ -108,7 +109,8 @@ jobs:
             echo '::error::qmllint binary not found'
             exit 1
           fi
-          "$qmllint_bin" --unqualified disable omarchy/src/app/*.qml
+          # Ubuntu 24.04 ships Qt 6.4 qmllint which predates Qt 6.5 Material.roundedScale;
+          # full app QML lint runs on Arch Linux (Qt 6.12+) in arch-build-and-package.
           "$qmllint_bin" -I omarchy/tests/qml-stubs omarchy/plugin/*.qml
 
       - name: Validate Omarchy 4 plugin manifest schema and version parity
