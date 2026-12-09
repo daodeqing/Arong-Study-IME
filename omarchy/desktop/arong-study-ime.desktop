@@ -1,16 +1,19 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=阿龍学习输入法
-Name[en]=Arong Study IME
+Name=Arong Study IME
+Name[zh_CN]=阿龍学习输入法
+Name[zh_TW]=阿龍學習輸入法
 GenericName=Input Method Settings
 GenericName[zh_CN]=学习输入法设置
-Comment=Configure OpenAI-compatible API, browse/select models, and test connectivity for Arong Study IME
-Comment[zh_CN]=配置 OpenAI 兼容翻译接口、查看并选择模型及测试连通性
+GenericName[zh_TW]=學習輸入法設定
+Comment=Configure translation API, models, prompts, and input preferences for Arong Study IME
+Comment[zh_CN]=配置阿龍学习输入法的翻译接口、模型、提示词与输入偏好
+Comment[zh_TW]=設定阿龍學習輸入法的翻譯介面、模型、提示詞與輸入偏好
 Exec=arong-study-app
 Icon=arong-study-ime
 Terminal=false
 Categories=Settings;Qt;
 Keywords=ime;fcitx5;pinyin;translation;ai;arong;
 StartupNotify=true
-StartupWMClass=arong-study-app
+StartupWMClass=arong-study-ime

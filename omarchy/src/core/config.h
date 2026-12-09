@@ -8,14 +8,14 @@ namespace arong_study {
 
 struct Config {
     // [general]
-    bool sentence_translation = true;
+    bool sentence_translation = false;
     bool sentence_vocabulary = false;
     int page_size = 6;
 
     // [input]
     std::string schema = "quanpin"; // "quanpin" | "shuangpin"
     std::string shuangpin_schema =
-        "xiaohe"; // "xiaohe"|"ziranma"|"microsoft"|"sogou"|"ziguang"|"zhinengabc"|"guobiao"|"pinyinjiajia"
+        "xiaohe"; // "xiaohe"|"ziranma"|"microsoft"|"sogou"|"ziguang"|"zhinengabc"|"zhongwenzhixing"|"guobiao"|"pinyinjiajia"
     bool default_output_english = true;      // Initial output mode in sentence translation mode
     std::string punctuation_lock = "follow"; // "follow" | "chinese" | "english"
     bool fuzzy_pinyin = false;
@@ -44,6 +44,8 @@ std::filesystem::path DefaultConfigPath(const std::filesystem::path &config_root
 std::filesystem::path DefaultStateDir(const std::filesystem::path &state_root_override = {});
 std::filesystem::path DefaultCetDictPath();
 std::filesystem::path DefaultDevSpokenDictPath();
+std::filesystem::path DefaultUserHistoryPath(const std::filesystem::path &data_root_override = {});
+std::filesystem::path DefaultUserDictPath(const std::filesystem::path &data_root_override = {});
 
 Config ParseConfigToml(std::string_view content);
 std::string SerializeConfigToml(const Config &config);

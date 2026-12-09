@@ -1,0 +1,73 @@
+# Maintainer: Haolong Luo <daodeqing@users.noreply.github.com>
+# Template rendered by omarchy/scripts/render-pkgbuild.sh with an exact
+# 40-character Git commit SHA and verified 64-character SHA-256 checksum.
+pkgname=fcitx5-arong-study
+pkgver=@ARONG_PKGVER@
+_commit=@ARONG_COMMIT@
+pkgrel=1
+pkgdesc='Arong Study IME for Arch/Omarchy: native C++20 Fcitx5 Pinyin, async sentence translation, CET-4/6 glosses, and Qt Quick settings app'
+arch=('x86_64')
+url='https://github.com/daodeqing/Arong-Study-IME'
+license=('GPL-3.0-or-later')
+depends=(
+    'fcitx5'
+    'libime'
+    'curl'
+    'systemd-libs'
+    'glibc'
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-svg'
+    'qt6-wayland'
+    'hicolor-icon-theme'
+)
+makedepends=(
+    'cmake'
+    'ninja'
+    'extra-cmake-modules'
+    'boost'
+    'nlohmann-json'
+    'python'
+)
+optdepends=(
+    'waybar: Omarchy 3 / Waybar status indicator via arong-studyctl watch --waybar'
+)
+options=('!debug')
+install=arong-study-ime.install
+source=("arong-study-ime-${_commit}.tar.gz::https://github.com/daodeqing/Arong-Study-IME/archive/${_commit}.tar.gz")
+sha256sums=('@ARONG_SHA256@')
+
+prepare() {
+    if [[ ! "$_commit" =~ ^[0-9a-f]{40}$ ]]; then
+        printf 'Error: _commit must be an exact 40-char lowercase Git SHA, got: %s\n' "$_commit" >&2
+        return 1
+    fi
+    if [[ ! -d "$srcdir/Arong-Study-IME-${_commit}" ]]; then
+        printf 'Error: expected extracted source directory not found: %s\n' "$srcdir/Arong-Study-IME-${_commit}" >&2
+        return 1
+    fi
+}
+
+build() {
+    cmake -S "$srcdir/Arong-Study-IME-${_commit}/omarchy" -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DARONG_BUILD_ADDON=ON \
+        -DARONG_BUILD_CTL=ON \
+        -DARONG_BUILD_APP=ON \
+        -DBUILD_TESTING=ON \
+        -DARONG_ENABLE_SANITIZERS=OFF \
+        -DARONG_CET_JSON_PATH="$srcdir/Arong-Study-IME-${_commit}/server/assets/vocabulary/cet.json"
+    cmake --build build
+}
+
+check() {
+    QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+
+    install -Dm644 "$srcdir/Arong-Study-IME-${_commit}/LICENSE" \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

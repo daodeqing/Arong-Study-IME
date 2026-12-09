@@ -1,5 +1,9 @@
 #include "addon/arong_study_engine.h"
 
+#include "core/dbus_contract.h"
+#include "core/fcitx_ini.h"
+#include "core/openai_url.h"
+#include "core/paths.h"
 #include "core/prompt_presets.h"
 
 #include <algorithm>
@@ -10,7 +14,9 @@
 #include <ctime>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <istream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -41,9 +47,10 @@
 namespace arong_study {
 namespace {
 
-constexpr const char *kDbusPath = "/org/fcitx/Fcitx5/ArongStudy";
-constexpr const char *kDbusInterface = "org.fcitx.Fcitx5.ArongStudy1";
-constexpr const char *kInputMethodName = "arongstudy";
+constexpr std::size_t kUserDataSaveThreshold = 20;
+constexpr auto kUserDataSaveMinInterval = std::chrono::seconds(60);
+constexpr std::uint64_t kUserDataIdleSaveDelayUs = 2000000ULL;
+constexpr std::size_t kMaxDisplayedCandidates = 45;
 
 class ArongCandidateWord final : public fcitx::CandidateWord {
 public:
@@ -89,32 +96,72 @@ libime::ShuangpinBuiltinProfile ResolveShuangpinProfile(std::string_view name) {
     return libime::ShuangpinBuiltinProfile::Xiaohe;
 }
 
-std::string_view MapPunctuation(fcitx::KeySym sym, bool chinese_punctuation) {
+struct MappedPunctuation {
+    std::string_view text;
+    bool toggle_double_quote = false;
+    bool toggle_single_quote = false;
+};
+
+MappedPunctuation MapPunctuation(fcitx::KeySym sym, bool chinese_punctuation, const ArongStudyState *state) {
     switch (sym) {
     case FcitxKey_comma:
-        return chinese_punctuation ? "，" : ",";
+        return {chinese_punctuation ? "，" : ","};
     case FcitxKey_period:
-        return chinese_punctuation ? "。" : ".";
+        return {chinese_punctuation ? "。" : "."};
     case FcitxKey_question:
-        return chinese_punctuation ? "？" : "?";
+        return {chinese_punctuation ? "？" : "?"};
     case FcitxKey_exclam:
-        return chinese_punctuation ? "！" : "!";
+        return {chinese_punctuation ? "！" : "!"};
     case FcitxKey_semicolon:
-        return chinese_punctuation ? "；" : ";";
+        return {chinese_punctuation ? "；" : ";"};
     case FcitxKey_colon:
-        return chinese_punctuation ? "：" : ":";
+        return {chinese_punctuation ? "：" : ":"};
     case FcitxKey_parenleft:
-        return chinese_punctuation ? "（" : "(";
+        return {chinese_punctuation ? "（" : "("};
     case FcitxKey_parenright:
-        return chinese_punctuation ? "）" : ")";
+        return {chinese_punctuation ? "）" : ")"};
+    case FcitxKey_bracketleft:
+        return {chinese_punctuation ? "【" : "["};
+    case FcitxKey_bracketright:
+        return {chinese_punctuation ? "】" : "]"};
     case FcitxKey_less:
-        return chinese_punctuation ? "《" : "<";
+        return {chinese_punctuation ? "《" : "<"};
     case FcitxKey_greater:
-        return chinese_punctuation ? "》" : ">";
+        return {chinese_punctuation ? "》" : ">"};
     case FcitxKey_backslash:
-        return chinese_punctuation ? "、" : "\\";
+        return {chinese_punctuation ? "、" : "\\"};
+    case FcitxKey_quotedbl:
+        if (!chinese_punctuation) {
+            return {"\""};
+        }
+        return {(state != nullptr && state->double_quote_open) ? "”" : "“", true, false};
+    case FcitxKey_apostrophe:
+        if (!chinese_punctuation) {
+            return {"'"};
+        }
+        return {(state != nullptr && state->single_quote_open) ? "’" : "‘", false, true};
+    case FcitxKey_underscore:
+        return {chinese_punctuation ? "——" : "_"};
+    case FcitxKey_asciicircum:
+        return {chinese_punctuation ? "……" : "^"};
+    case FcitxKey_dollar:
+        return {chinese_punctuation ? "￥" : "$"};
+    case FcitxKey_asciitilde:
+        return {chinese_punctuation ? "～" : "~"};
     default:
         return {};
+    }
+}
+
+void ApplyPunctuationQuoteState(ArongStudyState *state, const MappedPunctuation &punc) {
+    if (state == nullptr) {
+        return;
+    }
+    if (punc.toggle_double_quote) {
+        state->double_quote_open = !state->double_quote_open;
+    }
+    if (punc.toggle_single_quote) {
+        state->single_quote_open = !state->single_quote_open;
     }
 }
 
@@ -149,21 +196,6 @@ std::string PreviewLine(std::string_view text, std::size_t max_codepoints) {
         line += "…";
     }
     return line;
-}
-
-std::size_t CountPinyinSyllables(std::string_view preedit) noexcept {
-    std::size_t count = 0;
-    bool in_token = false;
-    for (const char ch : preedit) {
-        const bool sep = ch == ' ' || ch == '\'' || ch == '\t';
-        if (!sep && !in_token) {
-            ++count;
-            in_token = true;
-        } else if (sep) {
-            in_token = false;
-        }
-    }
-    return count;
 }
 
 } // namespace
@@ -221,10 +253,17 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
     : instance_(instance), alive_(std::make_shared<std::atomic<bool>>(true)),
       factory_([this](fcitx::InputContext &) { return new ArongStudyState(this); }) {
     // 1. Load user configuration & zero-copy mmap CET-4/6 binary dictionary
+    fcitx_config_path_ = ResolveFcitxConfigDir() / "config";
+    RefreshStartupLanguageCache(true);
     config_ = LoadConfig(DefaultConfigPath());
     std::string cet_err;
-    if (config_.sentence_vocabulary && !cet_dict_.Open(DefaultCetDictPath(), &cet_err)) {
-        FCITX_WARN() << "ArongStudy: CET dictionary unavailable (" << cet_err << "); vocabulary glosses disabled.";
+    if (config_.sentence_vocabulary) {
+        auto dict = std::make_shared<CetDictionary>();
+        if (dict->Open(DefaultCetDictPath(), &cet_err)) {
+            cet_dict_ = std::move(dict);
+        } else {
+            FCITX_WARN() << "ArongStudy: CET dictionary unavailable (" << cet_err << "); vocabulary glosses disabled.";
+        }
     }
 
     // 2. Initialize LibIME Pinyin engine safely via DefaultLanguageModelResolver + StandardPaths
@@ -254,19 +293,28 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
     }
 
     {
+        constexpr std::uintmax_t kMaxSupplementaryDictBytes = 16ULL * 1024ULL * 1024ULL;
         std::error_code dict_ec;
         const auto extra_dict = DefaultDevSpokenDictPath();
-        if (std::filesystem::is_regular_file(extra_dict, dict_ec)) {
-            try {
-                ime_->dict()->addEmptyDict();
-                const std::size_t extra_idx = ime_->dict()->dictSize() - 1;
-                ime_->dict()->load(extra_idx, extra_dict.string().c_str(), libime::PinyinDictFormat::Binary);
-            } catch (const std::exception &e) {
-                FCITX_WARN() << "ArongStudy: failed to load supplementary dict " << extra_dict.string() << ": "
-                             << e.what();
+        if (std::filesystem::is_regular_file(extra_dict, dict_ec) && !dict_ec) {
+            const auto extra_bytes = std::filesystem::file_size(extra_dict, dict_ec);
+            if (!dict_ec && extra_bytes <= kMaxSupplementaryDictBytes) {
+                try {
+                    ime_->dict()->addEmptyDict();
+                    const std::size_t extra_idx = ime_->dict()->dictSize() - 1;
+                    ime_->dict()->load(extra_idx, extra_dict.string().c_str(), libime::PinyinDictFormat::Binary);
+                } catch (const std::exception &e) {
+                    FCITX_WARN() << "ArongStudy: failed to load supplementary dict " << extra_dict.string() << ": "
+                                 << e.what();
+                }
+            } else if (!dict_ec) {
+                FCITX_WARN() << "ArongStudy: skipping oversized supplementary dict " << extra_dict.string() << " ("
+                             << extra_bytes << " bytes)";
             }
         }
     }
+
+    LoadUserData();
 
     // 3. Register per-IC isolated state factory before applying config to existing ICs
     instance_->inputContextManager().registerProperty("arongStudyState", &factory_);
@@ -274,7 +322,7 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
     ApplyConfigToIme();
 
     // 4. Start bounded background translator worker
-    translator_.SetCetDictionary(cet_dict_.IsLoaded() ? &cet_dict_ : nullptr);
+    translator_.SetCetDictionary(cet_dict_);
     translator_.UpdateConfig(config_);
     translator_.Start();
 
@@ -282,8 +330,8 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
     if (auto *dbus_addon = dbus()) {
         if (auto *bus = dbus_addon->call<fcitx::IDBusModule::bus>()) {
             dbus_object_ = std::make_unique<ArongStudyDbusObject>(this);
-            if (!bus->addObjectVTable(kDbusPath, kDbusInterface, *dbus_object_)) {
-                FCITX_WARN() << "ArongStudy: failed to register D-Bus object at " << kDbusPath;
+            if (!bus->addObjectVTable(dbus_contract::kArongPath, dbus_contract::kArongIface, *dbus_object_)) {
+                FCITX_WARN() << "ArongStudy: failed to register D-Bus object at " << dbus_contract::kArongPath;
                 dbus_object_.reset();
             }
         }
@@ -297,7 +345,7 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
                                                            if (auto *ic = ic_event.inputContext()) {
                                                                last_known_im_ = instance_->inputMethod(ic);
                                                                last_known_active_ =
-                                                                   (last_known_im_ == kInputMethodName);
+                                                                   (last_known_im_ == dbus_contract::kInputMethodName);
                                                            }
                                                            EmitStatusIfChanged();
                                                        }));
@@ -307,7 +355,7 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
             auto &ic_event = static_cast<fcitx::InputContextEvent &>(event);
             if (auto *ic = ic_event.inputContext()) {
                 last_known_im_ = instance_->inputMethod(ic);
-                last_known_active_ = (last_known_im_ == kInputMethodName);
+                last_known_active_ = (last_known_im_ == dbus_contract::kInputMethodName);
                 if (last_known_active_ && IsSentenceModeActive()) {
                     if (auto *state = ic->propertyFor(&factory_); state != nullptr && state->sentence.HasSentence() &&
                                                                   state->sentence.IsEnglishOutput() &&
@@ -339,6 +387,9 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
 }
 
 ArongStudyEngine::~ArongStudyEngine() {
+    user_data_save_timer_.reset();
+    SaveUserData(true);
+    JoinUserDataSaveThread();
     alive_->store(false, std::memory_order_release);
     event_handlers_.clear();
     if (dbus_object_) {
@@ -346,6 +397,167 @@ ArongStudyEngine::~ArongStudyEngine() {
         dbus_object_.reset();
     }
     translator_.Stop();
+}
+
+void ArongStudyEngine::LoadUserData() {
+    if (!ime_) {
+        return;
+    }
+    constexpr std::uintmax_t kMaxUserDataBytes = 16ULL * 1024ULL * 1024ULL;
+    std::error_code ec;
+    const auto history_path = DefaultUserHistoryPath();
+    if (std::filesystem::is_regular_file(history_path, ec) && !ec) {
+        const auto history_bytes = std::filesystem::file_size(history_path, ec);
+        if (!ec && history_bytes <= kMaxUserDataBytes) {
+            try {
+                std::ifstream in(history_path, std::ios::in | std::ios::binary);
+                if (in && ime_->model() != nullptr) {
+                    ime_->model()->load(in);
+                }
+            } catch (const std::exception &e) {
+                FCITX_WARN() << "ArongStudy: failed to load user history " << history_path.string() << ": " << e.what();
+            }
+        } else if (!ec) {
+            FCITX_WARN() << "ArongStudy: skipping oversized user history " << history_path.string() << " ("
+                         << history_bytes << " bytes)";
+        }
+    }
+
+    ec.clear();
+    const auto dict_path = DefaultUserDictPath();
+    if (std::filesystem::is_regular_file(dict_path, ec) && !ec) {
+        const auto dict_bytes = std::filesystem::file_size(dict_path, ec);
+        if (!ec && dict_bytes <= kMaxUserDataBytes) {
+            try {
+                std::ifstream in(dict_path, std::ios::in | std::ios::binary);
+                if (in && ime_->dict() != nullptr) {
+                    ime_->dict()->load(libime::PinyinDictionary::UserDict, in, libime::PinyinDictFormat::Binary);
+                }
+            } catch (const std::exception &e) {
+                FCITX_WARN() << "ArongStudy: failed to load user dict " << dict_path.string() << ": " << e.what();
+            }
+        } else if (!ec) {
+            FCITX_WARN() << "ArongStudy: skipping oversized user dict " << dict_path.string() << " (" << dict_bytes
+                         << " bytes)";
+        }
+    }
+    last_user_data_save_ = std::chrono::steady_clock::now();
+}
+
+void ArongStudyEngine::JoinUserDataSaveThread() {
+    if (user_data_save_thread_.joinable()) {
+        user_data_save_thread_.join();
+    }
+}
+
+void ArongStudyEngine::ScheduleUserDataSave() {
+    if (!ime_ || learned_since_save_ == 0 || user_data_save_timer_) {
+        return;
+    }
+    const uint64_t fire_us = fcitx::now(CLOCK_MONOTONIC) + kUserDataIdleSaveDelayUs;
+    auto alive = alive_;
+    user_data_save_timer_ = instance_->eventLoop().addTimeEvent(
+        CLOCK_MONOTONIC, fire_us, 250000ULL, [this, alive = std::move(alive)](fcitx::EventSourceTime *, uint64_t) {
+            if (!alive->load(std::memory_order_acquire)) {
+                return false;
+            }
+            user_data_save_timer_.reset();
+            // Never serialize user data mid-composition; defer again if the user is typing pinyin.
+            if (auto *ic = instance_->lastFocusedInputContext()) {
+                if (auto *state = ic->propertyFor(&factory_); state != nullptr && !state->pinyin_ctx.empty()) {
+                    ScheduleUserDataSave();
+                    return true;
+                }
+            }
+            SaveUserData(false);
+            return true;
+        });
+    if (user_data_save_timer_) {
+        user_data_save_timer_->setOneShot();
+    }
+}
+
+void ArongStudyEngine::SaveUserData(bool force) {
+    if (!ime_ || learned_since_save_ == 0) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && learned_since_save_ < kUserDataSaveThreshold &&
+        (now - last_user_data_save_) < kUserDataSaveMinInterval) {
+        return;
+    }
+
+    std::string hist_bytes;
+    bool has_hist = false;
+    try {
+        if (ime_->model() != nullptr) {
+            std::ostringstream hist_out(std::ios::out | std::ios::binary);
+            ime_->model()->save(hist_out);
+            hist_bytes = hist_out.str();
+            has_hist = true;
+        }
+    } catch (const std::exception &e) {
+        FCITX_WARN() << "ArongStudy: exception serializing user history: " << e.what();
+    }
+
+    std::string dict_bytes;
+    bool has_dict = false;
+    try {
+        if (ime_->dict() != nullptr) {
+            std::ostringstream dict_out(std::ios::out | std::ios::binary);
+            ime_->dict()->save(libime::PinyinDictionary::UserDict, dict_out, libime::PinyinDictFormat::Binary);
+            dict_bytes = dict_out.str();
+            has_dict = true;
+        }
+    } catch (const std::exception &e) {
+        FCITX_WARN() << "ArongStudy: exception serializing user dict: " << e.what();
+    }
+
+    if (!has_hist && !has_dict) {
+        return;
+    }
+
+    learned_since_save_ = 0;
+    last_user_data_save_ = now;
+    const auto hist_path = DefaultUserHistoryPath();
+    const auto dict_path = DefaultUserDictPath();
+
+    auto write_blobs = [has_hist, has_dict, hist_path, dict_path, hist_bytes = std::move(hist_bytes),
+                        dict_bytes = std::move(dict_bytes)]() {
+        if (has_hist) {
+            std::string err;
+            if (!WriteBytesAtomic(hist_path, hist_bytes, 0600U, &err)) {
+                FCITX_WARN() << "ArongStudy: failed saving user history: " << err;
+            }
+        }
+        if (has_dict) {
+            std::string err;
+            if (!WriteBytesAtomic(dict_path, dict_bytes, 0600U, &err)) {
+                FCITX_WARN() << "ArongStudy: failed saving user dict: " << err;
+            }
+        }
+    };
+
+    JoinUserDataSaveThread();
+    if (force) {
+        write_blobs();
+    } else {
+        // Offload fsync + atomic rename off the Fcitx5 keystroke/event thread.
+        user_data_save_thread_ = std::thread(std::move(write_blobs));
+    }
+}
+
+void ArongStudyEngine::RecordLearnedWord() {
+    ++learned_since_save_;
+    if (learned_since_save_ >= kUserDataSaveThreshold) {
+        ScheduleUserDataSave();
+    }
+}
+
+void ArongStudyEngine::save() {
+    user_data_save_timer_.reset();
+    SaveUserData(true);
+    JoinUserDataSaveThread();
 }
 
 void ArongStudyEngine::ApplyConfigToIme() {
@@ -381,9 +593,11 @@ void ArongStudyEngine::ApplyConfigToIme() {
     }
 
     const bool active_sentence = IsSentenceModeActive();
-    instance_->inputContextManager().foreach ([this, active_sentence](fcitx::InputContext *ic) {
+    const OutputMode configured_output = config_.default_output_english ? OutputMode::English : OutputMode::Chinese;
+    instance_->inputContextManager().foreach ([this, active_sentence, configured_output](fcitx::InputContext *ic) {
         if (auto *state = ic->propertyFor(&factory_)) {
             state->pinyin_ctx.setUseShuangpin(config_.schema == "shuangpin");
+            const bool idle_ic = !state->sentence.HasSentence() && state->pinyin_ctx.empty();
             const bool disabling_sentence = state->sentence.SentenceModeEnabled() && !active_sentence;
             if (disabling_sentence && state->sentence.HasSentence()) {
                 const std::string pending_cn = state->sentence.Buffer();
@@ -395,10 +609,14 @@ void ArongStudyEngine::ApplyConfigToIme() {
                     }
                 }
                 state->sentence.SetSentenceModeEnabled(false);
+                state->sentence.SetOutputMode(configured_output);
                 ic->commitString(pending_cn);
                 UpdateUi(ic, state);
             } else {
                 state->sentence.SetSentenceModeEnabled(active_sentence);
+                if (idle_ic) {
+                    state->sentence.SetOutputMode(configured_output);
+                }
             }
         }
         return true;
@@ -441,7 +659,7 @@ void ArongStudyEngine::reloadConfig() {
 }
 
 void ArongStudyEngine::activate(const fcitx::InputMethodEntry & /*entry*/, fcitx::InputContextEvent &event) {
-    last_known_im_ = kInputMethodName;
+    last_known_im_ = dbus_contract::kInputMethodName;
     last_known_active_ = true;
     if (auto *ic = event.inputContext()) {
         if (auto *state = ic->propertyFor(&factory_)) {
@@ -455,9 +673,10 @@ void ArongStudyEngine::activate(const fcitx::InputMethodEntry & /*entry*/, fcitx
 
 void ArongStudyEngine::deactivate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) {
     reset(entry, event);
+    SaveUserData(false);
     if (auto *ic = event.inputContext()) {
         last_known_im_ = instance_->inputMethod(ic);
-        last_known_active_ = (last_known_im_ == kInputMethodName);
+        last_known_active_ = (last_known_im_ == dbus_contract::kInputMethodName);
     } else {
         last_known_active_ = false;
     }
@@ -476,6 +695,8 @@ void ArongStudyEngine::ResetAll(fcitx::InputContext *ic, ArongStudyState *state)
     state->pinyin_ctx.clear();
     state->transient_notice.clear();
     state->shift_pressed_clean = false;
+    state->double_quote_open = false;
+    state->single_quote_open = false;
     state->watchdog_timer.reset();
     const auto act = state->sentence.Reset();
     translator_.CancelSpeculative();
@@ -606,22 +827,30 @@ void ArongStudyEngine::ApplySentenceAction(fcitx::InputContext *ic, ArongStudySt
 
     if (action.request_translation && !action.translation_source.empty() && ic->hasFocus() &&
         !ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
-        auto ic_ref = ic->watch();
-        auto alive = alive_;
-        const std::uint64_t rev = state->sentence.Revision();
-        state->last_translation_revision = rev;
-        translator_.Request(rev, action.translation_source, action.request_immediate, action.request_retry,
-                            [this, ic_ref = std::move(ic_ref), alive = std::move(alive)](TranslationResult res) {
-                                if (!alive->load(std::memory_order_acquire)) {
-                                    return;
-                                }
-                                instance_->eventDispatcher().scheduleWithContext(
-                                    ic_ref, [this, ic_ref, alive, res = std::move(res)]() mutable {
-                                        if (alive->load(std::memory_order_acquire)) {
-                                            OnAsyncTranslationResult(ic_ref, std::move(res));
-                                        }
-                                    });
-                            });
+        if (!action.request_immediate && !state->pinyin_ctx.empty()) {
+            // Never trigger auto-debounced translation while Chinese IME composition is uncommitted.
+            if (state->last_translation_revision != 0) {
+                translator_.Cancel(state->last_translation_revision);
+            }
+            state->sentence.DismissTranslation();
+        } else {
+            auto ic_ref = ic->watch();
+            auto alive = alive_;
+            const std::uint64_t rev = state->sentence.Revision();
+            state->last_translation_revision = rev;
+            translator_.Request(rev, action.translation_source, action.request_immediate, action.request_retry,
+                                [this, ic_ref = std::move(ic_ref), alive = std::move(alive)](TranslationResult res) {
+                                    if (!alive->load(std::memory_order_acquire)) {
+                                        return;
+                                    }
+                                    instance_->eventDispatcher().scheduleWithContext(
+                                        ic_ref, [this, ic_ref, alive, res = std::move(res)]() mutable {
+                                            if (alive->load(std::memory_order_acquire)) {
+                                                OnAsyncTranslationResult(ic_ref, std::move(res));
+                                            }
+                                        });
+                                });
+        }
     }
 
     UpdateUi(ic, state, keep_candidates);
@@ -656,37 +885,13 @@ bool ArongStudyEngine::FlushRemainingPinyinToSentence(fcitx::InputContext *ic, A
                 ApplySentenceAction(ic, state, act);
                 return false;
             }
+            state->pinyin_ctx.learn();
+            RecordLearnedWord();
             state->pinyin_ctx.clear();
             ApplySentenceAction(ic, state, act);
         }
     }
     return true;
-}
-
-void ArongStudyEngine::MaybeScheduleSpeculativePreview(fcitx::InputContext *ic, ArongStudyState *state) {
-    if (ic == nullptr || state == nullptr || !IsSentenceModeActive() || !state->sentence.IsEnglishOutput() ||
-        !ic->hasFocus() || ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-        state->pinyin_ctx.empty()) {
-        translator_.CancelSpeculative();
-        return;
-    }
-    const auto [py_text, py_cursor] = state->pinyin_ctx.preeditWithCursor();
-    (void)py_cursor;
-    if (CountPinyinSyllables(py_text) < 4) {
-        translator_.CancelSpeculative();
-        return;
-    }
-    const auto &cands = state->pinyin_ctx.candidates();
-    if (cands.empty()) {
-        translator_.CancelSpeculative();
-        return;
-    }
-    const std::string spec = state->sentence.Buffer() + state->pinyin_ctx.selectedSentence() + cands[0].toString();
-    if (SentenceState::CountHanCodepoints(spec) >= SentenceState::kMinAutoPreviewHanChars) {
-        translator_.RequestSpeculative(spec, std::chrono::milliseconds(300));
-    } else {
-        translator_.CancelSpeculative();
-    }
 }
 
 void ArongStudyEngine::SelectCandidate(fcitx::InputContext *ic, std::size_t index) {
@@ -713,15 +918,12 @@ void ArongStudyEngine::SelectCandidate(fcitx::InputContext *ic, std::size_t inde
             ApplySentenceAction(ic, state, action);
             return;
         }
-        if (!IsSentenceModeActive()) {
-            state->pinyin_ctx.learn();
-        }
-        translator_.CancelSpeculative();
+        state->pinyin_ctx.learn();
+        RecordLearnedWord();
         state->pinyin_ctx.clear();
         ApplySentenceAction(ic, state, action);
     } else {
         UpdateUi(ic, state);
-        MaybeScheduleSpeculativePreview(ic, state);
     }
 }
 
@@ -797,13 +999,12 @@ void ArongStudyEngine::UpdateUi(fcitx::InputContext *ic, ArongStudyState *state,
             list->setPageSize(std::clamp(config_.page_size, 3, 9));
             list->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
 
-            std::vector<std::string> labels;
-            for (int i = 1; i <= 9; ++i) {
-                labels.push_back(std::to_string(i) + ". ");
-            }
-            list->setLabels(labels);
+            static const std::vector<std::string> kLabels = {
+                "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ", "8. ", "9. ",
+            };
+            list->setLabels(kLabels);
 
-            const std::size_t max_cands = std::min<std::size_t>(cands.size(), 90);
+            const std::size_t max_cands = std::min<std::size_t>(cands.size(), kMaxDisplayedCandidates);
             for (std::size_t i = 0; i < max_cands; ++i) {
                 list->append<ArongCandidateWord>(this, i, fcitx::Text(cands[i].toString()));
             }
@@ -962,8 +1163,12 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
         }
         if (has_pinyin) {
             state->pinyin_ctx.backspace();
-            UpdateUi(ic, state);
-            MaybeScheduleSpeculativePreview(ic, state);
+            if (state->pinyin_ctx.empty() && active_sentence && state->sentence.HasSentence() &&
+                state->sentence.IsEnglishOutput() && state->sentence.Phase() == TranslationPhase::Idle) {
+                ApplySentenceAction(ic, state, state->sentence.ResumeAutoPreview());
+            } else {
+                UpdateUi(ic, state);
+            }
         } else if (has_sentence) {
             const auto act = state->sentence.BackspaceUndo();
             ApplySentenceAction(ic, state, act);
@@ -1082,12 +1287,37 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
         keyEvent.filterAndAccept();
         if (state->sentence.IsPendingAutoCommit()) {
             ApplySentenceAction(ic, state, state->sentence.CancelPending());
+        } else if (state->sentence.Phase() == TranslationPhase::Pending) {
+            // Suppress auto-debounced translation while user starts uncommitted pinyin composition.
+            const auto dismiss = state->sentence.DismissTranslation();
+            if (dismiss.cancel_translation && state->last_translation_revision != 0) {
+                translator_.Cancel(state->last_translation_revision);
+            }
         }
         const char ch = static_cast<char>(sym);
         state->pinyin_ctx.type(std::string_view(&ch, 1));
         UpdateUi(ic, state);
-        MaybeScheduleSpeculativePreview(ic, state);
         return;
+    }
+
+    // 8b. Uppercase letters (Shift+A..Z) while composing preserve text order instead of passing through out-of-order
+    if (sym >= FcitxKey_A && sym <= FcitxKey_Z) {
+        const char upper = static_cast<char>(sym);
+        if (active_sentence && composing) {
+            keyEvent.filterAndAccept();
+            if (has_pinyin && !FlushRemainingPinyinToSentence(ic, state)) {
+                return;
+            }
+            const auto act = state->sentence.AddSelection(std::string_view(&upper, 1));
+            ApplySentenceAction(ic, state, act);
+            return;
+        }
+        if (has_pinyin) {
+            keyEvent.filterAndAccept();
+            SelectCandidate(ic, 0);
+            ic->commitString(std::string(1, upper));
+            return;
+        }
     }
 
     // 9. Digits while holding sentence buffer with no active pinyin append directly to sentence
@@ -1100,28 +1330,33 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
         return;
     }
 
-    // 10. Punctuation handling (synced with Shift output mode / punctuation_lock)
+    // 10. Punctuation handling (synced with Shift output mode / punctuation_lock, including paired quotes)
     const bool use_cn_punc = ShouldUseChinesePunctuation(state);
-    const std::string_view punc = MapPunctuation(sym, use_cn_punc);
-    if (!punc.empty()) {
+    const MappedPunctuation punc = MapPunctuation(sym, use_cn_punc, state);
+    if (!punc.text.empty()) {
         if (active_sentence && composing) {
             keyEvent.filterAndAccept();
             if (has_pinyin && !FlushRemainingPinyinToSentence(ic, state)) {
                 return;
             }
-            const auto act = state->sentence.AppendPunctuation(punc);
+            const auto act = state->sentence.AppendPunctuation(punc.text);
+            if (!act.rejected) {
+                ApplyPunctuationQuoteState(state, punc);
+            }
             ApplySentenceAction(ic, state, act);
             return;
         }
         if (has_pinyin) {
             keyEvent.filterAndAccept();
             SelectCandidate(ic, 0);
-            ic->commitString(std::string(punc));
+            ApplyPunctuationQuoteState(state, punc);
+            ic->commitString(std::string(punc.text));
             return;
         }
         if (use_cn_punc) {
             keyEvent.filterAndAccept();
-            ic->commitString(std::string(punc));
+            ApplyPunctuationQuoteState(state, punc);
+            ic->commitString(std::string(punc.text));
             return;
         }
     }
@@ -1152,74 +1387,104 @@ fcitx::InputContext *ArongStudyEngine::ResolveTargetInputContext() {
     return instance_->mostRecentInputContext();
 }
 
-std::string ArongStudyEngine::BuildStatusJson() {
+void ArongStudyEngine::RefreshStartupLanguageCache(bool force) {
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(fcitx_config_path_, ec);
+    if (ec) {
+        cached_active_by_default_ = false;
+        has_cached_fcitx_cfg_mtime_ = false;
+        return;
+    }
+    if (!force && has_cached_fcitx_cfg_mtime_ && mtime == cached_fcitx_cfg_mtime_) {
+        return;
+    }
+    cached_fcitx_cfg_mtime_ = mtime;
+    has_cached_fcitx_cfg_mtime_ = true;
+    cached_active_by_default_ = ReadFcitxActiveByDefault(fcitx_config_path_);
+}
+
+ArongStudyEngine::StatusSnapshot ArongStudyEngine::CollectStatusSnapshot() {
     auto *ic = ResolveTargetInputContext();
     std::string im = last_known_im_;
     bool active = last_known_active_;
     if (ic != nullptr && ic->hasFocus()) {
         im = instance_->inputMethod(ic);
-        active = (im == kInputMethodName);
+        active = (im == dbus_contract::kInputMethodName);
         last_known_im_ = im;
         last_known_active_ = active;
     }
     if (im.empty()) {
         im = instance_->currentInputMethod();
         if (!im.empty()) {
-            active = (im == kInputMethodName);
+            active = (im == dbus_contract::kInputMethodName);
         }
     }
 
     const ArongStudyState *state = ic != nullptr ? ic->propertyFor(&factory_) : nullptr;
     const bool api_ok = IsUsableApiConfig(config_);
     const bool active_sentence = config_.sentence_translation && api_ok;
-    std::string output_mode = "en";
+    std::string output_mode = config_.default_output_english ? "en" : "cn";
     std::string translation_state = "idle";
-    std::string label = "en";
 
     if (active) {
         if (active_sentence) {
             const bool is_en = state != nullptr ? state->sentence.IsEnglishOutput() : config_.default_output_english;
             output_mode = is_en ? "en" : "cn";
             translation_state = state != nullptr ? state->sentence.TranslationStateString() : "idle";
-            label = state != nullptr ? state->sentence.BarLabel(true) : (is_en ? "EN译" : "cn");
         } else if (config_.sentence_translation && !api_ok) {
             const bool en_pass = state != nullptr && state->english_passthrough;
             output_mode = en_pass ? "en" : "cn";
             translation_state = "unconfigured";
-            label = en_pass ? "en" : "未配置";
         } else {
             const bool en_pass = state != nullptr && state->english_passthrough;
             output_mode = en_pass ? "en" : "cn";
-            label = en_pass ? "en" : "cn";
         }
     }
 
-    std::string tooltip = "Arong Study IME";
-    if (!active) {
-        tooltip += " (English)\nLeft click to switch\nRight click for settings";
-    } else if (active_sentence) {
-        tooltip += " · " + label + " (" + config_.prompt_id + ")" +
-                   "\nShift: EN/CN output · Enter: EN · Ctrl+Enter: CN" + "\nRight click for settings";
-    } else if (config_.sentence_translation && !api_ok) {
-        tooltip += " · 未配置 API（当前按中文拼音输出）\nRight click for settings";
-    } else {
-        tooltip += " · " + label + "\nLeft click to switch\nRight click for settings";
-    }
+    std::string target_host;
+    (void)openai_url::ParseHttpHost(config_.endpoint, target_host);
+    const bool api_is_local = openai_url::IsDirectLocalUrl(config_.endpoint);
 
+    StatusSnapshot snap;
+    snap.active = active;
+    snap.im = im.empty() ? "keyboard-us" : std::move(im);
+    snap.output_mode = std::move(output_mode);
+    snap.sentence_translation = config_.sentence_translation;
+    snap.translation_state = std::move(translation_state);
+    snap.prompt_preset = config_.prompt_id;
+    snap.prompt_is_custom = !prompts::IsBuiltinPromptId(config_.prompt_id);
+    snap.cet_gloss = config_.sentence_vocabulary;
+    snap.schema = config_.schema;
+    snap.shuangpin_schema = config_.shuangpin_schema;
+    snap.fuzzy_pinyin = config_.fuzzy_pinyin;
+    snap.api_configured = api_ok;
+    snap.api_provider = config_.provider;
+    snap.api_target_host = std::move(target_host);
+    snap.api_is_local = api_is_local;
+    snap.startup_active_by_default = cached_active_by_default_;
+    return snap;
+}
+
+std::string ArongStudyEngine::BuildStatusJson() {
+    RefreshStartupLanguageCache(false);
+    const StatusSnapshot snap = CollectStatusSnapshot();
     const nlohmann::json j = {
-        {"active", active},
-        {"im", im.empty() ? "keyboard-us" : im},
-        {"output_mode", output_mode},
-        {"sentence_translation", config_.sentence_translation},
-        {"translation_state", translation_state},
-        {"prompt_preset", config_.prompt_id},
-        {"cet_gloss", config_.sentence_vocabulary},
-        {"schema", config_.schema},
-        {"shuangpin_schema", config_.shuangpin_schema},
-        {"fuzzy_pinyin", config_.fuzzy_pinyin},
-        {"api_configured", api_ok},
-        {"label", label},
-        {"tooltip", tooltip},
+        {"active", snap.active},
+        {"im", snap.im},
+        {"output_mode", snap.output_mode},
+        {"sentence_translation", snap.sentence_translation},
+        {"translation_state", snap.translation_state},
+        {"prompt_preset", snap.prompt_preset},
+        {"prompt_is_custom", snap.prompt_is_custom},
+        {"cet_gloss", snap.cet_gloss},
+        {"schema", snap.schema},
+        {"shuangpin_schema", snap.shuangpin_schema},
+        {"fuzzy_pinyin", snap.fuzzy_pinyin},
+        {"api_configured", snap.api_configured},
+        {"api_provider", snap.api_provider},
+        {"api_target_host", snap.api_target_host},
+        {"api_is_local", snap.api_is_local},
+        {"startup_language", snap.startup_active_by_default ? "cn" : "en"},
     };
     return j.dump();
 }
@@ -1228,23 +1493,43 @@ void ArongStudyEngine::EmitStatusIfChanged(bool force) {
     if (!dbus_object_ || !dbus_object_->isRegistered()) {
         return;
     }
-    const std::string status = BuildStatusJson();
-    if (force || status != last_emitted_status_) {
-        last_emitted_status_ = status;
-        dbus_object_->EmitStateChanged(status);
+    const StatusSnapshot snap = CollectStatusSnapshot();
+    if (!force && has_emitted_status_ && snap == last_emitted_snapshot_) {
+        return;
     }
+    last_emitted_snapshot_ = snap;
+    has_emitted_status_ = true;
+    const nlohmann::json j = {
+        {"active", snap.active},
+        {"im", snap.im},
+        {"output_mode", snap.output_mode},
+        {"sentence_translation", snap.sentence_translation},
+        {"translation_state", snap.translation_state},
+        {"prompt_preset", snap.prompt_preset},
+        {"prompt_is_custom", snap.prompt_is_custom},
+        {"cet_gloss", snap.cet_gloss},
+        {"schema", snap.schema},
+        {"shuangpin_schema", snap.shuangpin_schema},
+        {"fuzzy_pinyin", snap.fuzzy_pinyin},
+        {"api_configured", snap.api_configured},
+        {"api_provider", snap.api_provider},
+        {"api_target_host", snap.api_target_host},
+        {"api_is_local", snap.api_is_local},
+        {"startup_language", snap.startup_active_by_default ? "cn" : "en"},
+    };
+    dbus_object_->EmitStateChanged(j.dump());
 }
 
 void ArongStudyEngine::DbusToggleInput() {
     auto *ic = ResolveTargetInputContext();
     if (ic != nullptr) {
         const std::string cur = instance_->inputMethod(ic);
-        if (cur == kInputMethodName) {
+        if (cur == dbus_contract::kInputMethodName) {
             instance_->deactivate();
             last_known_active_ = false;
         } else {
-            instance_->setCurrentInputMethod(ic, kInputMethodName, false);
-            last_known_im_ = kInputMethodName;
+            instance_->setCurrentInputMethod(ic, dbus_contract::kInputMethodName, false);
+            last_known_im_ = dbus_contract::kInputMethodName;
             last_known_active_ = true;
         }
     } else {
@@ -1263,8 +1548,14 @@ void ArongStudyEngine::DbusToggleOutputMode() {
                 state->english_passthrough = !state->english_passthrough;
             }
             ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+            EmitStatusIfChanged(true);
+            return;
         }
     }
+    // No active input context: flip persistent default so the user sees immediate feedback.
+    config_.default_output_english = !config_.default_output_english;
+    SaveConfigAtomic(DefaultConfigPath(), config_);
+    ApplyConfigToIme();
     EmitStatusIfChanged(true);
 }
 
@@ -1293,11 +1584,20 @@ void ArongStudyEngine::DbusSetPromptPreset(const std::string &preset) {
 void ArongStudyEngine::DbusReloadConfig() {
     const Config prev = config_;
     config_ = LoadConfig(DefaultConfigPath());
-    if (config_.sentence_vocabulary && !cet_dict_.IsLoaded()) {
-        cet_dict_.Open(DefaultCetDictPath());
+    RefreshStartupLanguageCache(true);
+    if (config_.sentence_vocabulary) {
+        if (!cet_dict_ || !cet_dict_->IsLoaded()) {
+            auto dict = std::make_shared<CetDictionary>();
+            if (dict->Open(DefaultCetDictPath())) {
+                cet_dict_ = std::move(dict);
+            }
+        }
+    } else if (cet_dict_) {
+        // Release shared ownership so translator unmaps cet.bin once any in-flight job finishes.
+        cet_dict_.reset();
     }
     ApplyConfigToIme();
-    translator_.SetCetDictionary(cet_dict_.IsLoaded() ? &cet_dict_ : nullptr);
+    translator_.SetCetDictionary(cet_dict_);
     translator_.UpdateConfig(config_);
     const bool translation_cfg_changed =
         prev.provider != config_.provider || prev.endpoint != config_.endpoint || prev.token != config_.token ||

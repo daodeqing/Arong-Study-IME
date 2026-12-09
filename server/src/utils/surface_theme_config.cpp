@@ -33,7 +33,16 @@ std::unordered_map<std::string, std::string> ReadAppearance()
     if (ime_data.empty())
         return values;
 
-    std::ifstream input(std::filesystem::path(ime_data) / L"config.toml");
+    constexpr std::uintmax_t kMaxConfigFileBytes = 1024ULL * 1024ULL;
+    const auto cfg_path = std::filesystem::path(ime_data) / L"config.toml";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(cfg_path, ec) || ec)
+        return values;
+    const auto file_bytes = std::filesystem::file_size(cfg_path, ec);
+    if (ec || file_bytes > kMaxConfigFileBytes)
+        return values;
+
+    std::ifstream input(cfg_path);
     bool in_appearance = false;
     for (std::string line; std::getline(input, line);)
     {

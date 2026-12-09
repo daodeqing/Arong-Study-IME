@@ -1,5 +1,6 @@
 #include "core/config.h"
 #include "core/openai_url.h"
+#include "core/paths.h"
 
 #include <algorithm>
 #include <array>
@@ -20,6 +21,17 @@
 
 namespace arong_study {
 namespace {
+
+constexpr std::size_t kMaxConfigFileBytes = 1024U * 1024U;
+constexpr std::size_t kMaxShortFieldBytes = 2048U;
+constexpr std::size_t kMaxPromptFieldBytes = 8192U;
+
+std::string ClampField(std::string value, std::size_t max_bytes) {
+    if (value.size() > max_bytes) {
+        value.resize(max_bytes);
+    }
+    return value;
+}
 
 std::string Trim(std::string_view view) {
     const auto non_space = [](unsigned char c) { return !std::isspace(c); };
@@ -171,16 +183,6 @@ std::string ParseStringValue(std::string_view raw) {
     return trimmed;
 }
 
-std::filesystem::path EnvPathOrSubdir(const char *xdg_var, std::string_view fallback_rel) {
-    if (const char *xdg = std::getenv(xdg_var); xdg != nullptr && xdg[0] != '\0') {
-        return std::filesystem::path(xdg);
-    }
-    if (const char *home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
-        return std::filesystem::path(home) / fallback_rel;
-    }
-    return std::filesystem::path(".") / fallback_rel;
-}
-
 } // namespace
 
 std::filesystem::path DefaultConfigPath(const std::filesystem::path &config_root_override) {
@@ -191,41 +193,27 @@ std::filesystem::path DefaultConfigPath(const std::filesystem::path &config_root
         override_path != nullptr && override_path[0] != '\0') {
         return std::filesystem::path(override_path);
     }
-    return EnvPathOrSubdir("XDG_CONFIG_HOME", ".config") / "arong-study-ime" / "config.toml";
+    return ResolveConfigRoot() / "arong-study-ime" / "config.toml";
 }
 
 std::filesystem::path DefaultStateDir(const std::filesystem::path &state_root_override) {
-    if (!state_root_override.empty()) {
-        return state_root_override / "community.arong-study-ime";
-    }
-    return EnvPathOrSubdir("XDG_STATE_HOME", ".local/state") / "community.arong-study-ime";
+    return ResolveStateRoot(state_root_override) / "community.arong-study-ime";
 }
 
 std::filesystem::path DefaultCetDictPath() {
-    if (const char *override_path = std::getenv("ARONG_CET_BIN_PATH");
-        override_path != nullptr && override_path[0] != '\0') {
-        return std::filesystem::path(override_path);
-    }
-    const auto user_path = EnvPathOrSubdir("XDG_DATA_HOME", ".local/share") / "arong-study-ime" / "cet.bin";
-    std::error_code ec;
-    if (std::filesystem::exists(user_path, ec)) {
-        return user_path;
-    }
-    return std::filesystem::path("/usr/share/arong-study-ime/cet.bin");
+    return ResolveDataFile("ARONG_CET_BIN_PATH", "cet.bin");
 }
 
 std::filesystem::path DefaultDevSpokenDictPath() {
-    if (const char *override_path = std::getenv("ARONG_DEV_SPOKEN_DICT_PATH");
-        override_path != nullptr && override_path[0] != '\0') {
-        return std::filesystem::path(override_path);
-    }
-    const auto user_path =
-        EnvPathOrSubdir("XDG_DATA_HOME", ".local/share") / "arong-study-ime" / "arong_dev_spoken.dict";
-    std::error_code ec;
-    if (std::filesystem::exists(user_path, ec)) {
-        return user_path;
-    }
-    return std::filesystem::path("/usr/share/arong-study-ime/arong_dev_spoken.dict");
+    return ResolveDataFile("ARONG_DEV_SPOKEN_DICT_PATH", "arong_dev_spoken.dict");
+}
+
+std::filesystem::path DefaultUserHistoryPath(const std::filesystem::path &data_root_override) {
+    return UserDataDir(data_root_override) / "user.history";
+}
+
+std::filesystem::path DefaultUserDictPath(const std::filesystem::path &data_root_override) {
+    return UserDataDir(data_root_override) / "user.dict";
 }
 
 Config ParseConfigToml(std::string_view content) {
@@ -319,7 +307,7 @@ Config ParseConfigToml(std::string_view content) {
                 }
             } else if (key == "shuangpin_schema") {
                 if (!value.empty()) {
-                    cfg.shuangpin_schema = ToLower(value);
+                    cfg.shuangpin_schema = ClampField(ToLower(value), 64U);
                 }
             } else if (key == "default_output_english") {
                 cfg.default_output_english = ParseBool(val_raw, cfg.default_output_english);
@@ -334,24 +322,24 @@ Config ParseConfigToml(std::string_view content) {
         } else if (section == "ai_assistant") {
             if (key == "provider") {
                 if (!value.empty()) {
-                    cfg.provider = ToLower(value);
+                    cfg.provider = ClampField(ToLower(value), 64U);
                 }
             } else if (key == "endpoint") {
-                cfg.endpoint = value;
+                cfg.endpoint = ClampField(std::move(value), kMaxShortFieldBytes);
             } else if (key == "token") {
-                cfg.token = value;
+                cfg.token = ClampField(std::move(value), kMaxShortFieldBytes);
             } else if (key == "model") {
-                cfg.model = value;
+                cfg.model = ClampField(std::move(value), kMaxShortFieldBytes);
             } else if (key == "prompt_id") {
                 if (!value.empty()) {
-                    cfg.prompt_id = ToLower(value);
+                    cfg.prompt_id = ClampField(ToLower(value), 64U);
                 }
             } else if (key == "prompt_custom_1" || (key == "prompt" && cfg.prompt_custom_1.empty())) {
-                cfg.prompt_custom_1 = value;
+                cfg.prompt_custom_1 = ClampField(std::move(value), kMaxPromptFieldBytes);
             } else if (key == "prompt_custom_2") {
-                cfg.prompt_custom_2 = value;
+                cfg.prompt_custom_2 = ClampField(std::move(value), kMaxPromptFieldBytes);
             } else if (key == "prompt_custom_3") {
-                cfg.prompt_custom_3 = value;
+                cfg.prompt_custom_3 = ClampField(std::move(value), kMaxPromptFieldBytes);
             } else if (key == "connect_timeout_ms" && !is_multiline) {
                 cfg.connect_timeout_ms = ParseClampedInt(val_raw, cfg.connect_timeout_ms, 200, 30000);
             } else if (key == "request_timeout_ms" && !is_multiline) {
@@ -366,7 +354,7 @@ Config ParseConfigToml(std::string_view content) {
                     cfg.proxy_mode = lower;
                 }
             } else if (key == "proxy_server") {
-                cfg.proxy_server = value;
+                cfg.proxy_server = ClampField(std::move(value), kMaxShortFieldBytes);
             }
         }
     }
@@ -431,26 +419,12 @@ ConfigLoadStatus LoadConfigStrict(const std::filesystem::path &path, Config *con
         return ConfigLoadStatus::Error;
     }
 
-    errno = 0;
-    std::ifstream input(path, std::ios::in | std::ios::binary);
-    if (!input) {
-        if (error_out != nullptr) {
-            const int err_no = errno;
-            *error_out = "Could not open config file " + path.string() +
-                         (err_no != 0 ? (": " + std::string(std::strerror(err_no))) : std::string{});
-        }
-        return ConfigLoadStatus::Error;
-    }
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
-    if (!input && !input.eof()) {
-        if (error_out != nullptr) {
-            *error_out = "Failed reading config file: " + path.string();
-        }
+    std::string raw_text;
+    if (!ReadFileBounded(path, kMaxConfigFileBytes, &raw_text, error_out)) {
         return ConfigLoadStatus::Error;
     }
     if (config_out != nullptr) {
-        *config_out = ParseConfigToml(buffer.str());
+        *config_out = ParseConfigToml(raw_text);
     }
     return ConfigLoadStatus::Loaded;
 }
@@ -466,102 +440,7 @@ Config LoadConfig(const std::filesystem::path &path, std::string *error_out) {
 
 bool SaveConfigAtomic(const std::filesystem::path &path, const Config &config, std::string *error_out) {
     const std::string payload = SerializeConfigToml(config);
-    std::error_code ec;
-    const std::filesystem::path parent = path.parent_path();
-    if (!parent.empty()) {
-        std::filesystem::create_directories(parent, ec);
-        if (ec) {
-            if (error_out != nullptr) {
-                *error_out = "Failed to create config directory: " + ec.message();
-            }
-            return false;
-        }
-    }
-
-#ifndef _WIN32
-    std::string tmpl = path.string() + ".tmp.XXXXXX";
-    std::vector<char> mutable_tmpl(tmpl.begin(), tmpl.end());
-    mutable_tmpl.push_back('\0');
-    const int fd = ::mkstemp(mutable_tmpl.data());
-    if (fd < 0) {
-        if (error_out != nullptr) {
-            *error_out = std::string("mkstemp failed: ") + std::strerror(errno);
-        }
-        return false;
-    }
-    const std::string tmp_path(mutable_tmpl.data());
-    auto cleanup_tmp = [&] {
-        ::close(fd);
-        ::unlink(tmp_path.c_str());
-    };
-
-    if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
-        if (error_out != nullptr) {
-            *error_out = std::string("fchmod(0600) failed: ") + std::strerror(errno);
-        }
-        cleanup_tmp();
-        return false;
-    }
-
-    std::size_t written = 0;
-    while (written < payload.size()) {
-        const ssize_t n = ::write(fd, payload.data() + written, payload.size() - written);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            if (error_out != nullptr) {
-                *error_out = std::string("write failed: ") + std::strerror(errno);
-            }
-            cleanup_tmp();
-            return false;
-        }
-        written += static_cast<std::size_t>(n);
-    }
-
-    if (::fsync(fd) != 0) {
-        if (error_out != nullptr) {
-            *error_out = std::string("fsync failed: ") + std::strerror(errno);
-        }
-        cleanup_tmp();
-        return false;
-    }
-    if (::close(fd) != 0) {
-        ::unlink(tmp_path.c_str());
-        if (error_out != nullptr) {
-            *error_out = std::string("close failed: ") + std::strerror(errno);
-        }
-        return false;
-    }
-    if (::rename(tmp_path.c_str(), path.c_str()) != 0) {
-        ::unlink(tmp_path.c_str());
-        if (error_out != nullptr) {
-            *error_out = std::string("rename failed: ") + std::strerror(errno);
-        }
-        return false;
-    }
-    return true;
-#else
-    const std::filesystem::path tmp = path.string() + ".tmp";
-    std::ofstream out(tmp, std::ios::out | std::ios::binary | std::ios::trunc);
-    if (!out || !(out << payload)) {
-        if (error_out != nullptr) {
-            *error_out = "Failed writing temporary config file";
-        }
-        std::filesystem::remove(tmp, ec);
-        return false;
-    }
-    out.close();
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) {
-        std::filesystem::remove(tmp, ec);
-        if (error_out != nullptr) {
-            *error_out = "Failed renaming temporary config file: " + ec.message();
-        }
-        return false;
-    }
-    return true;
-#endif
+    return WriteBytesAtomic(path, payload, 0600U, error_out);
 }
 
 std::string ResolveApiKey(const Config &config) {
@@ -596,7 +475,7 @@ bool IsUsableApiConfig(const Config &config) {
         return false;
     }
     const std::string endpoint = openai_url::ChatCompletionsEndpoint(config.endpoint);
-    if (!openai_url::IsHttpOrHttpsUrl(endpoint)) {
+    if (!openai_url::IsAllowedEndpointUrl(endpoint)) {
         return false;
     }
     if (Trim(config.model).empty()) {

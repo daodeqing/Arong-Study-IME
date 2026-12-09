@@ -166,7 +166,8 @@ private:
         } else if (method == "GET" && path == "/bad/models") {
             status = 401;
             status_text = "Unauthorized";
-            resp_body = R"({"error":{"message":"Invalid API key"}})";
+            resp_body =
+                R"json({"error":{"message":"Invalid API key: sk-test-token (Authorization: Bearer sk-leaked-bearer)"}})json";
         } else if (method == "POST" && path == "/v1/chat/completions") {
             resp_body = R"({"choices":[{"finish_reason":"stop","message":{"content":"Hello, world."}}]})";
         } else {
@@ -221,13 +222,38 @@ int main() {
         EXPECT(m3[1] == "gemini-2.5-flash");
 
         EXPECT(ParseModelListJson("not json").empty());
+
+        // Explicit upper bound on parsed model list size (2000 cap)
+        std::string huge = R"({"data":[)";
+        for (int i = 0; i < 2300; ++i) {
+            if (i > 0) {
+                huge += ',';
+            }
+            huge += R"({"id":"model-)" + std::to_string(i) + R"("})";
+        }
+        huge += "]}";
+        const auto capped = ParseModelListJson(huge);
+        EXPECT(capped.size() == 2000);
+
+        // Model IDs are bounded to 256 bytes and stripped of control characters.
+        const std::string long_id = "bad\x01\nid-" + std::string(400, 'm');
+        const auto sanitized = ParseModelListJson(R"({"data":[{"id":")" + std::string(400, 'm') + R"("}]})");
+        EXPECT(sanitized.size() == 1);
+        EXPECT(sanitized[0].size() == 256);
+        (void)long_id;
     }
 
-    // 2. Error message extraction
+    // 2. Error message extraction (with Bearer redaction and 512-byte cap)
     {
         EXPECT(ExtractApiErrorMessage(401, R"({"error":{"message":"bad key"}})") == "HTTP 401: bad key");
         EXPECT(ExtractApiErrorMessage(500, R"({"message":"internal failure"})") == "HTTP 500: internal failure");
         EXPECT(ExtractApiErrorMessage(502, "plain text") == "HTTP 502");
+        const std::string redacted =
+            ExtractApiErrorMessage(401, R"({"error":{"message":"rejected Bearer sk-secret-xyz token"}})");
+        EXPECT(redacted.find("sk-secret-xyz") == std::string::npos);
+        EXPECT(redacted.find("[REDACTED]") != std::string::npos);
+        const std::string long_err = ExtractApiErrorMessage(500, R"({"message":")" + std::string(1000, 'e') + R"("})");
+        EXPECT(long_err.size() <= 512);
     }
 
     // 3. Mock HTTP end-to-end FetchModels + TestChatConnection
@@ -269,7 +295,27 @@ int main() {
         EXPECT(!res.ok);
         EXPECT(res.http_code == 401);
         EXPECT(res.error.find("Invalid API key") != std::string::npos);
+        EXPECT(res.error.find("sk-test-token") == std::string::npos);
+        EXPECT(res.error.find("sk-leaked-bearer") == std::string::npos);
+        EXPECT(res.error.find("[REDACTED]") != std::string::npos);
         EXPECT(server.LastAuthHeader() == "Bearer sk-test-token");
+    }
+
+    // Public plaintext http:// endpoints are hard-blocked before any network I/O.
+    {
+        Config cfg;
+        cfg.provider = "custom";
+        cfg.endpoint = "http://api.example.com/v1";
+        cfg.token = "sk-secret";
+        cfg.model = "gpt-4o-mini";
+        const ModelListResult m = FetchModels(cfg);
+        EXPECT(!m.ok);
+        EXPECT(m.http_code == 0);
+        EXPECT(m.error.find("https://") != std::string::npos);
+        const ApiConnectionResult c = TestChatConnection(cfg);
+        EXPECT(!c.ok);
+        EXPECT(c.http_code == 0);
+        EXPECT(c.error.find("https://") != std::string::npos);
     }
 
     {

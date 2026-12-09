@@ -6,10 +6,13 @@
 #include "core/translator.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <dbus_public.h>
@@ -35,6 +38,8 @@ struct ArongStudyState : public fcitx::InputContextProperty {
     SentenceState sentence;
     bool english_passthrough = false;
     bool shift_pressed_clean = false;
+    bool double_quote_open = false;
+    bool single_quote_open = false;
     std::uint64_t last_translation_revision = 0;
     std::uint64_t expanded_preview_revision = 0;
     std::uint64_t watchdog_request_id = 0;
@@ -77,6 +82,7 @@ public:
     void reset(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
     void keyEvent(const fcitx::InputMethodEntry &entry, fcitx::KeyEvent &keyEvent) override;
     void reloadConfig() override;
+    void save() override;
 
     std::string subModeLabelImpl(const fcitx::InputMethodEntry &entry, fcitx::InputContext &ic) override;
     std::string subModeIconImpl(const fcitx::InputMethodEntry &entry, fcitx::InputContext &ic) override;
@@ -102,11 +108,36 @@ public:
     void DbusReloadConfig();
 
 private:
+    struct StatusSnapshot {
+        bool active = false;
+        std::string im;
+        std::string output_mode;
+        bool sentence_translation = false;
+        std::string translation_state;
+        std::string prompt_preset;
+        bool prompt_is_custom = false;
+        bool cet_gloss = false;
+        std::string schema;
+        std::string shuangpin_schema;
+        bool fuzzy_pinyin = false;
+        bool api_configured = false;
+        std::string api_provider;
+        std::string api_target_host;
+        bool api_is_local = true;
+        bool startup_active_by_default = false;
+
+        bool operator==(const StatusSnapshot &) const = default;
+    };
+
     void ApplyConfigToIme();
+    void LoadUserData();
+    void ScheduleUserDataSave();
+    void SaveUserData(bool force = false);
+    void JoinUserDataSaveThread();
+    void RecordLearnedWord();
     void InvalidateActiveTranslations();
     void ApplySentenceAction(fcitx::InputContext *ic, ArongStudyState *state, const SentenceAction &action,
                              bool keep_candidates = false);
-    void MaybeScheduleSpeculativePreview(fcitx::InputContext *ic, ArongStudyState *state);
     bool FlushRemainingPinyinToSentence(fcitx::InputContext *ic, ArongStudyState *state);
     void ArmWatchdog(fcitx::InputContext *ic, ArongStudyState *state, std::uint64_t request_id);
     void OnWatchdogTimeout(fcitx::InputContext *ic, std::uint64_t request_id);
@@ -115,21 +146,32 @@ private:
     void UpdateUi(fcitx::InputContext *ic, ArongStudyState *state, bool keep_candidates = false);
     void ResetAll(fcitx::InputContext *ic, ArongStudyState *state);
     bool ShouldUseChinesePunctuation(const ArongStudyState *state) const noexcept;
+    void RefreshStartupLanguageCache(bool force = false);
+    StatusSnapshot CollectStatusSnapshot();
     void EmitStatusIfChanged(bool force = false);
     fcitx::InputContext *ResolveTargetInputContext();
 
     fcitx::Instance *instance_;
     std::shared_ptr<std::atomic<bool>> alive_;
     Config config_;
-    CetDictionary cet_dict_;
+    std::shared_ptr<CetDictionary> cet_dict_;
     std::unique_ptr<libime::PinyinIME> ime_;
     SentenceTranslator translator_;
     fcitx::FactoryFor<ArongStudyState> factory_;
     std::unique_ptr<ArongStudyDbusObject> dbus_object_;
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> event_handlers_;
-    std::string last_emitted_status_;
+    std::unique_ptr<fcitx::EventSourceTime> user_data_save_timer_;
+    std::thread user_data_save_thread_;
+    std::filesystem::path fcitx_config_path_;
+    std::filesystem::file_time_type cached_fcitx_cfg_mtime_{};
+    bool has_cached_fcitx_cfg_mtime_ = false;
+    bool cached_active_by_default_ = false;
+    StatusSnapshot last_emitted_snapshot_;
+    bool has_emitted_status_ = false;
     bool last_known_active_ = false;
     std::string last_known_im_;
+    std::size_t learned_since_save_ = 0;
+    std::chrono::steady_clock::time_point last_user_data_save_{};
 
     FCITX_ADDON_DEPENDENCY_LOADER(dbus, instance_->addonManager());
 };

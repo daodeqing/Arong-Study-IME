@@ -407,12 +407,28 @@ bool ReadOptionalBool(const toml::table &table, const char *key, std::optional<b
 // path::string() throws right past the callers' toml handlers.
 std::optional<toml::table> ParseManifest(const std::filesystem::path &manifest)
 {
+    constexpr std::uintmax_t kMaxSkinManifestBytes = 1024ULL * 1024ULL;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(manifest, ec) || ec)
+    {
+        return std::nullopt;
+    }
+    const auto file_bytes = std::filesystem::file_size(manifest, ec);
+    if (ec || file_bytes > kMaxSkinManifestBytes)
+    {
+        return std::nullopt;
+    }
     std::ifstream input(manifest, std::ios::binary);
     if (!input)
     {
         return std::nullopt;
     }
-    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    std::string text;
+    text.resize(static_cast<std::size_t>(file_bytes));
+    if (file_bytes > 0 && !input.read(text.data(), static_cast<std::streamsize>(file_bytes)))
+    {
+        text.resize(static_cast<std::size_t>(input.gcount()));
+    }
     return toml::parse(text);
 }
 

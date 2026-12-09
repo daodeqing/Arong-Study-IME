@@ -1,7 +1,7 @@
 import QtQuick
-import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BarWidget {
@@ -14,78 +14,144 @@ BarWidget {
     im: "",
     mode: "unknown",
     output_mode: "en",
-    sentence_translation: true,
+    sentence_translation: false,
     translation_state: "idle",
     prompt_preset: "daily",
-    cet_gloss: true,
+    prompt_is_custom: false,
+    cet_gloss: false,
     schema: "quanpin",
     shuangpin_schema: "xiaohe",
     fuzzy_pinyin: false,
     api_configured: false,
-    startupLanguage: "en",
-    label: "--",
-    tooltip: "",
-    message: "正在连接阿龍学习输入法..."
+    api_provider: "local",
+    api_target_host: "",
+    api_is_local: true,
+    startup_language: "en",
+    ctlMissing: false,
+    message: ""
   })
   property bool watchEverHealthy: false
   property int reconnectAttempts: 0
+  property bool pendingOpen: false
+  property string lastStatusLine: ""
   readonly property int maxReconnectAttempts: 5
+  readonly property bool watchHealthy: root.watchEverHealthy && watchProc.running
 
   readonly property string controlPath: "arong-studyctl"
+  readonly property bool isLeader: ipc.enabled === true
   readonly property var panelItem: panelLoader.item
   readonly property bool opened: root.panelItem ? root.panelItem.opened === true : false
   readonly property bool popoutSwitchClosing: root.panelItem
     ? root.panelItem.popoutSwitchClosing === true
     : false
-  readonly property string label: root.computeLabel(root.status)
-  readonly property string computedTooltip: root.computeTooltip(root.status)
+  readonly property real openPanelIndicatorWidth: button.labelWidth
+  readonly property real openPanelIndicatorHeight: button.implicitHeight
+  readonly property string label: root.computeLabel(root.status, false)
+  readonly property string verticalLabel: root.computeLabel(root.status, true)
+  readonly property string computedTooltip: root.plainTooltipText(root.computeTooltip(root.status))
 
-  function computeLabel(state) {
-    if (!state || state.ready !== true) return "--"
-    if (typeof state.label === "string" && state.label.length > 0) return state.label
-    if (state.active !== true) return "en"
-    if (state.translation_state === "offline") return "离线"
-    if (state.translation_state === "unconfigured") return "未配置"
-    if (state.translation_state === "pending") return "译…"
-    if (state.sentence_translation === true && state.output_mode === "en") return "EN译"
-    return "中"
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  function plainTooltipText(value) {
+    return String(value || "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").replace(/</g, "\u2039").replace(/>/g, "\u203A")
+  }
+
+  function clampPlainField(value, maxLen) {
+    const clean = String(value || "").replace(/[\u0000-\u001F\u007F]/g, " ").trim()
+    return clean.length > maxLen ? clean.slice(0, maxLen) : clean
+  }
+
+  function sanitizeStatusPayload(raw) {
+    if (!raw || typeof raw !== "object") return null
+    raw.im = root.clampPlainField(raw.im, 64)
+    raw.prompt_preset = root.clampPlainField(raw.prompt_preset || "daily", 32)
+    raw.shuangpin_schema = root.clampPlainField(raw.shuangpin_schema || "xiaohe", 32)
+    raw.api_provider = root.clampPlainField(raw.api_provider || "local", 32)
+    raw.api_target_host = root.clampPlainField(raw.api_target_host, 128)
+    raw.message = root.clampPlainField(raw.message, 160)
+    return raw
+  }
+
+  function presetDisplayName(preset) {
+    if (preset === "casual") return strings.t("panel.preset.casual")
+    if (preset === "academic") return strings.t("panel.preset.academic")
+    if (preset === "creative") return strings.t("panel.preset.creative")
+    if (preset === "daily") return strings.t("panel.preset.daily")
+    return String(preset || "daily")
+  }
+
+  function computeLabel(state, compact) {
+    const prefix = compact ? "bar.vertical." : "bar.label."
+    if (!state || state.ready !== true) return strings.t(prefix + "notReady")
+    if (state.active !== true) return strings.t(prefix + "en")
+    if (state.translation_state === "offline") return strings.t(prefix + "offline")
+    if (state.translation_state === "unconfigured") return strings.t(prefix + "unconfigured")
+    if (state.translation_state === "pending") return strings.t(prefix + "pending")
+    if (state.sentence_translation === true && state.output_mode === "en") {
+      return strings.t(prefix + "enTranslate")
+    }
+    return strings.t(prefix + "cn")
   }
 
   function computeTooltip(state) {
     if (!state || state.ready !== true) {
-      var msg = (state && typeof state.message === "string" && state.message.length > 0)
-        ? state.message
-        : "尚未完成初始化配置"
-      return msg + "\n点击打开配置与向导"
+      let msg = ""
+      if (state && typeof state.message === "string" && state.message.length > 0) {
+        msg = state.message
+      } else {
+        msg = strings.t("bar.status.connecting")
+      }
+      return strings.t("bar.tooltip.notReady").arg(msg)
     }
-    if (typeof state.tooltip === "string" && state.tooltip.length > 0) {
-      return state.tooltip
+
+    let modeText = strings.t("bar.tooltip.mode.english")
+    if (state.active === true) {
+      if (state.sentence_translation === true) {
+        if (state.api_configured !== true) {
+          modeText = strings.t("bar.tooltip.mode.unconfigured")
+        } else if (state.output_mode === "cn") {
+          modeText = strings.t("bar.tooltip.mode.sentenceCn")
+        } else {
+          modeText = strings.t("bar.tooltip.mode.sentenceEn")
+        }
+      } else {
+        modeText = strings.t("bar.tooltip.mode.pinyin")
+      }
     }
-    var modeText = state.active === true
-      ? (state.sentence_translation === true
-          ? ("阿龍学习输入法（" + (state.output_mode === "cn" ? "中文输出" : "英文整句译文") + "）")
-          : "阿龍学习输入法（中文拼音）")
-      : "英文直通"
-    var presetText = typeof state.prompt_preset === "string" && state.prompt_preset.length > 0
-      ? state.prompt_preset
-      : "daily"
-    var cetText = state.cet_gloss === true ? "开启" : "关闭"
-    var schemaText = state.schema === "shuangpin" ? "双拼" : "全拼"
-    return modeText
-      + "\n场景: " + presetText + " | 方案: " + schemaText + " | CET-4/6: " + cetText
-      + "\n左键切换中英 · 右键打开学习面板"
+
+    const presetText = root.presetDisplayName(state.prompt_preset)
+    const schemaText = state.schema === "shuangpin"
+      ? strings.t("panel.schema.shuangpin").arg(strings.t("panel.shuangpin." + (state.shuangpin_schema || "xiaohe")))
+      : strings.t("panel.schema.quanpin")
+    const cetText = state.cet_gloss === true ? strings.t("common.on") : strings.t("common.off")
+    return strings.t("bar.tooltip.ready").arg(modeText).arg(presetText).arg(schemaText).arg(cetText)
   }
 
   function applyStatus(value) {
     if (!value || typeof value !== "object") return
     root.status = value
-    var target = root.panelItem
+    const target = root.panelItem
     if (target && typeof target.applyStatus === "function") {
       target.applyStatus(value)
     }
   }
 
+  function syncPeers(value) {
+    const items = root.bar && typeof root.bar.moduleWidgets === "function"
+      ? root.bar.moduleWidgets(root.moduleName)
+      : [root]
+    for (let i = 0; i < items.length; ++i) {
+      if (items[i] && typeof items[i].applyStatus === "function") {
+        items[i].applyStatus(value)
+      }
+    }
+  }
+
   function startWatch() {
+    if (!root.isLeader) return
     reconnectTimer.stop()
     if (!watchProc.running) {
       watchProc.running = true
@@ -93,6 +159,7 @@ BarWidget {
   }
 
   function refreshStatus() {
+    if (!root.isLeader) return
     root.reconnectAttempts = 0
     if (!watchProc.running) {
       root.startWatch()
@@ -124,7 +191,7 @@ BarWidget {
   }
 
   function injectPanel() {
-    var target = root.panelItem
+    const target = root.panelItem
     if (!target) return
     if ("bar" in target) target.bar = root.bar
     if ("settings" in target) target.settings = root.settings
@@ -135,22 +202,29 @@ BarWidget {
   }
 
   function open() {
-    var target = root.panelItem
+    if (!panelLoader.active) {
+      root.pendingOpen = true
+      panelLoader.active = true
+      return
+    }
+    const target = root.panelItem
     if (target && typeof target.open === "function") target.open()
   }
 
   function close() {
-    var target = root.panelItem
+    root.pendingOpen = false
+    const target = root.panelItem
     if (target && typeof target.close === "function") target.close()
   }
 
   function togglePanel() {
-    var target = root.panelItem
-    if (target && typeof target.toggle === "function") target.toggle()
+    if (root.opened) root.close()
+    else root.open()
   }
 
   function closeForPopoutSwitch() {
-    var target = root.panelItem
+    root.pendingOpen = false
+    const target = root.panelItem
     if (target && typeof target.closeForPopoutSwitch === "function") target.closeForPopoutSwitch()
   }
 
@@ -159,16 +233,34 @@ BarWidget {
 
   onBarChanged: root.injectPanel()
   onSettingsChanged: root.injectPanel()
-  Component.onCompleted: root.startWatch()
+  onIsLeaderChanged: {
+    if (root.isLeader) {
+      root.startWatch()
+    } else {
+      reconnectTimer.stop()
+      watchProc.running = false
+    }
+  }
+  Component.onCompleted: {
+    if (root.isLeader) {
+      root.startWatch()
+    }
+  }
 
   Loader {
     id: panelLoader
-    active: true
+    active: false
     source: Qt.resolvedUrl("Panel.qml")
     visible: false
     onLoaded: {
       root.injectPanel()
-      Qt.callLater(root.injectPanel)
+      if (root.pendingOpen) {
+        root.pendingOpen = false
+        Qt.callLater(function() {
+          const target = root.panelItem
+          if (target && typeof target.open === "function") target.open()
+        })
+      }
     }
   }
 
@@ -178,14 +270,18 @@ BarWidget {
 
     stdout: SplitParser {
       onRead: function(line) {
-        var trimmed = String(line || "").trim()
-        if (trimmed === "") return
+        const rawLine = String(line || "")
+        if (rawLine.length > 16384) return
+        const trimmed = rawLine.trim()
+        if (trimmed === "" || trimmed === root.lastStatusLine) return
         try {
-          var parsed = JSON.parse(trimmed)
+          const parsed = root.sanitizeStatusPayload(JSON.parse(trimmed))
           if (parsed && typeof parsed === "object") {
+            root.lastStatusLine = trimmed
+            parsed.ctlMissing = false
             root.watchEverHealthy = true
             root.reconnectAttempts = 0
-            root.applyStatus(parsed)
+            root.syncPeers(parsed)
           }
         } catch (error) {
           // Ignore partial or malformed lines on the stream.
@@ -194,28 +290,30 @@ BarWidget {
     }
 
     onExited: function(exitCode, exitStatus) {
-      if (!root.watchEverHealthy) {
-        var missingMsg = exitCode === 127
-          ? "未安装 arong-studyctl 控制端"
-          : "阿龍学习输入法尚未启用"
-        root.applyStatus({
+      root.lastStatusLine = ""
+      if (!root.isLeader) return
+      if (exitCode === 127) {
+        root.syncPeers({
           ready: false,
           active: false,
           im: "",
           mode: "unknown",
           output_mode: "en",
-          sentence_translation: true,
+          sentence_translation: false,
           translation_state: "idle",
           prompt_preset: "daily",
-          cet_gloss: true,
+          prompt_is_custom: false,
+          cet_gloss: false,
           schema: "quanpin",
           shuangpin_schema: "xiaohe",
           fuzzy_pinyin: false,
           api_configured: false,
-          startupLanguage: "en",
-          label: "--",
-          tooltip: "",
-          message: missingMsg
+          api_provider: "local",
+          api_target_host: "",
+          api_is_local: true,
+          startup_language: "en",
+          ctlMissing: true,
+          message: strings.t("bar.status.notInstalled")
         })
         return
       }
@@ -225,24 +323,29 @@ BarWidget {
         reconnectTimer.interval = Math.min(30000, 1000 * Math.pow(2, root.reconnectAttempts - 1))
         reconnectTimer.start()
       } else {
-        root.applyStatus({
+        root.syncPeers({
           ready: false,
           active: false,
           im: "",
           mode: "unknown",
           output_mode: "en",
-          sentence_translation: true,
+          sentence_translation: false,
           translation_state: "idle",
           prompt_preset: "daily",
-          cet_gloss: true,
+          prompt_is_custom: false,
+          cet_gloss: false,
           schema: "quanpin",
           shuangpin_schema: "xiaohe",
           fuzzy_pinyin: false,
           api_configured: false,
-          startupLanguage: "en",
-          label: "--",
-          tooltip: "",
-          message: "状态监听已断开，点击重连或打开引导"
+          api_provider: "local",
+          api_target_host: "",
+          api_is_local: true,
+          startup_language: "en",
+          ctlMissing: false,
+          message: root.watchEverHealthy
+            ? strings.t("bar.status.disconnected")
+            : strings.t("bar.status.notEnabled")
         })
       }
     }
@@ -265,9 +368,12 @@ BarWidget {
       waitForEnd: true
       onStreamFinished: {
         try {
-          var parsed = JSON.parse(statusStdout.text || "{}")
+          const text = String(statusStdout.text || "")
+          if (text.length > 16384) return
+          const parsed = root.sanitizeStatusPayload(JSON.parse(text || "{}"))
           if (parsed && typeof parsed === "object") {
-            root.applyStatus(parsed)
+            parsed.ctlMissing = false
+            root.syncPeers(parsed)
           }
         } catch (error) {
           // Keep last valid state on transient parse errors.
@@ -282,39 +388,48 @@ BarWidget {
       if (exitCode !== 0) {
         root.open()
       } else if (!watchProc.running) {
-        root.refreshStatus()
+        root.broadcast("refreshStatus")
       }
     }
   }
 
-  IpcHandler {
+  Commons.ShellIpc {
+    id: ipc
     target: "community.arong-study-ime"
 
     function refresh(): void { root.broadcast("refreshStatus") }
-    function toggle(): void { root.toggleLanguage() }
-    function toggleOutput(): void { root.toggleOutputMode() }
-    function toggleSentence(): void { root.toggleSentenceTranslation() }
+    function toggle(): void { root.togglePanel() }
     function open(): void { root.open() }
     function close(): void { root.close() }
     function show(): void { root.open() }
     function hide(): void { root.close() }
+    function toggleInput(): void { root.toggleLanguage() }
+    function toggleOutput(): void { root.toggleOutputMode() }
+    function toggleSentence(): void { root.toggleSentenceTranslation() }
   }
 
   WidgetButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.label
+    text: root.vertical ? root.verticalLabel : root.label
     fontSize: Style.font.caption
     horizontalMargin: 6
-    useActiveColor: root.status.ready === true && root.status.active === true
+    active: root.status.ready === true && root.status.active === true
+    useActiveColor: true
     tooltipText: root.computedTooltip
 
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) {
+      if (buttonCode === Qt.LeftButton) {
         root.togglePanel()
-      } else if (buttonCode === Qt.LeftButton) {
-        root.toggleLanguage()
+      } else if (buttonCode === Qt.RightButton) {
+        if (root.status.ready !== true) {
+          root.open()
+        } else if (root.status.active === true) {
+          root.toggleOutputMode()
+        } else {
+          root.toggleLanguage()
+        }
       } else if (buttonCode === Qt.MiddleButton) {
         root.toggleSentenceTranslation()
       }

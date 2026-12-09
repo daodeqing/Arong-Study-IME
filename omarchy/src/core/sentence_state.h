@@ -95,6 +95,7 @@ public:
     SentenceAction HandleCtrlEnter();
     SentenceAction ToggleShift();
     SentenceAction InvalidateTranslation(bool request_refresh = true);
+    SentenceAction ResumeAutoPreview();
     SentenceAction CancelPending();
     SentenceAction DismissTranslation();
     SentenceAction Reset();

@@ -58,6 +58,14 @@ jobs:
             nlohmann-json3-dev \
             libsystemd-dev \
             qt6-base-dev \
+            qt6-declarative-dev \
+            qt6-declarative-dev-tools \
+            qt6-svg-dev \
+            qml6-module-qtquick \
+            qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts \
+            qml6-module-qtquick-templates \
+            qml6-module-qtquick-window \
             desktop-file-utils \
             python3-venv
 
@@ -85,10 +93,13 @@ jobs:
           set -euo pipefail
           shellcheck --severity=warning \
             omarchy/plugin/scripts/setup \
+            omarchy/scripts/render-pkgbuild.sh \
             omarchy/scripts/sync-and-test-remote.sh \
             omarchy/tests/test_ctl_cli.sh \
             omarchy/packaging/arong-study-ime.install
           desktop-file-validate omarchy/desktop/arong-study-ime.desktop
+          # Full Qt 6.12+ qmllint (app + plugin) runs in arch-build-and-package;
+          # Ubuntu 24.04 only ships Qt 6.4 qmllint without Qt 6.5+ Material.roundedScale.
 
       - name: Validate Omarchy 4 plugin manifest schema and version parity
         run: |
@@ -102,11 +113,12 @@ jobs:
           repo_ver = Path("version.txt").read_text(encoding="utf-8").strip()
           assert re.fullmatch(r"\d+\.\d+\.\d+", repo_ver), f"invalid version.txt: {repo_ver!r}"
 
-          pkgbuild_text = Path("omarchy/packaging/PKGBUILD").read_text(encoding="utf-8")
-          m_pkg = re.search(r"^pkgver=([^\s]+)", pkgbuild_text, re.MULTILINE)
-          assert m_pkg and m_pkg.group(1) == repo_ver, (
-              f"PKGBUILD pkgver {m_pkg.group(1) if m_pkg else None!r} != version.txt {repo_ver!r}"
-          )
+          pkgbuild_text = Path("omarchy/packaging/PKGBUILD.in").read_text(encoding="utf-8")
+          for placeholder in ("@ARONG_PKGVER@", "@ARONG_COMMIT@", "@ARONG_SHA256@"):
+              assert placeholder in pkgbuild_text, f"PKGBUILD.in missing placeholder {placeholder}"
+          assert "SKIP" not in pkgbuild_text, "PKGBUILD.in must never contain SKIP checksums"
+          setup_text = Path("omarchy/plugin/scripts/setup").read_text(encoding="utf-8")
+          assert "|| true" not in setup_text, "omarchy/plugin/scripts/setup must not swallow errors with || true"
 
           plugin_dir = Path("omarchy/plugin")
           manifest_path = plugin_dir / "manifest.json"
@@ -193,14 +205,14 @@ jobs:
           print(f"Validated {len(lines)} converted libime supplement entries.")
           PY
 
-      - name: Configure and build portable core, CLI & Qt6 app with ASan + UBSan
+      - name: Configure and build portable core and CLI with ASan + UBSan
         run: |
           set -euo pipefail
           cmake -S omarchy -B omarchy/build-sanitizers -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DARONG_BUILD_ADDON=OFF \
             -DARONG_BUILD_CTL=ON \
-            -DARONG_BUILD_APP=ON \
+            -DARONG_BUILD_APP=OFF \
             -DBUILD_TESTING=ON \
             -DARONG_ENABLE_SANITIZERS=ON \
             -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
@@ -222,15 +234,7 @@ jobs:
             echo '::error::Built arong-studyctl binary not found under omarchy/build-sanitizers'
             exit 1
           fi
-          mapfile -t app_bins < <(
-            find omarchy/build-sanitizers -maxdepth 4 -type f -name 'arong-study-app' -perm -111 | sort
-          )
-          app_bin="${app_bins[0]:-}"
-          if [[ -z "$app_bin" ]]; then
-            echo '::error::Built arong-study-app binary not found under omarchy/build-sanitizers'
-            exit 1
-          fi
-          ARONG_STUDYCTL="$PWD/$ctl_bin" ARONG_STUDY_APP="$PWD/$app_bin" bash omarchy/tests/test_ctl_cli.sh
+          ARONG_STUDYCTL="$PWD/$ctl_bin" bash omarchy/tests/test_ctl_cli.sh
 
   arch-build-and-package:
     name: Arch Linux build & package
@@ -262,9 +266,11 @@ jobs:
             systemd-libs \
             namcap \
             qt6-base \
+            qt6-declarative \
+            qt6-svg \
+            qt6-wayland \
             hicolor-icon-theme \
             desktop-file-utils \
-            qt6-declarative \
             tar \
             gzip
 
@@ -293,9 +299,8 @@ jobs:
             echo '::error::qmllint binary not found in qt6-declarative'
             exit 1
           fi
-          "$qmllint_bin" -I omarchy/tests/qml-stubs \
-            omarchy/plugin/BarWidget.qml \
-            omarchy/plugin/Panel.qml
+          "$qmllint_bin" --unqualified disable omarchy/src/app/*.qml
+          "$qmllint_bin" -I omarchy/tests/qml-stubs omarchy/plugin/*.qml
           desktop-file-validate omarchy/desktop/arong-study-ime.desktop
 
       - name: Configure, build, and test full Fcitx5 addon + CLI + Qt6 app (Release)
@@ -316,9 +321,14 @@ jobs:
       - name: Package Arch .pkg.tar.zst via makepkg and lint with namcap
         env:
           PKG_VER: ${{ steps.meta.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          stage_root="/tmp/arong-src/Arong-Study-IME-${PKG_VER}"
+          if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected 40-char lowercase GITHUB_SHA, got: '$COMMIT_SHA'"
+            exit 1
+          fi
+          stage_root="/tmp/arong-src/Arong-Study-IME-${COMMIT_SHA}"
           pkgbuild_dir="/tmp/arong-pkgbuild"
           rm -rf /tmp/arong-src "$pkgbuild_dir"
           mkdir -p "$stage_root/server/assets/vocabulary" "$pkgbuild_dir" dist-omarchy
@@ -329,14 +339,17 @@ jobs:
           cp server/assets/vocabulary/cet.json "$stage_root/server/assets/vocabulary/cet.json"
           cp LICENSE version.txt "$stage_root/"
 
-          tar -C /tmp/arong-src -czf "$pkgbuild_dir/arong-study-ime-${PKG_VER}.tar.gz" \
-            "Arong-Study-IME-${PKG_VER}"
-          tar_sha256=$(sha256sum "$pkgbuild_dir/arong-study-ime-${PKG_VER}.tar.gz" | awk '{print $1}')
+          tar -C /tmp/arong-src -czf "$pkgbuild_dir/arong-study-ime-${COMMIT_SHA}.tar.gz" \
+            "Arong-Study-IME-${COMMIT_SHA}"
+          tar_sha256=$(sha256sum "$pkgbuild_dir/arong-study-ime-${COMMIT_SHA}.tar.gz" | awk '{print $1}')
 
-          cp omarchy/packaging/PKGBUILD "$pkgbuild_dir/PKGBUILD"
+          bash omarchy/scripts/render-pkgbuild.sh \
+            --pkgver "$PKG_VER" \
+            --commit "$COMMIT_SHA" \
+            --sha256 "$tar_sha256" \
+            --output "$pkgbuild_dir/PKGBUILD"
           cp omarchy/packaging/arong-study-ime.install "$pkgbuild_dir/arong-study-ime.install"
-          sed -i "s/^pkgver=.*/pkgver=${PKG_VER}/" "$pkgbuild_dir/PKGBUILD"
-          sed -i "s/^sha256sums=.*/sha256sums=('${tar_sha256}')/" "$pkgbuild_dir/PKGBUILD"
+          cp "$pkgbuild_dir/PKGBUILD" dist-omarchy/PKGBUILD
 
           if ! id -u builder >/dev/null 2>&1; then
             useradd -m -s /bin/bash builder
@@ -353,10 +366,11 @@ jobs:
           fi
           cp "$pkg_file" dist-omarchy/
 
-          namcap_out=$(namcap "$pkg_file" || true)
+          namcap_rc=0
+          namcap_out="$(namcap "$pkg_file")" || namcap_rc=$?
           printf '%s\n' "$namcap_out"
-          if printf '%s\n' "$namcap_out" | grep -q ' E: '; then
-            echo '::error::namcap reported package errors'
+          if [[ "$namcap_rc" -ne 0 ]] || printf '%s\n' "$namcap_out" | grep -q ' E: '; then
+            echo "::error::namcap reported package errors (rc=${namcap_rc})"
             exit 1
           fi
 
@@ -367,7 +381,12 @@ jobs:
             'usr/share/applications/arong-study-ime.desktop' \
             'usr/share/icons/hicolor/scalable/apps/arong-study-ime.svg' \
             'usr/share/arong-study-ime/cet.bin' \
-            'usr/share/arong-study-ime/arong_dev_spoken.dict'; do
+            'usr/share/arong-study-ime/arong_dev_spoken.dict' \
+            'usr/share/arong-study-ime/omarchy-plugin/manifest.json' \
+            'usr/share/arong-study-ime/omarchy-plugin/PlainText.qml' \
+            'usr/share/arong-study-ime/omarchy-plugin/i18n/en.json' \
+            'usr/share/arong-study-ime/omarchy-plugin/i18n/zh-CN.json' \
+            'usr/share/arong-study-ime/omarchy-plugin/i18n/zh-TW.json'; do
             if ! printf '%s\n' "$pkg_files" | grep -Fxq "$expected_entry"; then
               echo "::error::Arch package missing expected file: $expected_entry"
               exit 1
@@ -378,6 +397,7 @@ jobs:
       - name: Build portable bundle and standalone Omarchy 4 plugin archive
         env:
           PKG_VER: ${{ steps.meta.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           portable_name="arong-study-ime-omarchy-v${PKG_VER}-x86_64"
@@ -386,14 +406,6 @@ jobs:
           mkdir -p "$portable_root" dist-omarchy
 
           DESTDIR="$portable_root" cmake --install omarchy/build-arch
-          install -Dm644 omarchy/plugin/manifest.json \
-            "$portable_root/usr/share/arong-study-ime/omarchy-plugin/manifest.json"
-          install -Dm644 omarchy/plugin/BarWidget.qml \
-            "$portable_root/usr/share/arong-study-ime/omarchy-plugin/BarWidget.qml"
-          install -Dm644 omarchy/plugin/Panel.qml \
-            "$portable_root/usr/share/arong-study-ime/omarchy-plugin/Panel.qml"
-          install -Dm755 omarchy/plugin/scripts/setup \
-            "$portable_root/usr/share/arong-study-ime/omarchy-plugin/scripts/setup"
           install -Dm644 LICENSE \
             "$portable_root/usr/share/licenses/fcitx5-arong-study/LICENSE"
           install -Dm644 omarchy/README.md \
@@ -401,32 +413,42 @@ jobs:
 
           tar -C /tmp/arong-portable -czf "dist-omarchy/${portable_name}.tar.gz" "$portable_name"
 
-          # Standalone Omarchy 4 plugin tarball with manifest.json at archive root and guaranteed 0755 scripts/setup
+          # Standalone Omarchy 4 plugin tarball with manifest.json, pinned checksums.sha256, and full i18n/ assets
+          pkg_name="fcitx5-arong-study-${PKG_VER}-1-x86_64.pkg.tar.zst"
+          pkg_sha256="$(sha256sum "dist-omarchy/${pkg_name}" | awk '{print tolower($1)}')"
           plugin_stage="/tmp/arong-plugin-tar"
           rm -rf "$plugin_stage"
-          install -Dm644 omarchy/plugin/manifest.json "$plugin_stage/manifest.json"
-          install -Dm644 omarchy/plugin/BarWidget.qml "$plugin_stage/BarWidget.qml"
-          install -Dm644 omarchy/plugin/Panel.qml "$plugin_stage/Panel.qml"
-          install -Dm755 omarchy/plugin/scripts/setup "$plugin_stage/scripts/setup"
+          mkdir -p "$plugin_stage"
+          tar --exclude='./.git' -C omarchy/plugin -cf - . | tar -C "$plugin_stage" -xf -
+          cat >"$plugin_stage/checksums.sha256" <<EOF
+          # Pinned release verification manifest generated by CI
+          COMMIT_SHA=${COMMIT_SHA}
+          VERSION=${PKG_VER}
+          ${pkg_sha256}  ${pkg_name}
+          EOF
+          sed -i 's/^[[:space:]]*//' "$plugin_stage/checksums.sha256"
+          chmod 755 "$plugin_stage/scripts/setup"
           plugin_tar="dist-omarchy/arong-study-omarchy-plugin-v${PKG_VER}.tar.gz"
-          tar -C "$plugin_stage" -czf "$plugin_tar" \
-            manifest.json BarWidget.qml Panel.qml scripts/setup
-          tar -tzf "$plugin_tar" | grep -x 'manifest.json' >/dev/null
+          tar -C "$plugin_stage" -czf "$plugin_tar" .
+          tar -tzf "$plugin_tar" | grep -Eq '^(\./)?manifest\.json$'
+          tar -tzf "$plugin_tar" | grep -Eq '^(\./)?checksums\.sha256$'
+          tar -tzf "$plugin_tar" | grep -Eq '^(\./)?i18n/en\.json$'
 
           # Generate .sha256 sidecar files using relative filenames for `sha256sum -c`
           (
             cd dist-omarchy || exit 1
             for artifact in \
-              "fcitx5-arong-study-${PKG_VER}-1-x86_64.pkg.tar.zst" \
+              "${pkg_name}" \
               "${portable_name}.tar.gz" \
-              "arong-study-omarchy-plugin-v${PKG_VER}.tar.gz"; do
+              "arong-study-omarchy-plugin-v${PKG_VER}.tar.gz" \
+              "PKGBUILD"; do
               sha256sum "$artifact" > "${artifact}.sha256"
             done
             ls -lh
           )
 
       - name: Upload Omarchy release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: arong-study-ime-omarchy
           path: dist-omarchy/*
@@ -447,7 +469,7 @@ jobs:
           persist-credentials: false
 
       - name: Download Omarchy artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: arong-study-ime-omarchy
           path: dist-omarchy
@@ -526,12 +548,10 @@ jobs:
           set -euo pipefail
           stage_dir="/tmp/arong-plugin-branch"
           rm -rf "$stage_dir"
-          mkdir -p "$stage_dir/scripts"
+          mkdir -p "$stage_dir"
 
-          install -Dm644 omarchy/plugin/manifest.json "$stage_dir/manifest.json"
-          install -Dm644 omarchy/plugin/BarWidget.qml "$stage_dir/BarWidget.qml"
-          install -Dm644 omarchy/plugin/Panel.qml "$stage_dir/Panel.qml"
-          install -Dm755 omarchy/plugin/scripts/setup "$stage_dir/scripts/setup"
+          tar --exclude='./.git' -C omarchy/plugin -cf - . | tar -C "$stage_dir" -xf -
+          chmod 755 "$stage_dir/scripts/setup"
           install -Dm644 LICENSE "$stage_dir/LICENSE"
           install -Dm644 omarchy/README.md "$stage_dir/README.md"
 

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -65,6 +66,7 @@ public:
 
     void UpdateConfig(Config config);
     void SetCetDictionary(const CetDictionary *cet_dict);
+    void SetCetDictionary(std::shared_ptr<const CetDictionary> cet_dict);
 
     void Request(std::uint64_t revision, std::string source, bool immediate, bool retry, ResultCallback on_result);
     void RequestSpeculative(std::string source, std::chrono::milliseconds delay = std::chrono::milliseconds(300));
@@ -111,8 +113,12 @@ private:
     void WorkerLoop();
     void PutCacheLocked(const std::string &norm_key, const std::string &translation,
                         const std::vector<CetEntry> &vocabulary);
+    void EvictCacheToBudgetLocked();
+    void WakeActiveCurl() noexcept;
 
     mutable std::mutex mutex_;
+    std::mutex wake_mutex_;
+    void *active_curl_multi_ = nullptr;
     std::condition_variable cv_;
     std::thread worker_;
     bool running_ = false;
@@ -133,7 +139,8 @@ private:
     std::atomic<std::uint64_t> active_ticket_{0};
     std::atomic<std::uint64_t> config_generation_{1};
     Config config_;
-    const CetDictionary *cet_dict_ = nullptr;
+    std::shared_ptr<const CetDictionary> cet_dict_;
+    bool uses_default_transport_ = false;
     HttpTransport transport_;
 
     int consecutive_offline_failures_ = 0;

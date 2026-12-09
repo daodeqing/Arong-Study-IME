@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Resolve-Iscc {
@@ -33,8 +33,8 @@ try {
     # Fail：安装应当停止，两份配置保持原样，日志里有 Message。
     # Lock：安装期间独占打开原目录的 config.toml，让迁移失败。
     $cases = @(
-        @{ Name = 'fresh-default'; SameDir = $true; Previous = ''; Target = ''; Expected = 'true' },
-        @{ Name = 'fresh-moved'; SameDir = $false; Previous = ''; Target = ''; Expected = 'true' },
+        @{ Name = 'fresh-default'; SameDir = $true; Previous = ''; Target = ''; Expected = 'false' },
+        @{ Name = 'fresh-moved'; SameDir = $false; Previous = ''; Target = ''; Expected = 'false' },
         @{ Name = 'target-existing'; SameDir = $false; Previous = ''; Target = 'true'; Expected = 'true' },
         @{ Name = 'upgrade-moved'; SameDir = $false; Previous = 'true'; Target = ''; Expected = 'true' },
         @{ Name = 'upgrade-in-place'; SameDir = $true; Previous = 'false'; Target = ''; Expected = 'false' },

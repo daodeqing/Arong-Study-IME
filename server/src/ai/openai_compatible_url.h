@@ -160,6 +160,20 @@ inline bool IsHttpUrl(const std::string &url)
     return ParseHttpHost(url, host);
 }
 
+inline bool IsHttpsUrl(const std::string &url)
+{
+    std::string host;
+    if (!ParseHttpHost(url, host))
+        return false;
+    const std::size_t scheme_end = url.find("://");
+    if (scheme_end == std::string::npos)
+        return false;
+    std::string scheme = url.substr(0, scheme_end);
+    std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return scheme == "https";
+}
+
 inline bool IsLoopbackUrl(const std::string &url)
 {
     std::string host;
@@ -218,7 +232,7 @@ inline bool IsDirectLocalUrl(const std::string &url)
             return true;
         return false;
     }
-    // Single-label hostnames (e.g. tx-sv-ecpa, ollama-box) match Windows <local> bypass rules.
+    // Single-label hostnames (e.g. ollama-box, lan-host) match Windows <local> bypass rules.
     if (host.find('.') == std::string::npos)
         return true;
     if (EndsWith(host, ".local") || EndsWith(host, ".lan") || EndsWith(host, ".internal") || EndsWith(host, ".ts.net"))
@@ -241,5 +255,55 @@ inline bool IsDirectLocalUrl(const std::string &url)
             return true;
     }
     return false;
+}
+
+// Allows https:// everywhere, and plaintext http:// only for direct local/LAN/Tailscale hosts.
+inline bool IsAllowedEndpointUrl(const std::string &url)
+{
+    if (!IsHttpUrl(url))
+        return false;
+    return IsHttpsUrl(url) || IsDirectLocalUrl(url);
+}
+
+inline std::string RedactSecretText(const std::string &text, const std::string &token = {})
+{
+    std::string out = text;
+    const std::string key = Trim(token);
+    if (!key.empty())
+    {
+        std::size_t pos = 0;
+        while ((pos = out.find(key, pos)) != std::string::npos)
+        {
+            out.replace(pos, key.size(), "[REDACTED]");
+            pos += 10;
+        }
+    }
+    for (std::size_t pos = 0; pos < out.size();)
+    {
+        if (pos + 7 <= out.size())
+        {
+            std::string prefix = out.substr(pos, 7);
+            std::transform(prefix.begin(), prefix.end(), prefix.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (prefix == "bearer ")
+            {
+                std::size_t tok_start = pos + 7;
+                while (tok_start < out.size() && out[tok_start] == ' ')
+                    ++tok_start;
+                std::size_t tok_end = tok_start;
+                while (tok_end < out.size() && !std::isspace(static_cast<unsigned char>(out[tok_end])) &&
+                       out[tok_end] != '"' && out[tok_end] != '\'' && out[tok_end] != ',' && out[tok_end] != ';')
+                    ++tok_end;
+                if (tok_end > tok_start)
+                {
+                    out.replace(tok_start, tok_end - tok_start, "[REDACTED]");
+                    pos = tok_start + 10;
+                    continue;
+                }
+            }
+        }
+        ++pos;
+    }
+    return out;
 }
 } // namespace OpenAiCompatibleUrl

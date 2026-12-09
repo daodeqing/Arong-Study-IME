@@ -1,4 +1,9 @@
 module qs.Commons
-singleton Style 1.0 Style.qml
 singleton Color 1.0 Color.qml
+singleton I18n 1.0 I18n.qml
+singleton Style 1.0 Style.qml
+singleton Util 1.0 Util.qml
+PopupColors 1.0 PopupColors.qml
+ShellIpc 1.0 ShellIpc.qml
 StyleFont 1.0 StyleFont.qml
+Translations 1.0 Translations.qml

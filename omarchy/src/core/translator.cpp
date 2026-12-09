@@ -7,6 +7,7 @@
 #include <cctype>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #include <curl/curl.h>
@@ -120,10 +121,132 @@ ThreadCurlHandles &GetThreadCurlHandles() {
     return handles;
 }
 
+void EnsureTranslatorCurlGlobalInit() {
+    static std::once_flag once;
+    std::call_once(once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
+}
+
+HttpResponse ExecuteCurlTransport(const std::string &endpoint, const std::string &token, const std::string &body_json,
+                                  const Config &config, const std::function<bool()> &is_cancelled,
+                                  void **active_multi_slot, std::mutex *wake_mutex) {
+    if (openai_url::HasControlChars(endpoint) || openai_url::HasControlChars(token) ||
+        !openai_url::IsAllowedEndpointUrl(endpoint)) {
+        return {std::nullopt};
+    }
+
+    EnsureTranslatorCurlGlobalInit();
+
+    auto &handles = GetThreadCurlHandles();
+    CURL *curl = handles.Easy();
+    if (curl == nullptr) {
+        return {std::nullopt};
+    }
+
+    struct curl_slist *raw_headers = nullptr;
+    raw_headers = curl_slist_append(raw_headers, "Content-Type: application/json");
+    raw_headers = curl_slist_append(raw_headers, "Accept: application/json");
+    std::string auth_header;
+    if (!token.empty()) {
+        auth_header = "Authorization: Bearer " + token;
+        raw_headers = curl_slist_append(raw_headers, auth_header.c_str());
+    }
+    const std::unique_ptr<struct curl_slist, decltype(&curl_slist_free_all)> headers(raw_headers, curl_slist_free_all);
+
+    std::string response_body;
+    response_body.reserve(1024);
+    CurlWriteContext write_ctx{&response_body, SentenceTranslator::kMaxResponseBytes, false};
+
+    const long connect_ms = std::clamp(config.connect_timeout_ms, 200, 30000);
+    const long total_ms = std::clamp(config.request_timeout_ms, 1000, 120000);
+
+    curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.get());
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_json.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body_json.size()));
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(curl, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, total_ms);
+    curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(SentenceTranslator::kMaxResponseBytes));
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &write_ctx);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, CurlProgressCallback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<std::function<bool()> *>(&is_cancelled));
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ArongStudyIME-Omarchy/1.0");
+
+    if (openai_url::ShouldBypassProxy(endpoint, config.proxy_mode)) {
+        curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
+        curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    } else if (ToLower(Trim(config.proxy_mode)) == "custom") {
+        const std::string proxy_server = Trim(config.proxy_server);
+        if (!proxy_server.empty() && !openai_url::HasControlChars(proxy_server)) {
+            curl_easy_setopt(curl, CURLOPT_PROXY, proxy_server.c_str());
+        }
+    }
+
+    CURLcode rc = CURLE_FAILED_INIT;
+    // Reuse thread-local CURL* & CURLM* to keep TCP/TLS/HTTP2 connections warm across requests.
+    CURLM *multi = handles.Multi();
+    if (multi != nullptr && curl_multi_add_handle(multi, curl) == CURLM_OK) {
+        const int poll_timeout_ms = (active_multi_slot != nullptr && wake_mutex != nullptr) ? 1000 : 25;
+        if (active_multi_slot != nullptr && wake_mutex != nullptr) {
+            std::lock_guard wake_lock(*wake_mutex);
+            *active_multi_slot = multi;
+        }
+        int running = 0;
+        while ((!is_cancelled || !is_cancelled()) && curl_multi_perform(multi, &running) == CURLM_OK) {
+            if (!running) {
+                int pending = 0;
+                while (auto *message = curl_multi_info_read(multi, &pending)) {
+                    if (message->msg == CURLMSG_DONE && message->easy_handle == curl) {
+                        rc = message->data.result;
+                    }
+                }
+                break;
+            }
+            if (curl_multi_poll(multi, nullptr, 0, poll_timeout_ms, nullptr) != CURLM_OK) {
+                break;
+            }
+        }
+        if (active_multi_slot != nullptr && wake_mutex != nullptr) {
+            std::lock_guard wake_lock(*wake_mutex);
+            *active_multi_slot = nullptr;
+        }
+        curl_multi_remove_handle(multi, curl);
+    }
+    long http_code = 0;
+    if (rc == CURLE_OK) {
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    }
+    curl_easy_reset(curl);
+
+    if (rc == CURLE_OPERATION_TIMEDOUT) {
+        return {std::nullopt, TranslationPhase::TimedOut};
+    }
+    if (rc == CURLE_COULDNT_RESOLVE_HOST || rc == CURLE_COULDNT_RESOLVE_PROXY || rc == CURLE_COULDNT_CONNECT) {
+        return {std::nullopt, TranslationPhase::Offline};
+    }
+    if (rc != CURLE_OK || write_ctx.overflow || http_code < 200 || http_code >= 300) {
+        return {std::nullopt};
+    }
+    return {std::move(response_body)};
+}
+
 } // namespace
 
 SentenceTranslator::SentenceTranslator(const CetDictionary *cet_dict, HttpTransport transport)
-    : cet_dict_(cet_dict), transport_(transport ? std::move(transport) : HttpTransport(&DefaultCurlTransport)) {}
+    : cet_dict_(cet_dict != nullptr ? std::shared_ptr<const CetDictionary>(cet_dict, [](const CetDictionary *) {})
+                                    : nullptr),
+      uses_default_transport_(!static_cast<bool>(transport)),
+      transport_(uses_default_transport_ ? HttpTransport(&DefaultCurlTransport) : std::move(transport)) {}
 
 SentenceTranslator::~SentenceTranslator() {
     Stop();
@@ -138,6 +261,13 @@ void SentenceTranslator::Start() {
     worker_ = std::thread(&SentenceTranslator::WorkerLoop, this);
 }
 
+void SentenceTranslator::WakeActiveCurl() noexcept {
+    std::lock_guard wake_lock(wake_mutex_);
+    if (active_curl_multi_ != nullptr) {
+        curl_multi_wakeup(static_cast<CURLM *>(active_curl_multi_));
+    }
+}
+
 void SentenceTranslator::Stop() {
     {
         std::lock_guard lock(mutex_);
@@ -148,6 +278,7 @@ void SentenceTranslator::Stop() {
         speculative_job_ = {};
         active_ticket_.fetch_add(1, std::memory_order_acq_rel);
     }
+    WakeActiveCurl();
     cv_.notify_all();
     if (worker_.joinable()) {
         worker_.join();
@@ -176,6 +307,12 @@ void SentenceTranslator::UpdateConfig(Config config) {
             config_generation_.fetch_add(1, std::memory_order_acq_rel);
             active_ticket_.fetch_add(1, std::memory_order_acq_rel);
             invalidated = true;
+        } else if (config_.sentence_vocabulary != config.sentence_vocabulary) {
+            for (auto &entry : cache_) {
+                cache_bytes_ -= entry.Bytes();
+                std::vector<CetEntry>{}.swap(entry.vocabulary);
+                cache_bytes_ += entry.Bytes();
+            }
         }
         if (api_or_net_changed) {
             consecutive_offline_failures_ = 0;
@@ -184,19 +321,23 @@ void SentenceTranslator::UpdateConfig(Config config) {
         config_ = std::move(config);
     }
     if (invalidated) {
+        WakeActiveCurl();
         cv_.notify_all();
     }
 }
 
 void SentenceTranslator::SetCetDictionary(const CetDictionary *cet_dict) {
+    SetCetDictionary(cet_dict != nullptr ? std::shared_ptr<const CetDictionary>(cet_dict, [](const CetDictionary *) {})
+                                         : nullptr);
+}
+
+void SentenceTranslator::SetCetDictionary(std::shared_ptr<const CetDictionary> cet_dict) {
     std::lock_guard lock(mutex_);
-    if (cet_dict_ != cet_dict) {
-        cet_dict_ = cet_dict;
-        for (auto &entry : cache_) {
-            cache_bytes_ -= entry.Bytes();
-            std::vector<CetEntry>{}.swap(entry.vocabulary);
-            cache_bytes_ += entry.Bytes();
-        }
+    cet_dict_ = std::move(cet_dict);
+    for (auto &entry : cache_) {
+        cache_bytes_ -= entry.Bytes();
+        std::vector<CetEntry>{}.swap(entry.vocabulary);
+        cache_bytes_ += entry.Bytes();
     }
 }
 
@@ -224,17 +365,23 @@ void SentenceTranslator::Cancel(std::uint64_t revision) {
         active_revision_ = 0;
         active_ticket_.fetch_add(1, std::memory_order_acq_rel);
     }
+    WakeActiveCurl();
     cv_.notify_all();
 }
 
 void SentenceTranslator::CancelSpeculative() {
+    bool wake = false;
     {
         std::lock_guard lock(mutex_);
         has_speculative_ = false;
         speculative_job_ = {};
         if (in_flight_active_ && in_flight_is_speculative_) {
             active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+            wake = true;
         }
+    }
+    if (wake) {
+        WakeActiveCurl();
     }
     cv_.notify_all();
 }
@@ -244,6 +391,7 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
     ResultCallback immediate_cb;
     TranslationResult immediate_result;
     bool deliver_immediately = false;
+    bool wake_curl = false;
 
     {
         std::lock_guard lock(mutex_);
@@ -271,6 +419,10 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
             has_job_ = false;
             pending_job_ = {};
             active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+            wake_curl = in_flight_active_;
+            if (wake_curl) {
+                WakeActiveCurl();
+            }
             cv_.notify_all();
             return;
         }
@@ -279,6 +431,7 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
             has_job_ = false;
             pending_job_ = {};
             active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+            wake_curl = in_flight_active_;
             immediate_result.revision = revision;
             immediate_result.source = std::move(source);
             immediate_result.phase = TranslationPhase::Unconfigured;
@@ -290,19 +443,24 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
                                               [&](const CachedEntry &entry) { return entry.norm_key == norm_key; });
                 if (hit != cache_.end()) {
                     active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+                    wake_curl = in_flight_active_;
                     immediate_result.revision = revision;
                     immediate_result.source = std::move(source);
                     immediate_result.phase = TranslationPhase::Ready;
                     immediate_result.translation = hit->translation;
                     if (config_.sentence_vocabulary) {
-                        immediate_result.vocabulary = hit->vocabulary.empty() && cet_dict_ && cet_dict_->IsLoaded()
-                                                          ? cet_dict_->Select(hit->translation, 5)
-                                                          : hit->vocabulary;
+                        if (hit->vocabulary.empty() && cet_dict_ != nullptr && cet_dict_->IsLoaded()) {
+                            cache_bytes_ -= hit->Bytes();
+                            hit->vocabulary = cet_dict_->Select(hit->translation, 5);
+                            cache_bytes_ += hit->Bytes();
+                        }
+                        immediate_result.vocabulary = hit->vocabulary;
                     }
                     immediate_result.cache_hit = true;
                     CachedEntry promoted = std::move(*hit);
                     cache_.erase(hit);
                     cache_.push_back(std::move(promoted));
+                    EvictCacheToBudgetLocked();
 
                     has_job_ = false;
                     pending_job_ = {};
@@ -318,6 +476,7 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
                     has_job_ = false;
                     pending_job_ = {};
                     active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+                    wake_curl = in_flight_active_;
                     immediate_result.revision = revision;
                     immediate_result.source = std::move(source);
                     immediate_result.phase = TranslationPhase::Idle;
@@ -327,6 +486,7 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
                     has_job_ = false;
                     pending_job_ = {};
                     active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+                    wake_curl = in_flight_active_;
                     immediate_result.revision = revision;
                     immediate_result.source = std::move(source);
                     immediate_result.phase = TranslationPhase::Offline;
@@ -344,6 +504,7 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
                         pending_job_ = {};
                     } else {
                         const auto ticket = active_ticket_.fetch_add(1, std::memory_order_acq_rel) + 1;
+                        wake_curl = in_flight_active_;
                         const int delay_ms = immediate ? 0 : std::clamp(config_.debounce_ms, 0, 2000);
                         pending_job_ = PendingJob{
                             revision,
@@ -361,6 +522,9 @@ void SentenceTranslator::Request(std::uint64_t revision, std::string source, boo
         }
     }
 
+    if (wake_curl) {
+        WakeActiveCurl();
+    }
     cv_.notify_all();
     if (deliver_immediately && immediate_cb) {
         immediate_cb(std::move(immediate_result));
@@ -373,6 +537,7 @@ void SentenceTranslator::RequestSpeculative(std::string source, std::chrono::mil
         return;
     }
 
+    bool wake = false;
     {
         std::lock_guard lock(mutex_);
         const auto now = std::chrono::steady_clock::now();
@@ -395,6 +560,7 @@ void SentenceTranslator::RequestSpeculative(std::string source, std::chrono::mil
         }
         if (in_flight_active_ && in_flight_is_speculative_) {
             active_ticket_.fetch_add(1, std::memory_order_acq_rel);
+            wake = true;
         }
         const auto clamped = std::clamp(delay, std::chrono::milliseconds(0), std::chrono::milliseconds(2000));
         speculative_job_ = SpeculativeJob{
@@ -405,23 +571,14 @@ void SentenceTranslator::RequestSpeculative(std::string source, std::chrono::mil
         };
         has_speculative_ = true;
     }
+    if (wake) {
+        WakeActiveCurl();
+    }
     cv_.notify_all();
 }
 
 bool SentenceTranslator::IsOpenAiReasoningRequest(std::string_view provider, std::string_view model) {
-    if (ToLower(provider) != "openai") {
-        return false;
-    }
-    const std::string lower = ToLower(model);
-    const auto has_family = [&](std::string_view family) {
-        return lower == family || (lower.size() > family.size() && lower.compare(0, family.size(), family) == 0 &&
-                                   (lower[family.size()] == '-' || lower[family.size()] == '.'));
-    };
-    if (has_family("gpt-5") || has_family("gpt-6")) {
-        return true;
-    }
-    return lower.size() >= 2 && lower[0] == 'o' && lower[1] >= '1' && lower[1] <= '9' &&
-           (lower.size() == 2 || lower[2] == '-');
+    return openai_url::IsOpenAiReasoningRequest(provider, model);
 }
 
 nlohmann::json SentenceTranslator::BuildRequestBody(const Config &config, std::string_view source) {
@@ -437,9 +594,14 @@ nlohmann::json SentenceTranslator::BuildRequestBody(const Config &config, std::s
     };
 
     const bool is_openai = ToLower(config.provider) == "openai";
-    body[is_openai ? "max_completion_tokens" : "max_tokens"] = 2048;
+    const bool is_reasoning = IsOpenAiReasoningRequest(config.provider, config.model);
+    const int src_cp = static_cast<int>(SentenceState::CountUtf8Codepoints(source));
+    // Bound max output tokens proportionally to source length to cap KV reservation and runaway completions.
+    const int token_budget =
+        is_reasoning ? std::clamp(src_cp * 8 + 512, 512, 1536) : std::clamp(src_cp * 6 + 128, 256, 1024);
+    body[is_openai ? "max_completion_tokens" : "max_tokens"] = token_budget;
 
-    if (IsOpenAiReasoningRequest(config.provider, config.model)) {
+    if (is_reasoning) {
         body["reasoning_effort"] = "low";
     } else {
         body["temperature"] = 0.0;
@@ -511,99 +673,7 @@ std::string SentenceTranslator::ParseTranslationText(std::string_view content) {
 HttpResponse SentenceTranslator::DefaultCurlTransport(const std::string &endpoint, const std::string &token,
                                                       const std::string &body_json, const Config &config,
                                                       const std::function<bool()> &is_cancelled) {
-    if (openai_url::HasControlChars(endpoint) || openai_url::HasControlChars(token) ||
-        !openai_url::IsHttpOrHttpsUrl(endpoint)) {
-        return {std::nullopt};
-    }
-
-    auto &handles = GetThreadCurlHandles();
-    CURL *curl = handles.Easy();
-    if (curl == nullptr) {
-        return {std::nullopt};
-    }
-
-    struct curl_slist *raw_headers = nullptr;
-    raw_headers = curl_slist_append(raw_headers, "Content-Type: application/json");
-    raw_headers = curl_slist_append(raw_headers, "Accept: application/json");
-    std::string auth_header;
-    if (!token.empty()) {
-        auth_header = "Authorization: Bearer " + token;
-        raw_headers = curl_slist_append(raw_headers, auth_header.c_str());
-    }
-    const std::unique_ptr<struct curl_slist, decltype(&curl_slist_free_all)> headers(raw_headers, curl_slist_free_all);
-
-    std::string response_body;
-    CurlWriteContext write_ctx{&response_body, kMaxResponseBytes, false};
-
-    const long connect_ms = std::clamp(config.connect_timeout_ms, 200, 30000);
-    const long total_ms = std::clamp(config.request_timeout_ms, 1000, 120000);
-
-    curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.get());
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_json.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body_json.size()));
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, total_ms);
-    curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(kMaxResponseBytes));
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &write_ctx);
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, CurlProgressCallback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<std::function<bool()> *>(&is_cancelled));
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ArongStudyIME-Omarchy/1.0");
-
-    if (openai_url::ShouldBypassProxy(endpoint, config.proxy_mode)) {
-        curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
-        curl_easy_setopt(curl, CURLOPT_PROXY, "");
-    } else if (ToLower(Trim(config.proxy_mode)) == "custom") {
-        const std::string proxy_server = Trim(config.proxy_server);
-        if (!proxy_server.empty() && !openai_url::HasControlChars(proxy_server)) {
-            curl_easy_setopt(curl, CURLOPT_PROXY, proxy_server.c_str());
-        }
-    }
-
-    CURLcode rc = CURLE_FAILED_INIT;
-    // Reuse thread-local CURL* & CURLM* to keep TCP/TLS/HTTP2 connections warm across requests.
-    CURLM *multi = handles.Multi();
-    if (multi != nullptr && curl_multi_add_handle(multi, curl) == CURLM_OK) {
-        int running = 0;
-        while ((!is_cancelled || !is_cancelled()) && curl_multi_perform(multi, &running) == CURLM_OK) {
-            if (!running) {
-                int pending = 0;
-                while (auto *message = curl_multi_info_read(multi, &pending)) {
-                    if (message->msg == CURLMSG_DONE && message->easy_handle == curl) {
-                        rc = message->data.result;
-                    }
-                }
-                break;
-            }
-            if (curl_multi_poll(multi, nullptr, 0, 25, nullptr) != CURLM_OK) {
-                break;
-            }
-        }
-        curl_multi_remove_handle(multi, curl);
-    }
-    long http_code = 0;
-    if (rc == CURLE_OK) {
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-    }
-    curl_easy_reset(curl);
-
-    if (rc == CURLE_OPERATION_TIMEDOUT) {
-        return {std::nullopt, TranslationPhase::TimedOut};
-    }
-    if (rc == CURLE_COULDNT_RESOLVE_HOST || rc == CURLE_COULDNT_RESOLVE_PROXY || rc == CURLE_COULDNT_CONNECT) {
-        return {std::nullopt, TranslationPhase::Offline};
-    }
-    if (rc != CURLE_OK || write_ctx.overflow || http_code < 200 || http_code >= 300) {
-        return {std::nullopt};
-    }
-    return {std::move(response_body)};
+    return ExecuteCurlTransport(endpoint, token, body_json, config, is_cancelled, nullptr, nullptr);
 }
 
 std::size_t SentenceTranslator::CachedEntry::Bytes() const noexcept {
@@ -614,6 +684,13 @@ std::size_t SentenceTranslator::CachedEntry::Bytes() const noexcept {
                  word.gloss.capacity();
     }
     return bytes;
+}
+
+void SentenceTranslator::EvictCacheToBudgetLocked() {
+    while (!cache_.empty() && (cache_.size() > kMaxCacheEntries || cache_bytes_ > kMaxCacheBytes)) {
+        cache_bytes_ -= cache_.front().Bytes();
+        cache_.pop_front();
+    }
 }
 
 void SentenceTranslator::PutCacheLocked(const std::string &norm_key, const std::string &translation,
@@ -632,19 +709,16 @@ void SentenceTranslator::PutCacheLocked(const std::string &norm_key, const std::
         cache_bytes_ -= existing->Bytes();
         cache_.erase(existing);
     }
-    while (!cache_.empty() && (cache_.size() >= kMaxCacheEntries || cache_bytes_ + bytes > kMaxCacheBytes)) {
-        cache_bytes_ -= cache_.front().Bytes();
-        cache_.pop_front();
-    }
     cache_.push_back(std::move(entry));
     cache_bytes_ += bytes;
+    EvictCacheToBudgetLocked();
 }
 
 void SentenceTranslator::WorkerLoop() {
     for (;;) {
         PendingJob job;
         Config cfg_snapshot;
-        const CetDictionary *cet_snapshot = nullptr;
+        std::shared_ptr<const CetDictionary> cet_snapshot;
 
         {
             std::unique_lock lock(mutex_);
@@ -716,11 +790,14 @@ void SentenceTranslator::WorkerLoop() {
             const std::string endpoint = openai_url::ChatCompletionsEndpoint(cfg_snapshot.endpoint);
             const std::string token = ResolveApiKey(cfg_snapshot);
             const std::string payload = BuildRequestBody(cfg_snapshot, job.source).dump();
-            const auto response =
-                transport_(endpoint, token, payload, cfg_snapshot, [this, ticket = job.ticket, gen = job.generation] {
-                    return active_ticket_.load(std::memory_order_acquire) != ticket ||
-                           config_generation_.load(std::memory_order_acquire) != gen;
-                });
+            const auto cancel_check = [this, ticket = job.ticket, gen = job.generation] {
+                return active_ticket_.load(std::memory_order_acquire) != ticket ||
+                       config_generation_.load(std::memory_order_acquire) != gen;
+            };
+            const auto response = uses_default_transport_
+                                      ? ExecuteCurlTransport(endpoint, token, payload, cfg_snapshot, cancel_check,
+                                                             &active_curl_multi_, &wake_mutex_)
+                                      : transport_(endpoint, token, payload, cfg_snapshot, cancel_check);
 
             if (response.body) {
                 const std::string content = ExtractAssistantContent(*response.body);
