@@ -68,7 +68,15 @@ class StringPool:
         return bytes(self._buf)
 
 
+MAX_INPUT_BYTES = 64 * 1024 * 1024
+
+
 def build_cet_bin(input_path: pathlib.Path, output_path: pathlib.Path) -> tuple[int, int, int]:
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Input file not found: {input_path}")
+    size = input_path.stat().st_size
+    if size > MAX_INPUT_BYTES:
+        raise ValueError(f"Input file exceeds {MAX_INPUT_BYTES} byte safety limit: {input_path} ({size} bytes)")
     raw = json.loads(input_path.read_text(encoding="utf-8"))
     if raw.get("schema") != 1:
         raise ValueError(f"Unsupported cet.json schema: {raw.get('schema')!r}")

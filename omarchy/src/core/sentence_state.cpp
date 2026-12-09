@@ -182,6 +182,15 @@ void SentenceState::ClearPreview() noexcept {
     translated_source_.clear();
     translation_text_.clear();
     vocabulary_.clear();
+    if (translated_source_.capacity() > 512) {
+        std::string{}.swap(translated_source_);
+    }
+    if (translation_text_.capacity() > 512) {
+        std::string{}.swap(translation_text_);
+    }
+    if (vocabulary_.capacity() > 8) {
+        std::vector<CetEntry>{}.swap(vocabulary_);
+    }
 }
 
 SentenceAction SentenceState::AddSelection(std::string_view text, std::string_view original_pinyin) {
@@ -314,7 +323,7 @@ SentenceAction SentenceState::HandleEnter(bool api_usable) {
         translated_source_ = buffer_;
         ClearPendingFlags();
         action.cancel_watchdog = true;
-        action.notice = "请先通过 arong-studyctl --config 配置接口与模型；Ctrl+Enter 可提交中文";
+        action.notice = "请先在设置应用（arong-study-app）中配置接口与模型；Ctrl+Enter 可提交中文";
         return action;
     }
 
@@ -407,6 +416,22 @@ SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
     return action;
 }
 
+SentenceAction SentenceState::ResumeAutoPreview() {
+    SentenceAction action;
+    if (!sentence_mode_enabled_ || output_mode_ != OutputMode::English || buffer_.empty() ||
+        phase_ != TranslationPhase::Idle || CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
+        return action;
+    }
+    BumpRevision();
+    phase_ = TranslationPhase::Pending;
+    translated_source_ = buffer_;
+    action.request_translation = true;
+    action.request_immediate = false;
+    action.request_retry = false;
+    action.translation_source = buffer_;
+    return action;
+}
+
 SentenceAction SentenceState::CancelPending() {
     SentenceAction action;
     if (pending_auto_commit_) {
@@ -435,6 +460,12 @@ SentenceAction SentenceState::Reset() {
 
     buffer_.clear();
     chunks_.clear();
+    if (buffer_.capacity() > 512) {
+        std::string{}.swap(buffer_);
+    }
+    if (chunks_.capacity() > 16) {
+        std::vector<Chunk>{}.swap(chunks_);
+    }
     ClearPendingFlags();
     ClearPreview();
     BumpRevision();
@@ -493,7 +524,7 @@ std::string SentenceState::StatusLine(bool api_usable) const {
         return "中文输出：Enter 或 Ctrl+Enter 提交；Shift 切换英文";
     }
     if (!api_usable) {
-        return "请配置接口与模型（arong-studyctl --config）；Ctrl+Enter 可提交中文";
+        return "请在设置应用（arong-study-app）中配置接口与模型；Ctrl+Enter 可提交中文";
     }
     if (pending_auto_commit_) {
         return "正在翻译，完成后自动上屏；继续编辑可撤销，Ctrl+Enter 提交中文";
@@ -511,7 +542,7 @@ std::string SentenceState::StatusLine(bool api_usable) const {
     case TranslationPhase::Offline:
         return "离线 · Enter 重试，Ctrl+Enter 提交中文";
     case TranslationPhase::Unconfigured:
-        return "请配置接口与模型（arong-studyctl --config）；Ctrl+Enter 可提交中文";
+        return "请在设置应用（arong-study-app）中配置接口与模型；Ctrl+Enter 可提交中文";
     case TranslationPhase::Idle:
     default:
         if (!buffer_.empty() && CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {

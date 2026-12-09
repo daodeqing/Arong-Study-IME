@@ -4,7 +4,6 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
-#include <unordered_set>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -258,6 +257,14 @@ bool CetDictionary::Open(const std::filesystem::path &path, std::string *error_o
         prev_form = form;
     }
 
+#ifndef _WIN32
+    if (is_mmap_ && data_ != nullptr && file_size_ > 0) {
+        // Release startup validation pages from RSS and hint random binary-search access.
+        ::madvise(const_cast<std::uint8_t *>(data_), file_size_, MADV_DONTNEED);
+        ::madvise(const_cast<std::uint8_t *>(data_), file_size_, MADV_RANDOM);
+    }
+#endif
+
     return true;
 }
 
@@ -342,31 +349,47 @@ std::vector<CetEntry> CetDictionary::Select(std::string_view sentence, std::size
     if (!IsLoaded() || sentence.empty() || max_entries == 0) {
         return {};
     }
-    static const std::unordered_set<std::string_view> kStopWords = {
-        "a",     "an",    "the",    "i",    "you",   "he",    "she", "it",  "we",    "they", "me",    "my",   "your",
-        "our",   "their", "this",   "that", "these", "those", "be",  "am",  "is",    "are",  "was",   "were", "been",
-        "being", "have",  "has",    "had",  "do",    "does",  "did", "can", "could", "will", "would", "may",  "might",
-        "must",  "shall", "should", "to",   "of",    "in",    "on",  "at",  "by",    "for",  "with",  "as",   "and",
-        "or",    "but",   "if",     "so",   "than",  "then",  "not", "no",  "yes",   "very", "also",  "some", "any",
+    // Strictly sorted stopword table for zero-allocation binary search.
+    static constexpr std::array<std::string_view, 65> kStopWords = {
+        "a",    "also",  "am",    "an",     "and", "any",   "are",  "as",   "at",   "be",    "been", "being", "but",
+        "by",   "can",   "could", "did",    "do",  "does",  "for",  "had",  "has",  "have",  "he",   "i",     "if",
+        "in",   "is",    "it",    "may",    "me",  "might", "must", "my",   "no",   "not",   "of",   "on",    "or",
+        "our",  "shall", "she",   "should", "so",  "some",  "than", "that", "the",  "their", "then", "these", "they",
+        "this", "those", "to",    "very",   "was", "we",    "were", "will", "with", "would", "yes",  "you",   "your",
+    };
+    auto is_stop_word = [](std::string_view w) noexcept {
+        return std::binary_search(kStopWords.begin(), kStopWords.end(), w);
     };
 
-    std::vector<CetEntry> selected;
-    std::unordered_set<std::uint32_t> seen_indices;
+    struct Candidate {
+        std::uint32_t idx;
+        bool is_cet6;
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(16);
     std::string token;
+    token.reserve(24);
 
     auto accept = [&] {
-        if (token.size() < 3 || kStopWords.count(token) > 0) {
+        if (token.size() < 3 || is_stop_word(token)) {
             return;
         }
         const auto idx = FindEntryIndex(token);
-        if (!idx.has_value() || !seen_indices.insert(*idx).second) {
+        if (!idx.has_value()) {
             return;
         }
-        CetEntry entry = ReadEntry(*idx);
-        if (kStopWords.count(entry.word) > 0) {
+        for (const auto &existing : candidates) {
+            if (existing.idx == *idx) {
+                return;
+            }
+        }
+        const std::uint8_t *rec = data_ + kHeaderSize + static_cast<std::size_t>(*idx) * kEntrySize;
+        const std::string_view headword = PoolString(ReadU32LE(rec + 0));
+        if (is_stop_word(headword)) {
             return;
         }
-        selected.push_back(std::move(entry));
+        const bool is_cet6 = (ReadU32LE(rec + 16) == kLevelCet6);
+        candidates.push_back(Candidate{*idx, is_cet6});
     };
 
     for (const unsigned char ch : sentence) {
@@ -381,10 +404,28 @@ std::vector<CetEntry> CetDictionary::Select(std::string_view sentence, std::size
     }
     accept();
 
-    std::stable_sort(selected.begin(), selected.end(),
-                     [](const CetEntry &a, const CetEntry &b) { return a.level == "CET6" && b.level != "CET6"; });
-    if (selected.size() > max_entries) {
-        selected.resize(max_entries);
+    if (candidates.empty()) {
+        return {};
+    }
+
+    // Materialize strings only for the final top max_entries winners (CET6 first, preserving order).
+    std::vector<CetEntry> selected;
+    selected.reserve(std::min(candidates.size(), max_entries));
+    for (const auto &cand : candidates) {
+        if (cand.is_cet6) {
+            selected.push_back(ReadEntry(cand.idx));
+            if (selected.size() >= max_entries) {
+                return selected;
+            }
+        }
+    }
+    for (const auto &cand : candidates) {
+        if (!cand.is_cet6) {
+            selected.push_back(ReadEntry(cand.idx));
+            if (selected.size() >= max_entries) {
+                return selected;
+            }
+        }
     }
     return selected;
 }

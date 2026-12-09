@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-set(ARONG_VERSION "0.9.2")
+set(ARONG_VERSION "0.9.3")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../version.txt")
     file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../version.txt" ARONG_VERSION_LINES LIMIT_COUNT 1)
     list(GET ARONG_VERSION_LINES 0 ARONG_VERSION_RAW)
@@ -17,7 +17,7 @@ include(CTest)
 
 option(ARONG_BUILD_ADDON "Build the native Fcitx5 C++20 addon (requires Fcitx5Core and LibIMEPinyin)" ON)
 option(ARONG_BUILD_CTL "Build the native arong-studyctl CLI (requires libsystemd and libcurl)" ON)
-option(ARONG_BUILD_APP "Build the native Qt6 desktop settings application (requires Qt6 Widgets)" ON)
+option(ARONG_BUILD_APP "Build the native Qt Quick desktop settings application (requires Qt6 Quick)" ON)
 option(ARONG_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 set(ARONG_CET_JSON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../server/assets/vocabulary/cet.json"
     CACHE FILEPATH "Path to cet.json source dictionary")
@@ -39,26 +39,66 @@ if(ARONG_ENABLE_SANITIZERS)
     set(ARONG_SANITIZER_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -g)
 endif()
 
-# Shared portable C++20 core library (linked by addon, ctl, app, and unit tests)
+# Shared portable C++20 core library (zero DT_NEEDED link dependency on libcurl;
+# api_client.cpp lazy-loads libcurl.so.4 only when an HTTP probe is actually invoked)
 add_library(arong_study_core STATIC
     src/core/api_client.cpp
-    src/core/config.cpp
     src/core/cet_dictionary.cpp
+    src/core/config.cpp
+    src/core/fcitx_ini.cpp
+    src/core/paths.cpp
     src/core/sentence_state.cpp
-    src/core/translator.cpp
 )
 set_target_properties(arong_study_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(arong_study_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_definitions(arong_study_core PUBLIC ARONG_STUDY_VERSION="${PROJECT_VERSION}")
+target_include_directories(arong_study_core PRIVATE ${CURL_INCLUDE_DIRS})
+target_compile_definitions(arong_study_core
+    PUBLIC
+        ARONG_STUDY_VERSION="${PROJECT_VERSION}"
+        ARONG_INSTALL_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}"
+        ARONG_FCITX_ADDONDIR="${CMAKE_INSTALL_FULL_LIBDIR}/fcitx5"
+)
 target_link_libraries(arong_study_core
     PUBLIC
         nlohmann_json::nlohmann_json
-        PkgConfig::CURL
         Threads::Threads
+    PRIVATE
+        ${CMAKE_DL_LIBS}
 )
 target_compile_options(arong_study_core PRIVATE ${ARONG_STRICT_WARNINGS} ${ARONG_SANITIZER_FLAGS})
 if(ARONG_ENABLE_SANITIZERS)
     target_link_options(arong_study_core PUBLIC ${ARONG_SANITIZER_FLAGS})
+endif()
+
+# Async sentence translation worker (links libcurl directly for persistent HTTP/TLS connection reuse)
+add_library(arong_study_translator STATIC
+    src/core/translator.cpp
+)
+set_target_properties(arong_study_translator PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(arong_study_translator
+    PUBLIC
+        arong_study_core
+        PkgConfig::CURL
+)
+target_compile_options(arong_study_translator PRIVATE ${ARONG_STRICT_WARNINGS} ${ARONG_SANITIZER_FLAGS})
+if(ARONG_ENABLE_SANITIZERS)
+    target_link_options(arong_study_translator PUBLIC ${ARONG_SANITIZER_FLAGS})
+endif()
+
+# Shared sd-bus client library (linked by arong-studyctl and arong-study-app)
+if(ARONG_BUILD_CTL OR ARONG_BUILD_APP)
+    pkg_check_modules(LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+    add_library(arong_study_dbus STATIC src/core/dbus_client.cpp)
+    set_target_properties(arong_study_dbus PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(arong_study_dbus
+        PUBLIC
+            arong_study_core
+            PkgConfig::LIBSYSTEMD
+    )
+    target_compile_options(arong_study_dbus PRIVATE ${ARONG_STRICT_WARNINGS} ${ARONG_SANITIZER_FLAGS})
+    if(ARONG_ENABLE_SANITIZERS)
+        target_link_options(arong_study_dbus PUBLIC ${ARONG_SANITIZER_FLAGS})
+    endif()
 endif()
 
 # Compile zero-copy mmap ACET v1 CET-4/6 binary dictionary at build time
@@ -85,15 +125,10 @@ endif()
 
 # Native C++20 CLI & zero-polling D-Bus watcher
 if(ARONG_BUILD_CTL)
-    if(NOT TARGET PkgConfig::LIBSYSTEMD)
-        pkg_check_modules(LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
-    endif()
     add_executable(arong-studyctl src/ctl/main.cpp)
     target_link_libraries(arong-studyctl
         PRIVATE
-            arong_study_core
-            PkgConfig::LIBSYSTEMD
-            PkgConfig::CURL
+            arong_study_dbus
     )
     target_compile_options(arong-studyctl PRIVATE ${ARONG_STRICT_WARNINGS} ${ARONG_SANITIZER_FLAGS})
     if(ARONG_ENABLE_SANITIZERS)
@@ -102,31 +137,41 @@ if(ARONG_BUILD_CTL)
     install(TARGETS arong-studyctl RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
 
-# Native Qt6 Widgets desktop settings application
+# Native Qt Quick desktop settings application (following omarchy-make-app conventions)
 if(ARONG_BUILD_APP)
-    if(NOT TARGET PkgConfig::LIBSYSTEMD)
-        pkg_check_modules(LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+    set(ARONG_QT_COMPONENTS Core Gui Qml Quick QuickControls2 Svg)
+    if(BUILD_TESTING)
+        list(APPEND ARONG_QT_COMPONENTS Test)
     endif()
-    find_package(Qt6 REQUIRED COMPONENTS Widgets)
+    find_package(Qt6 REQUIRED COMPONENTS ${ARONG_QT_COMPONENTS})
 
     add_library(arong_study_app_lib STATIC
-        src/app/settings_window.cpp
-        src/app/settings_window.h
+        src/app/app_translator.cpp
+        src/app/app_translator.h
+        src/app/backend.cpp
+        src/app/backend.h
+        src/app/theme.cpp
+        src/app/theme.h
     )
     set_target_properties(arong_study_app_lib PROPERTIES AUTOMOC ON)
     target_include_directories(arong_study_app_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(arong_study_app_lib
         PUBLIC
-            arong_study_core
-            Qt6::Widgets
-            PkgConfig::LIBSYSTEMD
+            arong_study_dbus
+            Qt6::Core
+            Qt6::Gui
+            Qt6::Qml
+            Qt6::Quick
+            Qt6::QuickControls2
+            Qt6::Svg
     )
     target_compile_options(arong_study_app_lib PRIVATE ${ARONG_STRICT_WARNINGS} ${ARONG_SANITIZER_FLAGS})
     if(ARONG_ENABLE_SANITIZERS)
         target_link_options(arong_study_app_lib PUBLIC ${ARONG_SANITIZER_FLAGS})
     endif()
 
-    add_executable(arong-study-app src/app/main.cpp)
+    add_executable(arong-study-app src/app/main.cpp src/app/resources.qrc)
+    set_target_properties(arong-study-app PROPERTIES AUTORCC ON)
     target_link_libraries(arong-study-app PRIVATE arong_study_app_lib)
     target_compile_options(arong-study-app PRIVATE ${ARONG_STRICT_WARNINGS} ${ARONG_SANITIZER_FLAGS})
     if(ARONG_ENABLE_SANITIZERS)
@@ -151,7 +196,7 @@ if(ARONG_BUILD_ADDON)
     set_target_properties(arongstudy PROPERTIES PREFIX "lib")
     target_link_libraries(arongstudy
         PRIVATE
-            arong_study_core
+            arong_study_translator
             Fcitx5::Core
             Fcitx5::Config
             LibIME::Pinyin
@@ -216,16 +261,12 @@ if(ARONG_BUILD_ADDON)
     endif()
 endif()
 
-# Install Omarchy 4 Quattro bar plugin files (non-symlink copy target for `omarchy plugin add --enable`)
+# Install Omarchy 4 Quickshell bar plugin recursively (preserves scripts/setup 0755 and includes i18n/*.json)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plugin/manifest.json")
-    install(FILES
-            plugin/manifest.json
-            plugin/BarWidget.qml
-            plugin/Panel.qml
-            DESTINATION "${CMAKE_INSTALL_DATADIR}/arong-study-ime/omarchy-plugin")
-    install(PROGRAMS
-            plugin/scripts/setup
-            DESTINATION "${CMAKE_INSTALL_DATADIR}/arong-study-ime/omarchy-plugin/scripts")
+    install(DIRECTORY plugin/
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/arong-study-ime/omarchy-plugin"
+            USE_SOURCE_PERMISSIONS
+            PATTERN ".git" EXCLUDE)
 endif()
 
 if(BUILD_TESTING)

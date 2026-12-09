@@ -1,0 +1,12 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="PlainLabel.qml">PlainLabel.qml</file>
+        <file alias="ShortcutOverlay.qml">ShortcutOverlay.qml</file>
+        <file alias="DiscardDialog.qml">DiscardDialog.qml</file>
+        <file alias="arong-study-ime.svg">../../desktop/arong-study-ime.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/zh-CN.json">i18n/zh-CN.json</file>
+        <file alias="i18n/zh-TW.json">i18n/zh-TW.json</file>
+    </qresource>
+</RCC>

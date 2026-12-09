@@ -7,17 +7,41 @@ readonly SCRIPT_DIR
 PLUGIN_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 readonly PLUGIN_DIR
 
-readonly PACMAN="${ARONG_SETUP_PACMAN:-pacman}"
-readonly CURL="${ARONG_SETUP_CURL:-curl}"
-readonly SUDO="${ARONG_SETUP_SUDO:-sudo}"
-readonly SYSTEMCTL="${ARONG_SETUP_SYSTEMCTL:-systemctl}"
-readonly CTL="${ARONG_SETUP_CTL:-arong-studyctl}"
-readonly REPO="${ARONG_SETUP_REPO:-daodeqing/Arong-Study-IME}"
-readonly PKG_ARCH="${ARONG_SETUP_ARCH:-x86_64}"
+readonly DEFAULT_REPO="daodeqing/Arong-Study-IME"
+readonly MAX_PKG_BYTES=67108864
+
+if [[ "${ARONG_SETUP_TEST_MODE:-0}" == "1" ]]; then
+  readonly PACMAN="${ARONG_SETUP_PACMAN:-pacman}"
+  readonly CURL="${ARONG_SETUP_CURL:-curl}"
+  readonly SUDO="${ARONG_SETUP_SUDO:-sudo}"
+  readonly SYSTEMCTL="${ARONG_SETUP_SYSTEMCTL:-systemctl}"
+  readonly CTL="${ARONG_SETUP_CTL:-arong-studyctl}"
+  readonly REPO="${ARONG_SETUP_REPO:-$DEFAULT_REPO}"
+  readonly PKG_ARCH="${ARONG_SETUP_ARCH:-x86_64}"
+else
+  readonly PACMAN="pacman"
+  readonly CURL="curl"
+  readonly SUDO="sudo"
+  readonly SYSTEMCTL="systemctl"
+  readonly CTL="arong-studyctl"
+  readonly REPO="$DEFAULT_REPO"
+  readonly PKG_ARCH="x86_64"
+fi
+
+if [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+  printf '\nError: Invalid repository slug: %s\n' "$REPO" >&2
+  exit 1
+fi
+if [[ ! "$PKG_ARCH" =~ ^[A-Za-z0-9_]+$ ]]; then
+  printf '\nError: Invalid architecture: %s\n' "$PKG_ARCH" >&2
+  exit 1
+fi
 
 pause_on_exit=false
 enable_only=false
+assume_yes=false
 requested_version=""
+requested_sha256=""
 local_pkg=""
 tmp_dir=""
 
@@ -25,14 +49,16 @@ usage() {
   cat <<'USAGE'
 Usage: setup [OPTIONS]
 
-Install or repair fcitx5-arong-study from GitHub Releases and enable it in
-Fcitx5 + Omarchy.
+Install or repair fcitx5-arong-study from verified pinned releases and enable it
+in Fcitx5 + Omarchy.
 
 Options:
   --from-ui              Pause before closing when launched from the Omarchy bar
   --enable               Skip package download if already installed and run enable
-  --version <ver>        Install a specific release version (e.g. 0.8.18 or v0.8.18)
-  --local-pkg <path>     Install from a local .pkg.tar.zst package file
+  --version <ver>        Install a specific release version (requires --sha256)
+  --local-pkg <path>     Install from a local .pkg.tar.zst file (requires --sha256)
+  --sha256 <64-hex>      Expected 64-character SHA-256 digest for --version/--local-pkg
+  --yes                  Pass --noconfirm to pacman -U
   -h, --help             Show this help message
 USAGE
 }
@@ -44,7 +70,9 @@ cleanup() {
   fi
   if [[ "$pause_on_exit" == true && -t 0 ]]; then
     printf '\nPress Enter to close...'
-    read -r _ || true
+    if ! read -r _; then
+      :
+    fi
   fi
   exit "$exit_code"
 }
@@ -68,76 +96,127 @@ read_manifest_version() {
   printf '%s\n' "$ver"
 }
 
-resolve_release_version() {
-  if [[ -n "$requested_version" ]]; then
-    printf '%s\n' "${requested_version#v}"
-    return 0
+verify_sha256() {
+  local target_file="$1"
+  local expected_raw="$2"
+  local expected="${expected_raw,,}"
+  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'Error: expected SHA-256 must be 64 hex characters, got: %s\n' "$expected_raw" >&2
+    return 1
+  fi
+  if [[ ! -f "$target_file" ]]; then
+    printf 'Error: file not found for SHA-256 verification: %s\n' "$target_file" >&2
+    return 1
+  fi
+  local actual
+  if ! actual="$(sha256sum -- "$target_file" | awk '{print tolower($1)}')"; then
+    printf 'Error: sha256sum failed for %s\n' "$target_file" >&2
+    return 1
+  fi
+  if [[ "$actual" != "$expected" ]]; then
+    printf 'Error: SHA-256 mismatch for %s\n  expected: %s\n  actual:   %s\n' \
+      "$target_file" "$expected" "$actual" >&2
+    return 1
+  fi
+  return 0
+}
+
+load_pinned_release_manifest() {
+  local manifest_file="${PLUGIN_DIR}/checksums.sha256"
+  local expected_version="$1"
+  local expected_pkg="$2"
+
+  if [[ ! -f "$manifest_file" ]]; then
+    printf 'Error: pinned checksum manifest not found at %s.\n' "$manifest_file" >&2
+    printf 'Pass --version <ver> --sha256 <64-hex> or --local-pkg <file> --sha256 <64-hex>.\n' >&2
+    return 1
   fi
 
-  local api_url="https://api.github.com/repos/${REPO}/releases/latest"
-  local tag=""
-  local body=""
-  if body="$("$CURL" -fsSL --proto '=https' --tlsv1.2 -H 'Accept: application/vnd.github+json' "$api_url" 2>/dev/null)"; then
-    tag="$(printf '%s\n' "$body" | sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  local commit_sha=""
+  local pinned_version=""
+  local pinned_hash=""
+
+  while IFS= read -r line; do
+    case "$line" in
+      ""|\#*) continue ;;
+      COMMIT_SHA=*)
+        commit_sha="${line#COMMIT_SHA=}"
+        ;;
+      VERSION=*)
+        pinned_version="${line#VERSION=}"
+        ;;
+      *)
+        local hash_field file_field
+        hash_field="$(printf '%s\n' "$line" | awk '{print tolower($1)}')"
+        file_field="$(printf '%s\n' "$line" | awk '{f=$2; sub(/^\*/, "", f); sub(/^.*\//, "", f); print f}')"
+        if [[ "$file_field" == "$expected_pkg" && "$hash_field" =~ ^[0-9a-f]{64}$ ]]; then
+          pinned_hash="$hash_field"
+        fi
+        ;;
+    esac
+  done <"$manifest_file"
+
+  if [[ ! "${commit_sha,,}" =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'Error: pinned manifest %s is missing a valid 40-char COMMIT_SHA.\n' "$manifest_file" >&2
+    return 1
+  fi
+  if [[ "$pinned_version" != "$expected_version" ]]; then
+    printf 'Error: pinned manifest version (%s) does not match manifest.json version (%s).\n' \
+      "$pinned_version" "$expected_version" >&2
+    return 1
+  fi
+  if [[ ! "$pinned_hash" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'Error: pinned manifest %s does not contain a valid SHA-256 entry for %s.\n' \
+      "$manifest_file" "$expected_pkg" >&2
+    return 1
   fi
 
-  if [[ -n "$tag" ]]; then
-    printf '%s\n' "${tag#v}"
-    return 0
-  fi
+  printf '%s\n' "$pinned_hash"
+  return 0
+}
 
-  local fallback
-  fallback="$(read_manifest_version)"
-  [[ -n "$fallback" ]] || die "Could not determine release version. Pass --version <ver>."
-  printf '%s\n' "${fallback#v}"
+run_pacman_install() {
+  local pkg_path="$1"
+  if [[ "$assume_yes" == true ]]; then
+    "$SUDO" "$PACMAN" -U --noconfirm "$pkg_path"
+  else
+    "$SUDO" "$PACMAN" -U "$pkg_path"
+  fi
 }
 
 download_and_verify_pkg() {
   local version="$1"
+  local expected_hash="$2"
   local pkg_name="fcitx5-arong-study-${version}-1-${PKG_ARCH}.pkg.tar.zst"
-  local sha_name="${pkg_name}.sha256"
   local base_url="https://github.com/${REPO}/releases/download/v${version}"
 
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/arong-study-setup.XXXXXX")"
   local pkg_path="${tmp_dir}/${pkg_name}"
-  local sha_path="${tmp_dir}/${sha_name}"
 
   printf '[1/4] Downloading %s (v%s)...\n' "$pkg_name" "$version"
-  "$CURL" -fsSL --proto '=https' --tlsv1.2 -o "$pkg_path" "${base_url}/${pkg_name}" \
-    || die "Failed to download ${base_url}/${pkg_name}"
-  "$CURL" -fsSL --proto '=https' --tlsv1.2 -o "$sha_path" "${base_url}/${sha_name}" \
-    || die "Failed to download checksum ${base_url}/${sha_name}"
+  if ! "$CURL" -fsSL --proto '=https' --tlsv1.2 \
+      --connect-timeout 10 --max-time 120 --max-filesize "$MAX_PKG_BYTES" \
+      -o "$pkg_path" "${base_url}/${pkg_name}"; then
+    printf 'Error: Failed to download %s/%s\n' "$base_url" "$pkg_name" >&2
+    return 1
+  fi
 
-  printf '[2/4] Verifying SHA-256 checksum...\n'
-  local expected_hash
-  expected_hash="$(awk -v target="$pkg_name" '
-    NF >= 2 {
-      file = $2
-      sub(/^\*/, "", file)
-      sub(/^.*\//, "", file)
-      if (file == target && $1 ~ /^[0-9a-fA-F]{64}$/) {
-        print tolower($1)
-        exit
-      }
-    }
-  ' "$sha_path")"
-  [[ -n "$expected_hash" ]] || die "Checksum file ${sha_name} does not contain a valid SHA-256 entry for ${pkg_name}"
-
-  printf '%s  %s\n' "$expected_hash" "$pkg_name" >"${tmp_dir}/verified.sha256"
-  (
-    cd -- "$tmp_dir"
-    sha256sum -c --status verified.sha256
-  ) || die "SHA-256 verification failed for ${pkg_name}. Aborting installation."
+  printf '[2/4] Verifying pinned SHA-256 checksum...\n'
+  if ! verify_sha256 "$pkg_path" "$expected_hash"; then
+    return 1
+  fi
 
   printf '[3/4] Installing package via pacman...\n'
-  "$SUDO" "$PACMAN" -U --noconfirm "$pkg_path"
+  run_pacman_install "$pkg_path"
 }
 
 restart_fcitx5_if_managed() {
   if command -v "$SYSTEMCTL" >/dev/null 2>&1; then
     if "$SYSTEMCTL" --user list-unit-files omarchy-fcitx5.service >/dev/null 2>&1; then
       printf 'Restarting omarchy-fcitx5.service...\n'
-      "$SYSTEMCTL" --user restart omarchy-fcitx5.service || true
+      if ! "$SYSTEMCTL" --user restart omarchy-fcitx5.service; then
+        printf 'Warning: failed to restart omarchy-fcitx5.service; restart fcitx5 manually if needed.\n' >&2
+      fi
     fi
   fi
 }
@@ -162,6 +241,15 @@ while [[ $# -gt 0 ]]; do
       local_pkg="$2"
       shift 2
       ;;
+    --sha256)
+      [[ $# -ge 2 ]] || die "--sha256 requires a 64-character hex digest"
+      requested_sha256="$2"
+      shift 2
+      ;;
+    --yes)
+      assume_yes=true
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -177,10 +265,14 @@ printf '========================================\n\n'
 
 if [[ -n "$local_pkg" ]]; then
   [[ -f "$local_pkg" ]] || die "Local package not found: ${local_pkg}"
+  [[ -n "$requested_sha256" ]] || die "--local-pkg requires --sha256 <64-hex> for integrity verification"
+  require_cmd sha256sum
   require_cmd "$PACMAN"
   require_cmd "$SUDO"
-  printf '[1/2] Installing local package %s...\n' "$local_pkg"
-  "$SUDO" "$PACMAN" -U --noconfirm "$local_pkg"
+  printf '[1/3] Verifying local package SHA-256...\n'
+  verify_sha256 "$local_pkg" "$requested_sha256" || exit 1
+  printf '[2/3] Installing local package %s...\n' "$local_pkg"
+  run_pacman_install "$local_pkg"
   restart_fcitx5_if_managed
 elif [[ "$enable_only" == true ]] && command -v "$CTL" >/dev/null 2>&1; then
   printf 'Using existing %s installation.\n' "$CTL"
@@ -190,11 +282,27 @@ else
   require_cmd "$PACMAN"
   require_cmd "$SUDO"
 
-  target_version="$(resolve_release_version)"
-  [[ "$target_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]] \
-    || die "Invalid release version format: ${target_version}"
+  if [[ -n "$requested_version" ]]; then
+    target_version="${requested_version#v}"
+    [[ "$target_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]] \
+      || die "Invalid release version format: ${target_version}"
+    [[ -n "$requested_sha256" ]] \
+      || die "--version requires explicit --sha256 <64-hex> (unpinned remote checksums are disabled)"
+    pinned_hash="$requested_sha256"
+  else
+    target_version="$(read_manifest_version)"
+    target_version="${target_version#v}"
+    [[ "$target_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]] \
+      || die "Could not determine valid pinned version from manifest.json"
+    pkg_name="fcitx5-arong-study-${target_version}-1-${PKG_ARCH}.pkg.tar.zst"
+    if [[ -n "$requested_sha256" ]]; then
+      pinned_hash="$requested_sha256"
+    else
+      pinned_hash="$(load_pinned_release_manifest "$target_version" "$pkg_name")" || exit 1
+    fi
+  fi
 
-  download_and_verify_pkg "$target_version"
+  download_and_verify_pkg "$target_version" "$pinned_hash" || exit 1
   restart_fcitx5_if_managed
 fi
 
@@ -211,4 +319,6 @@ printf '  - Press Ctrl+Space to activate Arong Study IME\n'
 printf '  - Press Shift to toggle EN translation / CN output\n'
 printf '  - Run "arong-studyctl --config" to set your OpenAI-compatible API endpoint\n'
 printf '  - Run "arong-studyctl --doctor" to verify Wayland/Electron IME environment\n\n'
-"$CTL" --status || true
+if ! "$CTL" --status; then
+  printf 'Warning: "%s --status" exited non-zero; run "%s --doctor" for diagnostics.\n' "$CTL" "$CTL" >&2
+fi
