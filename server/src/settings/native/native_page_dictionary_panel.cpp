@@ -626,13 +626,30 @@ std::optional<std::wstring> PickAndReadTextFile(HWND owner, bool allowYaml, bool
     selected = path;
     CoTaskMemFree(path);
 
-    std::ifstream file(selected, std::ios::binary);
+    constexpr std::uintmax_t kMaxImportDictBytes = 16ULL * 1024ULL * 1024ULL;
+    std::error_code size_ec;
+    const std::filesystem::path selected_path(selected);
+    if (!std::filesystem::is_regular_file(selected_path, size_ec) || size_ec)
+    {
+        readFailed = true;
+        return std::wstring();
+    }
+    const auto file_bytes = std::filesystem::file_size(selected_path, size_ec);
+    if (size_ec || file_bytes > kMaxImportDictBytes)
+    {
+        readFailed = true;
+        return std::wstring();
+    }
+    std::ifstream file(selected_path, std::ios::binary);
     if (!file)
     {
         readFailed = true;
         return std::wstring();
     }
-    const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::string bytes;
+    bytes.resize(static_cast<std::size_t>(file_bytes));
+    if (file_bytes > 0 && !file.read(bytes.data(), static_cast<std::streamsize>(file_bytes)))
+        bytes.resize(static_cast<std::size_t>(file.gcount()));
     bool ok = true;
     std::wstring text = DecodeDictionaryBytes(bytes, ok);
     if (!ok)

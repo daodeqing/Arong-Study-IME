@@ -41,7 +41,7 @@ namespace ime_config_detail
 {
 std::atomic_bool g_diagnostic_log_enabled{false};
 std::atomic_bool g_tsf_diagnostic_log_enabled{false};
-std::atomic_bool g_sentence_translation_enabled{true};
+std::atomic_bool g_sentence_translation_enabled{false};
 std::atomic_bool g_sentence_vocabulary_enabled{false};
 std::atomic_bool g_candidate_translation_show_pos{true};
 std::atomic_bool g_candidate_translation_single_sense{false};
@@ -168,10 +168,20 @@ bool LoadImeConfig()
         return false;
     try
     {
+        constexpr std::uintmax_t kMaxConfigFileBytes = 1024ULL * 1024ULL;
+        std::error_code size_ec;
+        if (!std::filesystem::is_regular_file(g_config_path, size_ec) || size_ec)
+            return false;
+        const auto file_bytes = std::filesystem::file_size(g_config_path, size_ec);
+        if (size_ec || file_bytes > kMaxConfigFileBytes)
+            return false;
         std::ifstream input(g_config_path, std::ios::binary);
         if (!input)
             return false;
-        const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        std::string text;
+        text.resize(static_cast<std::size_t>(file_bytes));
+        if (file_bytes > 0 && !input.read(text.data(), static_cast<std::streamsize>(file_bytes)))
+            text.resize(static_cast<std::size_t>(input.gcount()));
         auto tbl = toml::parse(text);
         RevealStoredCredentials(tbl);
 
@@ -281,7 +291,7 @@ bool LoadImeConfig()
                                                      : kFloatingToolbarAutoHideDelayDefault;
             s.floating_toolbar_shadow = tbl["general"]["floating_toolbar_shadow"].value_or(true);
         }
-        const bool sentence_translation = tbl["general"]["sentence_translation"].value_or(true);
+        const bool sentence_translation = tbl["general"]["sentence_translation"].value_or(false);
         const bool sentence_vocabulary = tbl["general"]["sentence_vocabulary"].value_or(false);
         s.english_candidates_enabled = tbl["general"]["cn_en_mixed_input"].value_or(true);
         s.candidate_translations_enabled = tbl["general"]["candidate_translations"].value_or(false);

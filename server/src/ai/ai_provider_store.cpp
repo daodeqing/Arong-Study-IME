@@ -39,13 +39,20 @@ std::filesystem::path StorePath()
 std::optional<Entries> Load(const std::filesystem::path &explicit_path)
 {
     const std::filesystem::path path = explicit_path.empty() ? StorePath() : explicit_path;
+    constexpr std::uintmax_t kMaxProviderStoreBytes = 1024ULL * 1024ULL;
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec))
+    if (!std::filesystem::is_regular_file(path, ec) || ec)
+        return std::nullopt;
+    const auto file_bytes = std::filesystem::file_size(path, ec);
+    if (ec || file_bytes > kMaxProviderStoreBytes)
         return std::nullopt;
     std::ifstream input(path, std::ios::binary);
     if (!input)
         return std::nullopt;
-    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    std::string text;
+    text.resize(static_cast<std::size_t>(file_bytes));
+    if (file_bytes > 0 && !input.read(text.data(), static_cast<std::streamsize>(file_bytes)))
+        text.resize(static_cast<std::size_t>(input.gcount()));
     input.close();
     const auto root = nlohmann::json::parse(text, nullptr, false);
     if (root.is_discarded() || !root.is_object())

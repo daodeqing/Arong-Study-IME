@@ -64,6 +64,13 @@ TEST_CASE(AiTranslationSupportsCustomAndUserAddedProvidersWithBaseUrlAndOptional
     AiTranslation::Config placeholder_token = user_added;
     placeholder_token.token = "FAKESECRET_e1f2g3h4i5j6k7l8m9n0";
     REQUIRE(!AiTranslation::IsUsableConfig(placeholder_token));
+
+    // Public remote endpoints must use HTTPS; plaintext HTTP is rejected outside local/LAN/Tailscale.
+    AiTranslation::Config insecure_remote{"custom", "http://api.example.com/v1/chat/completions", "sk-test",
+                                          "gpt-4o-mini"};
+    REQUIRE(!AiTranslation::IsUsableConfig(insecure_remote));
+    insecure_remote.endpoint = "https://api.example.com/v1/chat/completions";
+    REQUIRE(AiTranslation::IsUsableConfig(insecure_remote));
 }
 
 TEST_CASE(AiTranslationBuildsConfigFromTranslationSnapshot)

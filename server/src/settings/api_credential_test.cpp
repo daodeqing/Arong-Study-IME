@@ -23,8 +23,29 @@ namespace
 constexpr long kConnectTimeoutMs = 5000;
 constexpr long kRequestTimeoutMs = 15000;
 constexpr std::size_t kMaxResponseBytes = 256 * 1024;
-// OpenRouter 等聚合服务的 /models 带描述和价格，能到数 MB。
-constexpr std::size_t kMaxModelListBytes = 16 * 1024 * 1024;
+constexpr std::size_t kMaxModelListBytes = 4 * 1024 * 1024;
+constexpr std::size_t kMaxParsedModels = 2000;
+constexpr std::size_t kMaxModelIdBytes = 256;
+constexpr std::size_t kMaxErrorTextBytes = 512;
+
+std::string SanitizeSingleLine(const std::string &text, std::size_t max_bytes)
+{
+    std::string out;
+    out.reserve((std::min)(text.size(), max_bytes));
+    for (const unsigned char ch : text)
+    {
+        if (out.size() >= max_bytes)
+            break;
+        if (ch < 0x20U || ch == 0x7FU)
+        {
+            if (ch == '\t' || ch == '\n' || ch == '\r')
+                out.push_back(' ');
+            continue;
+        }
+        out.push_back(static_cast<char>(ch));
+    }
+    return OpenAiCompatibleUrl::Trim(out);
+}
 
 struct HttpResponse
 {
@@ -82,30 +103,36 @@ bool IsFlexibleCustomProvider(std::string_view provider)
     return !provider.empty() && (provider == "custom" || !AiAssistant::ProviderStore::IsBuiltinProvider(provider));
 }
 
-std::string ErrorDetail(const HttpResponse &response)
+std::string ErrorDetail(const HttpResponse &response, const std::string &token)
 {
+    std::string detail;
     if (response.code != CURLE_OK)
-        return response.error.empty() ? curl_easy_strerror(response.code) : response.error;
-    try
+        detail = response.error.empty() ? curl_easy_strerror(response.code) : response.error;
+    else
     {
-        const auto root = nlohmann::json::parse(response.body);
-        if (root.contains("error"))
+        try
         {
-            const auto &error = root.at("error");
-            if (error.is_object() && error.contains("message") && error.at("message").is_string())
-                return error.at("message").get<std::string>();
-            if (error.is_string())
-                return error.get<std::string>();
+            const auto root = nlohmann::json::parse(response.body);
+            if (root.contains("error"))
+            {
+                const auto &error = root.at("error");
+                if (error.is_object() && error.contains("message") && error.at("message").is_string())
+                    detail = error.at("message").get<std::string>();
+                else if (error.is_string())
+                    detail = error.get<std::string>();
+            }
+            if (detail.empty() && root.contains("message") && root.at("message").is_string())
+                detail = root.at("message").get<std::string>();
+            if (detail.empty() && root.contains("errorMsg") && root.at("errorMsg").is_string())
+                detail = root.at("errorMsg").get<std::string>();
         }
-        if (root.contains("message") && root.at("message").is_string())
-            return root.at("message").get<std::string>();
-        if (root.contains("errorMsg") && root.at("errorMsg").is_string())
-            return root.at("errorMsg").get<std::string>();
+        catch (...)
+        {
+        }
+        if (detail.empty())
+            detail = "HTTP " + std::to_string(response.status);
     }
-    catch (...)
-    {
-    }
-    return "HTTP " + std::to_string(response.status);
+    return SanitizeSingleLine(OpenAiCompatibleUrl::RedactSecretText(detail, token), kMaxErrorTextBytes);
 }
 
 // payload 为空指针时发 GET，否则以 JSON body 发 POST。
@@ -190,13 +217,15 @@ ApiCredentialTest::Result TestChat(const ApiCredentialTest::Request &request, co
         return {false, local ? "本地模型地址必须使用 localhost、127.0.0.1 或 "
                                "::1，并填写模型名；如需局域网或自定义主机，请切换到 Custom 或新增自定义 API。"
                              : "请填写有效的 HTTP/HTTPS 接口地址和模型名。"};
+    if (!local && !OpenAiCompatibleUrl::IsAllowedEndpointUrl(endpoint))
+        return {false, "公网远程接口必须使用 https://（明文 http:// 仅限本机、局域网或 Tailscale 地址）。"};
     const std::string payload =
         local ? AiTranslation::detail::BuildRequestBody({"local", endpoint, token, model}, {"测试"}, "zh", "en").dump()
               : ApiCredentialTest::detail::BuildChatProbeRequestBody(provider, model, endpoint).dump();
     const HttpResponse response = PerformJsonRequest(endpoint, token, &payload, is_cancelled);
     if (response.code == CURLE_OK && response.status >= 200 && response.status < 300)
         return {true, local ? "本地模型连接成功，模型配置可用。" : "连接成功，API Key 和模型配置有效。"};
-    return {false, "测试失败：" + ErrorDetail(response)};
+    return {false, "测试失败：" + ErrorDetail(response, token)};
 }
 
 ApiCredentialTest::Result TestTranslation(const ApiCredentialTest::Request &request)
@@ -261,24 +290,35 @@ ModelListResult FetchModels(const Request &request, std::function<bool()> is_can
                         "或新增自定义 API。"
                       : "请先填写以 http:// 或 https:// 开头的有效接口地址。",
                 {}};
+    if (!local && !OpenAiCompatibleUrl::IsAllowedEndpointUrl(endpoint))
+        return {false, "公网远程接口必须使用 https://（明文 http:// 仅限本机、局域网或 Tailscale 地址）。", {}};
 
     const HttpResponse response = PerformJsonRequest(endpoint, token, nullptr, is_cancelled, kMaxModelListBytes);
     if (response.code != CURLE_OK || response.status < 200 || response.status >= 300)
     {
-        return {false, "获取模型列表失败：" + ErrorDetail(response), {}};
+        return {false, "获取模型列表失败：" + ErrorDetail(response, token), {}};
     }
 
     try
     {
         const auto root = nlohmann::json::parse(response.body);
         std::vector<std::string> model_ids;
+        const auto push_model = [&](const std::string &raw) {
+            if (model_ids.size() >= kMaxParsedModels)
+                return;
+            const std::string id = SanitizeSingleLine(raw, kMaxModelIdBytes);
+            if (!id.empty())
+                model_ids.push_back(id);
+        };
         if (root.contains("data") && root.at("data").is_array())
         {
             for (const auto &item : root.at("data"))
             {
+                if (model_ids.size() >= kMaxParsedModels)
+                    break;
                 if (item.is_object() && item.contains("id") && item.at("id").is_string())
                 {
-                    model_ids.push_back(item.at("id").get<std::string>());
+                    push_model(item.at("id").get<std::string>());
                 }
             }
         }
@@ -286,13 +326,15 @@ ModelListResult FetchModels(const Request &request, std::function<bool()> is_can
         {
             for (const auto &item : root)
             {
+                if (model_ids.size() >= kMaxParsedModels)
+                    break;
                 if (item.is_object() && item.contains("id") && item.at("id").is_string())
                 {
-                    model_ids.push_back(item.at("id").get<std::string>());
+                    push_model(item.at("id").get<std::string>());
                 }
                 else if (item.is_string())
                 {
-                    model_ids.push_back(item.get<std::string>());
+                    push_model(item.get<std::string>());
                 }
             }
         }

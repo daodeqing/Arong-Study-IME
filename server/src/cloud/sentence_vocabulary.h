@@ -380,10 +380,21 @@ class Dictionary
                 return;
             }
 
-            std::ifstream input(path);
+            constexpr std::uintmax_t kMaxCetJsonBytes = 16ULL * 1024ULL * 1024ULL;
+            std::error_code size_ec;
+            if (!std::filesystem::is_regular_file(path, size_ec) || size_ec)
+                return;
+            const auto json_bytes = std::filesystem::file_size(path, size_ec);
+            if (size_ec || json_bytes > kMaxCetJsonBytes)
+                return;
+            std::ifstream input(path, std::ios::binary);
             if (!input)
                 return;
-            const auto data = nlohmann::json::parse(input);
+            std::string json_text;
+            json_text.resize(static_cast<std::size_t>(json_bytes));
+            if (json_bytes > 0 && !input.read(json_text.data(), static_cast<std::streamsize>(json_bytes)))
+                json_text.resize(static_cast<std::size_t>(input.gcount()));
+            const auto data = nlohmann::json::parse(json_text);
             if (data.value("schema", 0) != 1)
                 return;
             for (const auto &row : data.at("entries"))
