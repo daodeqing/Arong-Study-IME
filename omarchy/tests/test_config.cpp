@@ -1,4 +1,5 @@
 #include "core/config.h"
+#include "core/paths.h"
 #include "core/prompt_presets.h"
 
 #include <cstdlib>
@@ -36,7 +37,7 @@ int main() {
 
     {
         const Config defaults;
-        EXPECT(defaults.sentence_translation);
+        EXPECT(!defaults.sentence_translation);
         EXPECT(defaults.connect_timeout_ms == 2500);
         EXPECT(defaults.request_timeout_ms == 15000);
         EXPECT(defaults.debounce_ms == 250);
@@ -142,6 +143,33 @@ int main() {
     EXPECT(!IsUsableApiConfig(remote_cfg));
     remote_cfg.token = "sk-real-key-9999";
     EXPECT(IsUsableApiConfig(remote_cfg));
+
+    // Public remote endpoints must use https://; plaintext http:// is rejected outside local/LAN/Tailscale.
+    Config insecure_remote = remote_cfg;
+    insecure_remote.endpoint = "http://api.openai.com/v1";
+    EXPECT(!IsUsableApiConfig(insecure_remote));
+    Config insecure_custom = custom_remote_cfg;
+    insecure_custom.endpoint = "http://gateway.example.com/v1";
+    insecure_custom.token = "sk-real-key-9999";
+    EXPECT(!IsUsableApiConfig(insecure_custom));
+
+    // Oversized config file (> 1 MiB) fails strictly; overlong fields in TOML are bounded.
+    {
+        const std::filesystem::path huge_cfg = temp_dir / "oversized.toml";
+        std::string huge_body(1024U * 1024U + 128U, 'a');
+        std::string huge_err;
+        EXPECT(WriteBytesAtomic(huge_cfg, huge_body, 0600U, &huge_err));
+        Config probe;
+        EXPECT(LoadConfigStrict(huge_cfg, &probe, &huge_err) == ConfigLoadStatus::Error);
+        EXPECT(!huge_err.empty());
+
+        const std::string long_endpoint(4096, 'x');
+        const std::string long_prompt(16384, 'p');
+        const Config clamped = ParseConfigToml("[ai_assistant]\nendpoint = \"" + long_endpoint +
+                                               "\"\nprompt_custom_1 = \"" + long_prompt + "\"\n");
+        EXPECT(clamped.endpoint.size() == 2048U);
+        EXPECT(clamped.prompt_custom_1.size() == 8192U);
+    }
 
     // Strict config loading distinguishes NotFound vs Loaded vs Error (unreadable / directory)
     {

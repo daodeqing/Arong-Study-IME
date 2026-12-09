@@ -100,7 +100,7 @@ std::wstring EndpointPlaceholderFor(const std::string &provider)
     if (provider == "local")
         return L"http://127.0.0.1:8317/v1";
     if (IsFlexibleCustomProvider(provider))
-        return L"例如 http://tx-sv-ecpa:8317/v1";
+        return L"例如 http://ollama-box:8317/v1";
     const auto it = Defaults().find(provider);
     return it != Defaults().end() ? Widen(it->second.endpoint) : L"";
 }
@@ -1133,7 +1133,8 @@ struct AiPage : std::enable_shared_from_this<AiPage>
 
         {
             auto translation = std::make_shared<Column>(12.0f);
-            translation->Add(MakeRow(L"翻译整句为英文", L"按 Enter 提交译文，按 Ctrl+Enter 提交中文",
+            translation->Add(MakeRow(L"翻译整句为英文",
+                                     L"默认关闭（主动开启后生效）；按 Enter 提交译文，按 Ctrl+Enter 提交中文",
                                      BindToggle(context, "general.sentence_translation")));
             Dropdown::Options modeOptions;
             modeOptions.minWidth = 148.0f;
@@ -1165,10 +1166,11 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             heading->SetMargin({0.0f, 0.0f, 0.0f, 18.0f});
             column->Add(heading);
             auto description = MakeDescription(
-                L"整句翻译（及可选的候选词翻译）使用这里的 OpenAI 兼容接口和模型配置。支持点击「+ 新增 API」添加"
-                L"多个自定义接口（可自定义备注、Base URL、可选 API Key 与模型名，例如 http://tx-sv-ecpa:8317/v1）。"
+                L"隐私披露：仅在主动开启整句翻译（或候选词翻译）且已配置接口时，向下方选定的服务商地址发送选定中文短句/"
+                L"词条与系统提示词；原始拼音、上下文、密码框与本地词库永不上传。公网远程接口强制使用 https://；"
+                L"支持点击「+ 新增 API」添加多个自定义接口（例如 http://ollama-box:8317/v1）。"
                 L"「本机接口」仅限 127.0.0.1 / localhost / ::1；局域网、Tailscale 或远程 OpenAI 兼容服务请使用 "
-                L"Custom 或新增自定义 API，各提供商凭据分开保存。");
+                L"Custom 或新增自定义 API，各提供商凭据均通过 Windows DPAPI 加密并分开保存。");
             description->SetMargin({0.0f, -10.0f, 0.0f, 16.0f});
             column->Add(description);
 
@@ -1190,7 +1192,7 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             grid->Add(std::make_shared<Field>(L"服务提供商", providerRow), true);
 
             remark = GridInput();
-            remark->SetPlaceholder(L"例如 tx-sv-ecpa");
+            remark->SetPlaceholder(L"例如 ollama-box");
             remark->SetOnCommit([this](const std::wstring &text) {
                 if (!IsUserAddedProvider(provider))
                     return;

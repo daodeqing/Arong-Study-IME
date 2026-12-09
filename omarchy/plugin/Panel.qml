@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
@@ -19,36 +20,36 @@ Panel {
     im: "",
     mode: "unknown",
     output_mode: "en",
-    sentence_translation: true,
+    sentence_translation: false,
     translation_state: "idle",
     prompt_preset: "daily",
-    cet_gloss: true,
+    prompt_is_custom: false,
+    cet_gloss: false,
     schema: "quanpin",
     shuangpin_schema: "xiaohe",
     fuzzy_pinyin: false,
     api_configured: false,
-    startupLanguage: "en",
-    label: "--",
-    tooltip: "",
-    message: "正在检查阿龍学习输入法状态..."
+    api_provider: "local",
+    api_target_host: "",
+    api_is_local: true,
+    startup_language: "en",
+    ctlMissing: false,
+    message: ""
   })
-  property int focusIndex: 0
-  property bool advancedExpanded: false
-  property bool apiTestRunning: false
-  property bool apiTestOk: false
-  property string apiTestText: ""
+  property string focusId: "outputMode"
+  property bool moreExpanded: false
   property string errorText: ""
 
-  readonly property int controlCount: 17
-  readonly property int activeControlCount: root.advancedExpanded ? root.controlCount : 8
   readonly property var barIdentity: root.hostWidget || root
   readonly property string setupPath: root.localPath(Qt.resolvedUrl("scripts/setup"))
-  readonly property color foreground: root.bar ? root.bar.foreground : Color.foreground
-  readonly property color dimForeground: Qt.darker(root.foreground, 1.5)
-  readonly property color urgent: root.bar ? root.bar.urgent : Color.urgent
-  readonly property color accentColor: Color.accent
-  readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+  readonly property color foreground: Commons.Color.popups.text
+  readonly property color dimForeground: Commons.Color.muted
+  readonly property color urgent: Commons.Color.urgent
+  readonly property color accentColor: Commons.Color.accent
+  readonly property string fontFamily: Style.font.family
   readonly property bool isReady: root.status.ready === true
+  readonly property bool isActive: root.status.active === true
+  readonly property bool ctlMissing: root.status.ctlMissing === true
   readonly property string outputMode: root.status.output_mode === "cn" ? "cn" : "en"
   readonly property bool sentenceTranslation: root.status.sentence_translation === true
   readonly property bool cetGloss: root.status.cet_gloss === true
@@ -59,14 +60,26 @@ Panel {
     : "xiaohe"
   readonly property bool fuzzyPinyin: root.status.fuzzy_pinyin === true
   readonly property bool apiConfigured: root.status.api_configured === true
+  readonly property string apiTargetHost: typeof root.status.api_target_host === "string"
+    ? root.status.api_target_host.slice(0, 128)
+    : ""
+  readonly property bool apiIsLocal: root.status.api_is_local !== false
   readonly property string promptPreset: typeof root.status.prompt_preset === "string"
-    ? root.status.prompt_preset
+    ? root.status.prompt_preset.slice(0, 32)
     : "daily"
-  readonly property string startupLanguage: root.status.startupLanguage === "cn" ? "cn" : "en"
-  readonly property bool commandBusy: actionProc.running || statusProc.running || root.apiTestRunning
+  readonly property bool promptIsCustom: root.status.prompt_is_custom === true ||
+    (root.promptPreset !== "daily" && root.promptPreset !== "casual" &&
+     root.promptPreset !== "academic" && root.promptPreset !== "creative")
+  readonly property bool commandBusy: actionProc.running || statusProc.running
+  readonly property var visibleControls: root.buildVisibleControls()
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
 
   function localPath(url) {
-    var value = String(url || "")
+    let value = String(url || "")
     if (value.indexOf("file://") === 0) value = value.substring(7)
     try {
       return decodeURIComponent(value)
@@ -78,32 +91,81 @@ Panel {
   function applyStatus(value) {
     if (!value || typeof value !== "object") return
     root.status = value
+    root.ensureValidFocus()
+  }
+
+  function buildVisibleControls() {
+    const list = []
+    if (root.isReady) {
+      list.push("imToggle")
+      list.push("outputMode")
+      list.push("sentence")
+      list.push("preset_daily")
+      list.push("preset_casual")
+      list.push("preset_academic")
+      list.push("preset_creative")
+      list.push("cet")
+    } else {
+      list.push("setup")
+    }
+    list.push("openSettings")
+    list.push("moreToggle")
+    if (root.moreExpanded) {
+      if (root.isReady) {
+        list.push("schema")
+        list.push("fuzzy")
+      }
+      if (!root.ctlMissing) {
+        list.push("doctor")
+      }
+    }
+    return list
+  }
+
+  function ensureValidFocus() {
+    const list = root.visibleControls
+    if (list.length === 0) return
+    if (list.indexOf(root.focusId) < 0) {
+      root.focusId = list[0]
+    }
   }
 
   function shuangpinLabel(name) {
-    if (name === "ziranma") return "自然码"
-    if (name === "microsoft" || name === "ms") return "微软"
-    if (name === "sogou") return "搜狗"
-    if (name === "ziguang") return "紫光"
-    if (name === "zhinengabc" || name === "abc") return "智能ABC"
-    if (name === "guobiao" || name === "gb") return "国标"
-    if (name === "pinyinjiajia" || name === "jiajia") return "拼音加加"
-    return "小鹤"
+    const key = "panel.shuangpin." + String(name || "xiaohe")
+    const translated = strings.t(key, "")
+    return translated !== "" ? translated : strings.t("panel.shuangpin.xiaohe")
+  }
+
+  function privacySummary() {
+    if (!root.isReady) return ""
+    if (!root.sentenceTranslation) return strings.t("panel.privacy.off")
+    if (root.apiTargetHost === "") return strings.t("panel.privacy.unconfigured")
+    return root.apiIsLocal
+      ? strings.t("panel.privacy.local").arg(root.apiTargetHost)
+      : strings.t("panel.privacy.remote").arg(root.apiTargetHost)
   }
 
   function statusSummary() {
     if (!root.isReady) {
-      return String(root.status.message || "尚未完成配置")
+      const msg = typeof root.status.message === "string" && root.status.message !== ""
+        ? root.status.message
+        : strings.t("panel.status.notConfigured")
+      return msg
     }
-    var activeStr = root.status.active === true ? "中文输入已激活" : "英文直通"
-    var outStr = root.sentenceTranslation
-      ? (root.apiConfigured ? (root.outputMode === "en" ? "EN译" : "中文") : "未配置 API（普通中文）")
-      : "普通中文"
-    var transStr = ""
-    if (root.status.translation_state === "pending") transStr = " · 翻译中…"
-    else if (root.status.translation_state === "offline") transStr = " · 离线降级"
-    else if (root.status.translation_state === "timeout") transStr = " · 翻译超时"
-    else if (root.status.translation_state === "failed") transStr = " · API 异常"
+    const activeStr = root.isActive
+      ? strings.t("panel.status.active")
+      : strings.t("panel.status.inactive")
+    let outStr = strings.t("panel.status.outPinyin")
+    if (root.sentenceTranslation) {
+      if (!root.apiConfigured) outStr = strings.t("panel.status.outUnconfigured")
+      else if (root.outputMode === "en") outStr = strings.t("panel.status.outEn")
+      else outStr = strings.t("panel.status.outCn")
+    }
+    let transStr = ""
+    if (root.status.translation_state === "pending") transStr = " · " + strings.t("panel.status.pending")
+    else if (root.status.translation_state === "offline") transStr = " · " + strings.t("panel.status.offline")
+    else if (root.status.translation_state === "timeout") transStr = " · " + strings.t("panel.status.timeout")
+    else if (root.status.translation_state === "failed") transStr = " · " + strings.t("panel.status.failed")
     return activeStr + " · " + outStr + transStr
   }
 
@@ -120,6 +182,20 @@ Panel {
     actionProc.running = true
   }
 
+  function runInFloatingTerminal(cmdLine) {
+    const full = "omarchy-launch-floating-terminal-with-presentation " + Commons.Util.shellQuote(cmdLine)
+    if (root.bar && typeof root.bar.run === "function") {
+      root.bar.run(full)
+    } else {
+      Quickshell.execDetached(["bash", "-lc", full])
+    }
+  }
+
+  function toggleInput() {
+    if (!root.isReady) return
+    root.runControl(["--toggle"])
+  }
+
   function toggleOutputMode() {
     if (!root.isReady) return
     root.runControl(["--toggle-output"])
@@ -128,6 +204,19 @@ Panel {
   function toggleSentenceTranslation() {
     if (!root.isReady) return
     root.runControl(["--toggle-sentence"])
+  }
+
+  function setPromptPreset(preset) {
+    if (!root.isReady) return
+    if (preset !== "daily" && preset !== "casual" && preset !== "academic" && preset !== "creative") {
+      return
+    }
+    root.runControl(["--set-prompt", preset])
+  }
+
+  function toggleCetGloss() {
+    if (!root.isReady) return
+    root.runControl(["--set-cet", root.cetGloss ? "off" : "on"])
   }
 
   function toggleSchema() {
@@ -140,46 +229,9 @@ Panel {
     root.runControl(["--set-fuzzy", root.fuzzyPinyin ? "off" : "on"])
   }
 
-  function toggleCetGloss() {
-    if (!root.isReady) return
-    root.runControl(["--set-cet", root.cetGloss ? "off" : "on"])
-  }
-
-  function setPromptPreset(preset) {
-    if (!root.isReady) return
-    if (preset !== "daily" && preset !== "casual" && preset !== "academic" && preset !== "creative") {
-      return
-    }
-    root.runControl(["--set-prompt", preset])
-  }
-
-  function toggleAdvanced() {
-    root.advancedExpanded = !root.advancedExpanded
-    if (!root.advancedExpanded && root.focusIndex > 7) {
-      root.focusIndex = 7
-    }
-  }
-
-  function setStartupLanguage(language) {
-    if (language !== "en" && language !== "cn") return
-    if (language === "cn" && !root.isReady) return
-    root.runControl(["--set-startup", language])
-  }
-
-  function testApi() {
-    if (root.commandBusy || root.controlPath === "") return
-    root.errorText = ""
-    root.apiTestOk = false
-    root.apiTestText = "正在测试 API 连接…"
-    root.apiTestRunning = true
-    testApiProc.parsedError = ""
-    testApiProc.command = [root.controlPath, "--test-api", "--json"]
-    testApiProc.running = true
-  }
-
-  function syncTheme() {
-    if (root.commandBusy || root.controlPath === "") return
-    root.runControl(["--sync-theme"])
+  function toggleMore() {
+    root.moreExpanded = !root.moreExpanded
+    root.ensureValidFocus()
   }
 
   function launchConfig() {
@@ -189,24 +241,31 @@ Panel {
   }
 
   function launchDoctor() {
-    if (root.commandBusy || root.controlPath === "") return
+    if (root.commandBusy || root.ctlMissing || root.controlPath === "") return
     root.close()
-    Quickshell.execDetached(["omarchy", "launch", "terminal", root.controlPath, "--doctor", "--pause"])
+    root.runInFloatingTerminal(Commons.Util.shellQuote(root.controlPath) + " --doctor")
   }
 
   function launchSetup() {
-    if (root.commandBusy || root.setupPath === "") return
+    if (root.commandBusy) return
     root.close()
-    Quickshell.execDetached(["omarchy", "launch", "terminal", root.setupPath, "--from-ui"])
+    if (!root.ctlMissing && root.controlPath !== "") {
+      root.runInFloatingTerminal(Commons.Util.shellQuote(root.controlPath) + " --enable")
+    } else if (root.setupPath !== "") {
+      root.runInFloatingTerminal(Commons.Util.shellQuote(root.setupPath) + " --from-ui")
+    }
   }
 
   function open() {
     root.controller.show()
     root.errorText = ""
-    root.apiTestText = ""
-    root.advancedExpanded = false
-    root.focusIndex = 0
-    root.refreshStatus()
+    root.moreExpanded = false
+    root.focusId = root.isReady ? "outputMode" : "setup"
+    root.ensureValidFocus()
+    // Reuse live zero-polling watcher status when healthy instead of spawning a redundant CLI process.
+    if (!(root.hostWidget && root.hostWidget.watchHealthy === true)) {
+      root.refreshStatus()
+    }
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
@@ -226,31 +285,53 @@ Panel {
     return false
   }
 
-  function moveFocus(delta) {
-    var count = root.activeControlCount
-    var step = delta > 0 ? 1 : -1
-    root.focusIndex = (root.focusIndex + step + count) % count
+  function moveFocus(dx, dy) {
+    const list = root.visibleControls
+    if (list.length === 0) return
+    const curIdx = Math.max(0, list.indexOf(root.focusId))
+
+    if (dx !== 0) {
+      const effectiveDx = Commons.I18n.rightToLeft ? -dx : dx
+      const pairs = {
+        "preset_daily": "preset_casual",
+        "preset_casual": "preset_daily",
+        "preset_academic": "preset_creative",
+        "preset_creative": "preset_academic"
+      }
+      if (root.focusId in pairs) {
+        if ((effectiveDx > 0 && (root.focusId === "preset_daily" || root.focusId === "preset_academic")) ||
+            (effectiveDx < 0 && (root.focusId === "preset_casual" || root.focusId === "preset_creative"))) {
+          root.focusId = pairs[root.focusId]
+          return
+        }
+      }
+      const stepX = effectiveDx > 0 ? 1 : -1
+      root.focusId = list[(curIdx + stepX + list.length) % list.length]
+      return
+    }
+
+    if (dy !== 0) {
+      const stepY = dy > 0 ? 1 : -1
+      root.focusId = list[(curIdx + stepY + list.length) % list.length]
+    }
   }
 
   function activateFocused() {
-    switch (root.focusIndex) {
-      case 0: root.toggleOutputMode(); break
-      case 1: root.toggleSentenceTranslation(); break
-      case 2: root.setPromptPreset("daily"); break
-      case 3: root.setPromptPreset("casual"); break
-      case 4: root.setPromptPreset("academic"); break
-      case 5: root.setPromptPreset("creative"); break
-      case 6: root.launchConfig(); break
-      case 7: root.toggleAdvanced(); break
-      case 8: root.toggleSchema(); break
-      case 9: root.toggleFuzzy(); break
-      case 10: root.toggleCetGloss(); break
-      case 11: root.setStartupLanguage("en"); break
-      case 12: root.setStartupLanguage("cn"); break
-      case 13: root.testApi(); break
-      case 14: root.syncTheme(); break
-      case 15: root.launchDoctor(); break
-      case 16: root.launchSetup(); break
+    switch (root.focusId) {
+      case "imToggle": root.toggleInput(); break
+      case "setup": root.launchSetup(); break
+      case "outputMode": root.toggleOutputMode(); break
+      case "sentence": root.toggleSentenceTranslation(); break
+      case "preset_daily": root.setPromptPreset("daily"); break
+      case "preset_casual": root.setPromptPreset("casual"); break
+      case "preset_academic": root.setPromptPreset("academic"); break
+      case "preset_creative": root.setPromptPreset("creative"); break
+      case "cet": root.toggleCetGloss(); break
+      case "openSettings": root.launchConfig(); break
+      case "moreToggle": root.toggleMore(); break
+      case "schema": root.toggleSchema(); break
+      case "fuzzy": root.toggleFuzzy(); break
+      case "doctor": root.launchDoctor(); break
       default: break
     }
   }
@@ -264,15 +345,21 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         try {
-          var parsed = JSON.parse(statusOut.text || "{}")
+          const text = String(statusOut.text || "")
+          if (text.length > 16384) {
+            root.errorText = strings.t("panel.error.statusRead")
+            return
+          }
+          const parsed = JSON.parse(text || "{}")
           if (parsed && typeof parsed === "object") {
+            parsed.ctlMissing = false
             root.applyStatus(parsed)
-            if (parsed.ready === true && root.hostWidget && typeof root.hostWidget.refreshStatus === "function") {
-              root.hostWidget.refreshStatus()
+            if (root.hostWidget && typeof root.hostWidget.syncPeers === "function") {
+              root.hostWidget.syncPeers(parsed)
             }
           }
         } catch (error) {
-          root.errorText = "无法读取 arong-studyctl 状态。"
+          root.errorText = strings.t("panel.error.statusRead")
         }
       }
     }
@@ -285,62 +372,24 @@ Panel {
       id: actionErr
       waitForEnd: true
       onStreamFinished: {
-        var value = String(actionErr.text || "").trim()
-        if (value !== "") root.errorText = value
+        const value = String(actionErr.text || "").replace(/[\u0000-\u001F\u007F]/g, " ").trim()
+        if (value !== "") root.errorText = value.length > 240 ? value.slice(0, 240) + "…" : value
       }
     }
 
     onExited: function(exitCode, exitStatus) {
+      const watchLive = root.hostWidget && root.hostWidget.watchHealthy === true
       if (exitCode === 0) {
         root.errorText = ""
-        if (root.hostWidget && typeof root.hostWidget.broadcast === "function") {
-          root.hostWidget.broadcast("refreshStatus")
+        // When event-driven watch is healthy, D-Bus StateChanged pushes the update automatically.
+        if (!watchLive) {
+          root.refreshStatus()
         }
-      } else if (root.errorText === "") {
-        root.errorText = "命令执行失败（退出码 " + exitCode + "）。"
-      }
-      root.refreshStatus()
-    }
-  }
-
-  Process {
-    id: testApiProc
-    property string parsedError: ""
-
-    stdout: StdioCollector {
-      id: testApiOut
-      waitForEnd: true
-      onStreamFinished: {
-        try {
-          var parsed = JSON.parse(testApiOut.text || "{}")
-          if (parsed && typeof parsed === "object") {
-            if (parsed.ok === true) {
-              root.apiTestOk = true
-              var ms = typeof parsed.latency_ms === "number" ? parsed.latency_ms : 0
-              root.apiTestText = "OK · " + ms + " ms"
-            } else {
-              root.apiTestOk = false
-              var err = typeof parsed.error === "string" && parsed.error !== ""
-                ? parsed.error
-                : "请求失败"
-              root.apiTestText = "失败：" + err
-            }
-            testApiProc.parsedError = ""
-            return
-          }
-        } catch (error) {
-          // Handled via parsedError in onExited.
+      } else {
+        if (root.errorText === "") {
+          root.errorText = strings.t("panel.error.commandFailed").arg(Commons.I18n.formatNumber(exitCode))
         }
-        testApiProc.parsedError = "无法解析 API 测试结果"
-      }
-    }
-
-    onExited: function(exitCode, exitStatus) {
-      root.apiTestRunning = false
-      if (testApiProc.parsedError !== "") {
-        root.apiTestOk = false
-        root.apiTestText = exitCode === 0 ? testApiProc.parsedError : ("测试失败（退出码 " + exitCode + "）")
-        testApiProc.parsedError = ""
+        root.refreshStatus()
       }
     }
   }
@@ -352,38 +401,33 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(350))
+    contentWidth: panel.fittedContentWidth(Style.space(340))
     contentHeight: panel.fittedContentHeight(content.implicitHeight)
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
       blocked: root.commandBusy
-      onMoveRequested: function(dx, dy) {
-        if (dy !== 0) root.moveFocus(dy)
-        else if (dx !== 0) root.moveFocus(dx)
-      }
+      onMoveRequested: function(dx, dy) { root.moveFocus(dx, dy) }
       onActivateRequested: root.activateFocused()
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) {
-        if (text === "o" || text === "O") root.toggleOutputMode()
-        else if (text === "t" || text === "T") root.toggleSentenceTranslation()
-        else if (text === "1") root.setPromptPreset("daily")
-        else if (text === "2") root.setPromptPreset("casual")
-        else if (text === "3") root.setPromptPreset("academic")
-        else if (text === "4") root.setPromptPreset("creative")
-        else if (text === "m" || text === "M") root.toggleAdvanced()
-        else if (text === "p" || text === "P") root.toggleSchema()
-        else if (text === "f" || text === "F") root.toggleFuzzy()
-        else if (text === "v" || text === "V") root.toggleCetGloss()
-        else if (text === "e" || text === "E") root.setStartupLanguage("en")
-        else if (text === "c" || text === "C") root.setStartupLanguage("cn")
-        else if (text === "k" || text === "K") root.testApi()
-        else if (text === "y" || text === "Y") root.syncTheme()
-        else if (text === "a" || text === "A") root.launchConfig()
-        else if (text === "d" || text === "D") root.launchDoctor()
-        else if (text === "s" || text === "S") root.launchSetup()
+        const key = String(text || "").toLowerCase()
+        if (key === "i" && root.isReady) root.toggleInput()
+        else if (key === "o" && root.isReady) root.toggleOutputMode()
+        else if (key === "t" && root.isReady) root.toggleSentenceTranslation()
+        else if (key === "1" && root.isReady) root.setPromptPreset("daily")
+        else if (key === "2" && root.isReady) root.setPromptPreset("casual")
+        else if (key === "3" && root.isReady) root.setPromptPreset("academic")
+        else if (key === "4" && root.isReady) root.setPromptPreset("creative")
+        else if (key === "v" && root.isReady) root.toggleCetGloss()
+        else if (key === "a") root.launchConfig()
+        else if (key === "m") root.toggleMore()
+        else if (key === "p" && root.moreExpanded && root.isReady) root.toggleSchema()
+        else if (key === "f" && root.moreExpanded && root.isReady) root.toggleFuzzy()
+        else if (key === "d" && root.moreExpanded && !root.ctlMissing) root.launchDoctor()
+        else if (key === "s" && !root.isReady) root.launchSetup()
       }
 
       Column {
@@ -391,76 +435,122 @@ Panel {
         width: keyCatcher.width
         spacing: Style.space(6)
 
-        Text {
+        // Header: title + active toggle switch
+        Row {
           width: content.width
-          text: "阿龍学习输入法"
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.subtitle
-          font.bold: true
+          spacing: Style.space(8)
+
+          PlainText {
+            width: parent.width - (imSwitch.visible ? imSwitch.implicitWidth + parent.spacing : 0)
+            anchors.verticalCenter: parent.verticalCenter
+            text: strings.t("panel.title")
+            color: root.foreground
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+            elide: Text.ElideRight
+          }
+
+          ToggleSwitch {
+            id: imSwitch
+            visible: root.isReady
+            anchors.verticalCenter: parent.verticalCenter
+            checked: root.isActive
+            busy: root.commandBusy
+            hasCursor: root.focusId === "imToggle"
+            foreground: root.foreground
+            accent: root.accentColor
+            onToggled: root.toggleInput()
+            onHovered: function(isHovered) { if (isHovered) root.focusId = "imToggle" }
+          }
         }
 
-        Text {
+        PlainText {
           width: content.width
           text: root.statusSummary()
           color: root.isReady ? root.dimForeground : root.urgent
-          font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
           wrapMode: Text.WordWrap
         }
 
-        Text {
+        PlainText {
+          visible: root.isReady && root.privacySummary() !== ""
           width: content.width
-          topPadding: Style.space(4)
-          text: "核心模式"
+          text: root.privacySummary()
           color: root.dimForeground
-          font.family: root.fontFamily
           font.pixelSize: Style.font.caption
-          font.bold: true
+          wrapMode: Text.WordWrap
+        }
+
+        // Not-ready safe onboarding button (only shown when !isReady)
+        Button {
+          visible: !root.isReady
+          width: content.width
+          text: root.ctlMissing ? strings.t("panel.setup.install") : strings.t("panel.setup.enable")
+          iconText: "\u{F0493}"
+          leftAlign: true
+          bordered: true
+          hasCursor: root.focusId === "setup"
+          enabled: !root.commandBusy
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: root.launchSetup()
+          onHovered: function(isHovered) { if (isHovered) root.focusId = "setup" }
+        }
+
+        PanelSeparator {
+          visible: root.isReady
+          foreground: root.foreground
+        }
+
+        PanelSectionHeader {
+          visible: root.isReady
+          width: content.width
+          text: strings.t("panel.section.controls")
+          foreground: root.foreground
         }
 
         Button {
+          visible: root.isReady
           width: content.width
-          text: root.outputMode === "en" ? "切换输出：当前 英文译文 (EN译)" : "切换输出：当前 中文原句 (中)"
-          iconText: root.outputMode === "en" ? "译" : "中"
+          text: root.outputMode === "en" ? strings.t("panel.output.toCn") : strings.t("panel.output.toEn")
+          iconText: "\u{F05CA}"
           leftAlign: true
           selected: root.outputMode === "en"
-          hasCursor: root.focusIndex === 0
+          hasCursor: root.focusId === "outputMode"
           enabled: !root.commandBusy && root.isReady
           foreground: root.foreground
           fontFamily: root.fontFamily
           onClicked: root.toggleOutputMode()
-          onHovered: function(isHovered) { if (isHovered) root.focusIndex = 0 }
+          onHovered: function(isHovered) { if (isHovered) root.focusId = "outputMode" }
         }
 
         Button {
+          visible: root.isReady
           width: content.width
           text: !root.sentenceTranslation
-            ? "整句翻译：已关闭"
-            : (root.apiConfigured ? "整句翻译：已开启" : "整句翻译：已开启（未配置 API）")
-          iconText: root.sentenceTranslation ? "●" : "○"
+            ? strings.t("panel.sentence.off")
+            : (root.apiConfigured ? strings.t("panel.sentence.on") : strings.t("panel.sentence.onUnconfigured"))
+          iconText: root.sentenceTranslation ? "\u{F012C}" : "\u{F0130}"
           leftAlign: true
           selected: root.sentenceTranslation
-          hasCursor: root.focusIndex === 1
+          hasCursor: root.focusId === "sentence"
           enabled: !root.commandBusy && root.isReady
           foreground: root.foreground
           fontFamily: root.fontFamily
           onClicked: root.toggleSentenceTranslation()
-          onHovered: function(isHovered) { if (isHovered) root.focusIndex = 1 }
+          onHovered: function(isHovered) { if (isHovered) root.focusId = "sentence" }
         }
 
-        Text {
+        PanelSectionHeader {
+          visible: root.isReady
           width: content.width
-          topPadding: Style.space(4)
-          text: "翻译场景预设"
-          color: root.dimForeground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          font.bold: true
+          text: strings.t("panel.section.presets")
+          foreground: root.foreground
         }
 
         Grid {
           id: promptGrid
+          visible: root.isReady
           width: content.width
           columns: 2
           columnSpacing: Style.space(6)
@@ -468,266 +558,202 @@ Panel {
 
           Button {
             width: (promptGrid.width - promptGrid.columnSpacing) / 2
-            text: "日常"
-            iconText: root.promptPreset === "daily" ? "●" : "○"
+            text: strings.t("panel.preset.daily")
+            iconText: root.promptPreset === "daily" ? "\u{F012C}" : "\u{F0130}"
             leftAlign: true
             selected: root.promptPreset === "daily"
-            hasCursor: root.focusIndex === 2
+            hasCursor: root.focusId === "preset_daily"
             enabled: !root.commandBusy && root.isReady
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.setPromptPreset("daily")
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 2 }
+            onHovered: function(isHovered) { if (isHovered) root.focusId = "preset_daily" }
           }
 
           Button {
             width: (promptGrid.width - promptGrid.columnSpacing) / 2
-            text: "口语"
-            iconText: root.promptPreset === "casual" ? "●" : "○"
+            text: strings.t("panel.preset.casual")
+            iconText: root.promptPreset === "casual" ? "\u{F012C}" : "\u{F0130}"
             leftAlign: true
             selected: root.promptPreset === "casual"
-            hasCursor: root.focusIndex === 3
+            hasCursor: root.focusId === "preset_casual"
             enabled: !root.commandBusy && root.isReady
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.setPromptPreset("casual")
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 3 }
+            onHovered: function(isHovered) { if (isHovered) root.focusId = "preset_casual" }
           }
 
           Button {
             width: (promptGrid.width - promptGrid.columnSpacing) / 2
-            text: "学术"
-            iconText: root.promptPreset === "academic" ? "●" : "○"
+            text: strings.t("panel.preset.academic")
+            iconText: root.promptPreset === "academic" ? "\u{F012C}" : "\u{F0130}"
             leftAlign: true
             selected: root.promptPreset === "academic"
-            hasCursor: root.focusIndex === 4
+            hasCursor: root.focusId === "preset_academic"
             enabled: !root.commandBusy && root.isReady
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.setPromptPreset("academic")
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 4 }
+            onHovered: function(isHovered) { if (isHovered) root.focusId = "preset_academic" }
           }
 
           Button {
             width: (promptGrid.width - promptGrid.columnSpacing) / 2
-            text: "写作"
-            iconText: root.promptPreset === "creative" ? "●" : "○"
+            text: strings.t("panel.preset.creative")
+            iconText: root.promptPreset === "creative" ? "\u{F012C}" : "\u{F0130}"
             leftAlign: true
             selected: root.promptPreset === "creative"
-            hasCursor: root.focusIndex === 5
+            hasCursor: root.focusId === "preset_creative"
             enabled: !root.commandBusy && root.isReady
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.setPromptPreset("creative")
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 5 }
+            onHovered: function(isHovered) { if (isHovered) root.focusId = "preset_creative" }
           }
         }
 
-        Button {
+        PlainText {
+          visible: root.isReady && root.promptIsCustom
           width: content.width
-          text: "打开设置应用（API 与模型）"
-          iconText: "✎"
-          leftAlign: true
-          bordered: true
-          hasCursor: root.focusIndex === 6
-          enabled: !root.commandBusy
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          onClicked: root.launchConfig()
-          onHovered: function(isHovered) { if (isHovered) root.focusIndex = 6 }
-        }
-
-        Button {
-          width: content.width
-          text: root.advancedExpanded ? "高级与配置 ▾" : "高级与配置 ▸"
-          iconText: "⚙"
-          leftAlign: true
-          bordered: true
-          selected: root.advancedExpanded
-          hasCursor: root.focusIndex === 7
-          enabled: !root.commandBusy
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          onClicked: root.toggleAdvanced()
-          onHovered: function(isHovered) { if (isHovered) root.focusIndex = 7 }
-        }
-
-        Column {
-          id: advancedSection
-          visible: root.advancedExpanded
-          width: content.width
-          spacing: Style.space(6)
-
-          Button {
-            width: advancedSection.width
-            text: root.inputSchema === "shuangpin"
-              ? ("切换拼音方案：双拼（" + root.shuangpinLabel(root.shuangpinSchema) + "）")
-              : "切换拼音方案：全拼"
-            iconText: root.inputSchema === "shuangpin" ? "双" : "全"
-            leftAlign: true
-            selected: root.inputSchema === "shuangpin"
-            hasCursor: root.focusIndex === 8
-            enabled: !root.commandBusy && root.isReady
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.toggleSchema()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 8 }
-          }
-
-          Button {
-            width: advancedSection.width
-            text: root.fuzzyPinyin ? "模糊音：已开启" : "模糊音：已关闭"
-            iconText: root.fuzzyPinyin ? "●" : "○"
-            leftAlign: true
-            selected: root.fuzzyPinyin
-            hasCursor: root.focusIndex === 9
-            enabled: !root.commandBusy && root.isReady
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.toggleFuzzy()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 9 }
-          }
-
-          Button {
-            width: advancedSection.width
-            text: root.cetGloss ? "CET-4/6 词卡：已开启" : "CET-4/6 词卡：已关闭"
-            iconText: root.cetGloss ? "●" : "○"
-            leftAlign: true
-            selected: root.cetGloss
-            hasCursor: root.focusIndex === 10
-            enabled: !root.commandBusy && root.isReady
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.toggleCetGloss()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 10 }
-          }
-
-          Text {
-            width: advancedSection.width
-            topPadding: Style.space(2)
-            text: "新应用默认语言"
-            color: root.dimForeground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            font.bold: true
-          }
-
-          Row {
-            id: startupRow
-            width: advancedSection.width
-            spacing: Style.space(6)
-
-            Button {
-              width: (startupRow.width - startupRow.spacing) / 2
-              text: "默认英文"
-              iconText: root.startupLanguage === "en" ? "●" : "○"
-              leftAlign: true
-              selected: root.startupLanguage === "en"
-              hasCursor: root.focusIndex === 11
-              enabled: !root.commandBusy
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              onClicked: root.setStartupLanguage("en")
-              onHovered: function(isHovered) { if (isHovered) root.focusIndex = 11 }
-            }
-
-            Button {
-              width: (startupRow.width - startupRow.spacing) / 2
-              text: "默认中文"
-              iconText: root.startupLanguage === "cn" ? "●" : "○"
-              leftAlign: true
-              selected: root.startupLanguage === "cn"
-              hasCursor: root.focusIndex === 12
-              enabled: !root.commandBusy && root.isReady
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              onClicked: root.setStartupLanguage("cn")
-              onHovered: function(isHovered) { if (isHovered) root.focusIndex = 12 }
-            }
-          }
-
-          Button {
-            width: advancedSection.width
-            text: root.apiTestRunning ? "正在测试翻译 API…" : "测试翻译 API"
-            iconText: "⚡"
-            leftAlign: true
-            bordered: true
-            hasCursor: root.focusIndex === 13
-            enabled: !root.commandBusy && root.isReady
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.testApi()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 13 }
-          }
-
-          Text {
-            visible: root.apiTestText !== ""
-            width: advancedSection.width
-            text: root.apiTestText
-            color: root.apiTestOk ? root.accentColor : root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
-
-          Button {
-            width: advancedSection.width
-            text: "同步 Omarchy 主题配色"
-            iconText: "◐"
-            leftAlign: true
-            bordered: true
-            hasCursor: root.focusIndex === 14
-            enabled: !root.commandBusy
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.syncTheme()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 14 }
-          }
-
-          Button {
-            width: advancedSection.width
-            text: "运行系统诊断 (Doctor)"
-            iconText: "?"
-            leftAlign: true
-            bordered: true
-            hasCursor: root.focusIndex === 15
-            enabled: !root.commandBusy && root.isReady
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.launchDoctor()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 15 }
-          }
-
-          Button {
-            width: advancedSection.width
-            text: root.isReady ? "修复环境与插件" : "安装阿龍学习输入法"
-            iconText: root.isReady ? "↻" : "+"
-            leftAlign: true
-            bordered: true
-            hasCursor: root.focusIndex === 16
-            enabled: !root.commandBusy
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.launchSetup()
-            onHovered: function(isHovered) { if (isHovered) root.focusIndex = 16 }
-          }
-        }
-
-        Text {
-          width: content.width
-          text: "Shift 切换 EN/中文输出 · Enter 确认英文 · Ctrl+Enter 提交中文"
-          color: root.dimForeground
-          font.family: root.fontFamily
+          text: strings.t("panel.preset.customBadge").arg(root.promptPreset)
+          color: root.accentColor
           font.pixelSize: Style.font.caption
           wrapMode: Text.WordWrap
         }
 
-        Text {
+        Button {
+          visible: root.isReady
+          width: content.width
+          text: root.cetGloss ? strings.t("panel.cet.on") : strings.t("panel.cet.off")
+          iconText: root.cetGloss ? "\u{F012C}" : "\u{F0130}"
+          leftAlign: true
+          selected: root.cetGloss
+          hasCursor: root.focusId === "cet"
+          enabled: !root.commandBusy && root.isReady
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: root.toggleCetGloss()
+          onHovered: function(isHovered) { if (isHovered) root.focusId = "cet" }
+        }
+
+        PanelSeparator {
+          foreground: root.foreground
+        }
+
+        Button {
+          width: content.width
+          text: strings.t("panel.openSettings")
+          iconText: "\u{F0493}"
+          leftAlign: true
+          bordered: true
+          hasCursor: root.focusId === "openSettings"
+          enabled: !root.commandBusy && !root.ctlMissing
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: root.launchConfig()
+          onHovered: function(isHovered) { if (isHovered) root.focusId = "openSettings" }
+        }
+
+        Button {
+          width: content.width
+          text: strings.t("panel.more")
+          iconText: Commons.I18n.rightToLeft ? "\u{F0141}" : "\u{F0142}"
+          iconRotation: root.moreExpanded ? (Commons.I18n.rightToLeft ? -90 : 90) : 0
+          leftAlign: true
+          bordered: true
+          selected: root.moreExpanded
+          hasCursor: root.focusId === "moreToggle"
+          enabled: !root.commandBusy
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: root.toggleMore()
+          onHovered: function(isHovered) { if (isHovered) root.focusId = "moreToggle" }
+
+          Behavior on iconRotation {
+            NumberAnimation {
+              duration: Style.duration(180)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
+        }
+
+        Column {
+          id: moreSection
+          visible: opacity > 0.01
+          opacity: root.moreExpanded ? 1 : 0
+          width: content.width
+          spacing: Style.space(6)
+
+          Behavior on opacity {
+            NumberAnimation {
+              duration: Style.duration(180)
+              easing.type: Easing.OutCubic
+            }
+          }
+
+          Button {
+            visible: root.isReady
+            width: moreSection.width
+            text: root.inputSchema === "shuangpin"
+              ? strings.t("panel.schema.shuangpin").arg(root.shuangpinLabel(root.shuangpinSchema))
+              : strings.t("panel.schema.quanpin")
+            iconText: "\u{F030C}"
+            leftAlign: true
+            selected: root.inputSchema === "shuangpin"
+            hasCursor: root.focusId === "schema"
+            enabled: !root.commandBusy && root.isReady
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.toggleSchema()
+            onHovered: function(isHovered) { if (isHovered) root.focusId = "schema" }
+          }
+
+          Button {
+            visible: root.isReady
+            width: moreSection.width
+            text: root.fuzzyPinyin ? strings.t("panel.fuzzy.on") : strings.t("panel.fuzzy.off")
+            iconText: root.fuzzyPinyin ? "\u{F012C}" : "\u{F0130}"
+            leftAlign: true
+            selected: root.fuzzyPinyin
+            hasCursor: root.focusId === "fuzzy"
+            enabled: !root.commandBusy && root.isReady
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.toggleFuzzy()
+            onHovered: function(isHovered) { if (isHovered) root.focusId = "fuzzy" }
+          }
+
+          Button {
+            visible: !root.ctlMissing
+            width: moreSection.width
+            text: strings.t("panel.doctor")
+            iconText: "\u{F04CA}"
+            leftAlign: true
+            bordered: true
+            hasCursor: root.focusId === "doctor"
+            enabled: !root.commandBusy
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.launchDoctor()
+            onHovered: function(isHovered) { if (isHovered) root.focusId = "doctor" }
+          }
+        }
+
+        PlainText {
+          width: content.width
+          text: strings.t("panel.hint")
+          color: root.dimForeground
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
+
+        PlainText {
           visible: root.errorText !== ""
           width: content.width
           text: root.errorText
           color: root.urgent
-          font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           wrapMode: Text.WordWrap
         }

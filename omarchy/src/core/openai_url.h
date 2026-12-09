@@ -130,6 +130,16 @@ inline bool IsHttpOrHttpsUrl(std::string_view url) {
     return ParseHttpHost(url, host);
 }
 
+inline bool IsHttpsUrl(std::string_view raw) {
+    std::string host;
+    if (!ParseHttpHost(raw, host)) {
+        return false;
+    }
+    const std::string url = Trim(raw);
+    const std::size_t scheme_end = url.find("://");
+    return scheme_end != std::string::npos && ToLower(std::string_view(url).substr(0, scheme_end)) == "https";
+}
+
 inline std::string NormalizeBaseUrl(std::string_view raw) {
     std::string value = Trim(raw);
     const std::size_t scheme_end = value.find("://");
@@ -257,7 +267,7 @@ inline bool IsDirectLocalUrl(std::string_view raw) {
         }
         return false;
     }
-    // Single-label hostnames (e.g. ollama-box, tx-sv-ecpa) bypass system proxy like <local>.
+    // Single-label hostnames (e.g. ollama-box, lan-host) bypass system proxy like <local>.
     if (host.find('.') == std::string::npos) {
         return true;
     }
@@ -287,6 +297,47 @@ inline bool IsDirectLocalUrl(std::string_view raw) {
         }
     }
     return false;
+}
+
+// Allows https:// everywhere, and plaintext http:// only for direct local/LAN/Tailscale hosts.
+inline bool IsAllowedEndpointUrl(std::string_view raw) {
+    if (!IsHttpOrHttpsUrl(raw)) {
+        return false;
+    }
+    return IsHttpsUrl(raw) || IsDirectLocalUrl(raw);
+}
+
+inline std::string RedactSecretText(std::string_view text, std::string_view api_key = {}) {
+    std::string out(text);
+    const std::string key = Trim(api_key);
+    if (!key.empty()) {
+        std::size_t pos = 0;
+        while ((pos = out.find(key, pos)) != std::string::npos) {
+            out.replace(pos, key.size(), "[REDACTED]");
+            pos += 10;
+        }
+    }
+    // Redact any "Bearer <token>" patterns echoed back by proxies or upstream errors.
+    for (std::size_t pos = 0; pos < out.size();) {
+        if (pos + 7 <= out.size() && ToLower(std::string_view(out).substr(pos, 7)) == "bearer ") {
+            std::size_t tok_start = pos + 7;
+            while (tok_start < out.size() && out[tok_start] == ' ') {
+                ++tok_start;
+            }
+            std::size_t tok_end = tok_start;
+            while (tok_end < out.size() && !std::isspace(static_cast<unsigned char>(out[tok_end])) &&
+                   out[tok_end] != '"' && out[tok_end] != '\'' && out[tok_end] != ',' && out[tok_end] != ';') {
+                ++tok_end;
+            }
+            if (tok_end > tok_start) {
+                out.replace(tok_start, tok_end - tok_start, "[REDACTED]");
+                pos = tok_start + 10;
+                continue;
+            }
+        }
+        ++pos;
+    }
+    return out;
 }
 
 inline bool ShouldBypassProxy(std::string_view endpoint, std::string_view proxy_mode) {
@@ -324,6 +375,22 @@ inline std::string InferProviderFromBaseUrl(std::string_view raw) {
         return "groq";
     }
     return "custom";
+}
+
+inline bool IsOpenAiReasoningRequest(std::string_view provider, std::string_view model) {
+    if (ToLower(provider) != "openai") {
+        return false;
+    }
+    const std::string lower = ToLower(model);
+    const auto has_family = [&](std::string_view family) {
+        return lower == family || (lower.size() > family.size() && lower.compare(0, family.size(), family) == 0 &&
+                                   (lower[family.size()] == '-' || lower[family.size()] == '.'));
+    };
+    if (has_family("gpt-5") || has_family("gpt-6")) {
+        return true;
+    }
+    return lower.size() >= 2 && lower[0] == 'o' && lower[1] >= '1' && lower[1] <= '9' &&
+           (lower.size() == 2 || lower[2] == '-');
 }
 
 } // namespace arong_study::openai_url

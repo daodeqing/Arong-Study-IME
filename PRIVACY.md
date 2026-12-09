@@ -1,49 +1,71 @@
 # Privacy
 
-阿龍学习输入法在本机处理按键、拼音组合与候选词，使用安装在 `%LOCALAPPDATA%\ArongStudyIme\` 下的词库。英文输出翻译仅向用户配置的回环地址（默认 `127.0.0.1:8317`）发送候选中文文本；请求不包含拼音或上下文，文本不写入日志或磁盘，译文只保存在有界内存缓存中。模型离线、失败或来不及返回时会立即提交中文。
+Arong Study IME (阿龍学习输入法) processes keystrokes, pinyin segmentation, candidate ranking, and CET-4/6 vocabulary lookup **locally on your machine** on both Windows and Linux/Omarchy.
 
-Every claim below is checkable against this repository. Where a default matters, the file and key that set it are named.
+Every statement below is verifiable directly against this repository. Where a default matters, the exact file and key that set it are named.
 
-## Network features
+---
 
-**Cloud candidates are enabled by default, and the installer asks before the first install.** `general.cloud_candidates` is `true` in the shipped `installer/default_config/config.default.toml`, and `server/src/config/ime_config.cpp` also defaults to `true` when the key is absent. A first install shows a wizard page naming this feature and its endpoint, with the box checked; clearing it writes `cloud_candidates = false` into the config that install creates. Upgrades skip that page, because by then the config belongs to the user. While a composition is active, the typed spelling is sent over HTTPS to Google's input-tools service (`https://inputtools.google.com/request`) to fetch one extra candidate. Google receives that spelling, the IP address and standard request metadata. No committed text, dictionary content, learned frequencies, settings or account data are sent. This is the one online feature that needs no credential, so it is the one that is actually live on a fresh install. Turn it off in 设置 → 输入 → 云候选, or set `cloud_candidates = false` under `[general]` in `%LOCALAPPDATA%\ArongStudyIme\config.toml`.
+## Default Offline Posture (Explicit Opt-In)
 
-**AI candidate suggestions require a token you supply.** `[ai_assistant] enabled` ships as `false`. When enabled and configured with a real token, the segmented spelling and the surrounding composition context are sent to the provider's Chat Completions endpoint — DeepSeek, OpenAI, SiliconFlow or Groq, per `[ai_assistant] provider`. That provider's own privacy terms then apply. Set `enabled = false` to disable it outright.
+On a fresh install of **both** the Windows edition and the Linux/Omarchy edition, **no typed text leaves your device**:
 
-**Jev is an optional candidate-selection provider.** Selecting `jev` under `[ai_assistant]` uses TypeSafe's Choice endpoint (`https://api.typesafe.ai/v1/systemone`) instead of Chat Completions. Each request sends the segmented pinyin, recent committed context from the current focus session (up to 1024 UTF-8 bytes before credential-like text filtering), and up to 32 matching local candidates, including matching user-dictionary entries. The service selects one existing candidate or abstains; it does not generate new candidate text. Requests are disabled in fields reported as sensitive by the host. Ordinary composition context and candidate text are still sent to TypeSafe, whose privacy terms apply. Turn off AI candidate suggestions to stop these requests.
+- **Windows**: `[general] sentence_translation` defaults to `false` in `installer/default_config/config.default.toml`, `server/assets/config/config.toml`, and `server/src/config/ime_config.cpp`. `[general] candidate_translations` also defaults to `false`.
+- **Linux / Omarchy (`fcitx5-arong-study`)**: `Config::sentence_translation` defaults to `false` in `omarchy/src/core/config.h`.
 
-**Candidate translation requires credentials you supply.** `[tencent_tmt] enabled` ships as `true` with placeholder credentials, so nothing is sent until real Tencent Cloud keys are entered. Once configured, candidate text that the local dictionaries could not gloss is sent to `https://tmt.tencentcloudapi.com`. Translations are display metadata and never change the text that is committed.
+Until you explicitly opt in and configure an OpenAI-compatible endpoint + model, the input method operates strictly as a local Chinese Pinyin IME.
 
-**Voice input requires a token you supply.** `[voice_input] voice_input` ships as `true` with a placeholder ASR token, so the hotkeys do nothing over the network until a real token is entered. Once configured, recorded audio is uploaded to the configured endpoint — Doubao (`wss://openspeech.bytedance.com/...`), OpenAI, SiliconFlow or Groq. If text polishing is enabled, the returned transcript is additionally sent to the configured Chat Completions endpoint.
+---
 
-**The update check runs only when you press the button.** 设置 → 关于 → 检查更新 fetches the latest public release metadata from this project's GitHub repository. There is no background or scheduled update check.
+## Network Features (All Opt-In)
 
-## No telemetry
+### 1. Sentence Translation (Windows & Linux / Omarchy)
 
-There is no analytics, telemetry, crash reporting, or usage measurement that leaves this machine. The input method does not record, store or transmit what you type: the only records it can keep are the optional local counters described below, and those cover character classes, activity time and candidate-choice counts, never text. No third-party SDK for those purposes is linked, and there is no endpoint that receives usage data. This is verifiable: searching the `server/`, `windows/`, `ui/` and `installer/` trees for `telemetry`, `analytics`, `sentry`, `matomo`, `posthog`, `amplitude`, `mixpanel`, `crashpad` and `breakpad` returns nothing.
+- **Default**: **Off** (`sentence_translation = false`).
+- **Target endpoint**: Only the OpenAI-compatible Chat Completions endpoint you explicitly configure (e.g., a local loopback/LAN server such as `http://127.0.0.1:8317/v1` or a remote HTTPS provider such as OpenAI, DeepSeek, SiliconFlow, Groq, or a custom HTTPS endpoint).
+- **Transport security**: Public remote endpoints **must use `https://`**. Plaintext `http://` is permitted only for direct local/LAN/Tailscale hosts (`127.0.0.1`, `localhost`, `::1`, RFC 1918 private networks, RFC 6598/Tailscale, `.local`/`.lan`/`.internal`/`.ts.net`, or single-label local hostnames) and is rejected for public remote hosts.
+- **What is sent**: Only the **committed/selected Chinese clause text** and the **active system prompt**.
+- **What is never sent**: Raw keystrokes, uncommitted pinyin buffers, password/sensitive fields (automatically suppressed when the host reports a password/sensitive input context), surrounding document text, user dictionaries, or learned frequencies.
+- **Caching & logging**: Translations are held only in a bounded in-memory LRU cache (`128` entries / `256 KiB` on Linux; bounded cache on Windows) and are never written to logs or disk. API keys and `Bearer` tokens are never printed in logs, diagnostics, or error dialogs.
 
-## Local input statistics (built-in, off by default)
+### 2. Optional Candidate Word Gloss Translation (Windows Only)
 
-The input method can show a local typing summary in 设置 → 统计. This is a built-in capability, not a separately distributed tool: `statistics.enabled` is `false` in the shipped `installer/default_config/config.default.toml`, so a fresh install records nothing, and 设置 → 统计 lets you turn recording on.
+- **Default**: **Off** (`candidate_translations = false`).
+- **What is sent**: Only candidate words that cannot be glossed by the local dictionary, sent to the same user-configured OpenAI-compatible endpoint.
 
-While enabled, the input method records only counters in a local SQLite database: per-day and per-hour counts of five character classes (Chinese, Latin, digits, punctuation, other), the time counted as actively typed, and two further counters of candidate choices — how many commits were made from the Chinese candidate list and how many of those selected the first candidate of the first page. Those two counters power the "first-word hit rate" card and let you measure ranking quality locally; they carry no text and no way to reconstruct any wording. The counts come from text the input method commits to the document and from printable keystrokes it leaves for the application to insert; the second half is a keystroke-level approximation and can slightly over-count (for example an input field that rejects or truncates the character). No text, spelling, candidates, application name or window title is stored, and the counters are carried to the Server process over a session-scoped local named pipe only. The database is `<DataDir>\stats.db`, where `<DataDir>` is the data directory chosen at install time (default `%LOCALAPPDATA%\ArongStudyIme`); it makes no network requests and uploads nothing.
+### 3. Manual Model Discovery & Connection Test (Settings App / CLI)
 
-Turning the switch off stops new recordings; existing counters are kept until they are deleted. To remove them, use the controls in 设置 → 统计: the automatic retention policy (keep the last 30 / 90 / 180 / 365 days) deletes expired days on the next write after midnight, and the "clear all statistics" button immediately wipes every record, including today's. `statistics.retention` in `config.toml` stores the policy and defaults to `forever`, which never deletes automatically; an invalid value falls back to `forever` so a broken config cannot delete data. Deleting `stats.db` works too.
+- **Trigger**: Runs **only** when you explicitly click **Fetch Models** (`/models`) or **Test Connection** (`/chat/completions`) in the settings app or run `arong-studyctl --test-api` / `--config`. There are no background or scheduled network probes.
 
-## Local data
+### 4. Manual Update Check (Windows Settings → About)
 
-Settings live in `%LOCALAPPDATA%\ArongStudyIme\config.toml`. Learned word frequencies and user-created words are stored in `%LOCALAPPDATA%\ArongStudyIme\msime_user.db`. Diagnostic logs are written to `%LOCALAPPDATA%\ArongStudyIme\log\` and record process lifecycle and error conditions, not typed content. Clipboard history is disabled by default (`clipboard_history = false`); when enabled it records copied text locally and is cleared as soon as it is switched off.
+- **Trigger**: Runs **only** when you click **Check for Updates**, fetching public release metadata from GitHub. There is no background or scheduled update check.
 
-API tokens are protected with Windows DPAPI in `config.toml`. They can only be unprotected under the Windows account that stored them. The local provider accepts an empty key.
+---
 
-All of these files sit in the current user's profile and are protected only by that account's permissions.
+## No Telemetry & No Cloud Candidates
 
-## Uninstall
+Arong Study IME contains **no telemetry, analytics, crash reporting, usage metrics, or cloud candidate services** (Google input tools, third-party candidate routers, Tencent TMT, and cloud voice upload are not present in this repository).
 
-Uninstalling deletes `%LOCALAPPDATA%\ArongStudyIme` and `%PROGRAMDATA%\ArongStudyIme` in full, including the user dictionary, settings and any installed skins. Back up `msime_user.db` first if you want to keep learned words. An in-place upgrade behaves differently: it preserves `msime_user.db`, `stats.db`, `config.toml`, `config.base.toml`, `custom_translations.txt`, and the `skins`, `shuangpin`, `models` and `helpcodes\custom` directories, and replaces everything else.
+---
 
-## General
+## Local Data & Credential Protection
 
-Arong Study IME does not sell or share personal data, and installing or using it does not create an account. If a future release adds another network-backed feature, this notice must be updated before that feature ships.
+### Linux / Omarchy (`fcitx5-arong-study`)
+- **Configuration & API key**: Stored at `~/.config/arong-study-ime/config.toml`, written atomically with owner-only permissions (`0600`). You may also supply `ARONG_API_KEY` via environment variable instead of storing it on disk.
+- **User dictionary & history**: Stored locally under `~/.local/share/arong-study-ime/` (`user.dict`, `user.history`).
+- **CET-4/6 vocabulary**: Read-only memory-mapped binary table (`cet.bin`) installed under `/usr/share/arong-study-ime/` (zero network access).
+- **State & backups**: Fcitx5 rollback backups live under `~/.local/state/community.arong-study-ime/backups/`.
 
-Security or privacy concerns should be reported privately as described in the organisation [SECURITY.md](https://github.com/metasequoiaime/.github/blob/main/SECURITY.md).
+### Windows (`ArongStudyIme`)
+- **Configuration & credentials**: Stored in `%LOCALAPPDATA%\ArongStudyIme\config.toml`. API tokens are encrypted at rest with **Windows DPAPI** (`server/src/config/credential_protection.cpp`) scoped to the current Windows user account.
+- **User dictionary**: Learned frequencies and user words live locally in `%LOCALAPPDATA%\ArongStudyIme\msime_user.db`.
+- **Diagnostic logs**: Disabled by default (`diagnostic_log = false`, `tsf_diagnostic_log = false`). When enabled, logs under `%LOCALAPPDATA%\ArongStudyIme\log\` record lifecycle and error states only, never typed content or API keys.
+
+---
+
+## General & Reporting
+
+Arong Study IME does not sell or share personal data and does not require an account. If any future change introduces a new network-backed capability, this document and the in-app privacy disclosures must be updated before that change ships.
+
+Security or privacy concerns should be reported privately via the repository's security advisory channel.

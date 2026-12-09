@@ -3,6 +3,7 @@ import QtQuick
 Item {
   property string text: ""
   property string iconText: ""
+  property real iconRotation: 0
   property bool leftAlign: false
   property bool selected: false
   property bool bordered: false

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.3（2026-12-09）
+
+- **Omarchy / Linux 全面性能与资源优化**：分离 `arong_study_core` 与 `libcurl`（常驻监听进程 `arong-studyctl watch` 共享库从 30 降至 7、PSS 降至 ~1.1 MiB、空闲 CPU 0%）；翻译器改用 `curl_multi_wakeup` 毫秒级抢占与精简提示词；`cet.bin` 采用 `MADV_DONTNEED`/`MADV_RANDOM` 降低常驻内存；禁止中文拼音未上屏时触发自动防抖翻译；用户词库保存移至空闲后台线程，确保按键选词零阻塞。
+- **双端安全与 Omarchy 商店上架合规加固**：
+  - Qt Quick 设置应用与 Quickshell 插件全部文本渲染强制 `Text.PlainText`，杜绝外部响应富文本注入，补齐三语（`en` / `zh-CN` / `zh-TW`）100% 键对齐。
+  - 双端默认关闭整句翻译（`sentence_translation = false`，显式 Opt-in），在设置页与顶栏面板清晰披露外发目标主机与外发字段，强制公网远程接口使用 `https://`，全面脱敏错误日志中的 API Key 与 `Bearer` 令牌，重写双端 `PRIVACY.md`。
+  - 移除静态 `PKGBUILD` 中的 `SKIP`，改为 `PKGBUILD.in` 模板 + `render-pkgbuild.sh`（锁定 40 位 Commit SHA 与 64 位 SHA-256）；加固 `plugin/scripts/setup`（移除 `|| true`、默认校验插件内置固定清单 `checksums.sha256`、`--version`/`--local-pkg` 强制 `--sha256`、限制 `curl` 超时与文件上限）。
+  - 为双端所有配置、词库、皮肤、i18n、HTTP `/models` 响应与子进程输出施加读前字节与条目硬上限。
+
 ## 0.9.2（2026-12-08）
 
 - **新增 Linux 原生图形设置应用 (`arong-study-app`)**：基于 C++20 与 Qt6 Widgets 打造，附带 `.desktop` 启动器条目与应用图标（可通过应用启动器搜索「阿龍学习输入法」、Omarchy 状态栏面板或 `arong-studyctl --app` 打开），支持输入 OpenAI 兼容接口网址与可选 API 密钥，实时规范化接口预览，一键拉取并搜索选择模型列表，使用当前表单配置异步测试 `/chat/completions` 连通性并原子写入 `0600` 配置且热重载 Fcitx5。

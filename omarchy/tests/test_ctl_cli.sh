@@ -116,26 +116,34 @@ for key in ("displayName", "description", "category", "defaultSection"):
     assert isinstance(bw.get(key), str) and bw[key], f"barWidget.{key} missing"
 assert bw["allowMultiple"] is False, "barWidget.allowMultiple must be false"
 
-for rel in ("BarWidget.qml", "Panel.qml", "scripts/setup"):
+for rel in ("BarWidget.qml", "Panel.qml", "PlainText.qml", "scripts/setup", "i18n/en.json", "i18n/zh-CN.json", "i18n/zh-TW.json"):
     assert (plugin_dir / rel).is_file(), f"missing plugin file: {rel}"
+
+en_catalog = json.loads((plugin_dir / "i18n/en.json").read_text(encoding="utf-8"))
+assert isinstance(en_catalog, dict) and len(en_catalog) > 20, "en.json must be non-empty"
+for loc in ("zh-CN.json", "zh-TW.json"):
+    cat = json.loads((plugin_dir / "i18n" / loc).read_text(encoding="utf-8"))
+    assert set(cat.keys()) == set(en_catalog.keys()), f"{loc} keys diverge from en.json"
+    for k, v in cat.items():
+        assert isinstance(v, str) and v.strip(), f"{loc} empty value for {k}"
 
 bar_qml = (plugin_dir / "BarWidget.qml").read_text(encoding="utf-8")
 assert "SplitParser" in bar_qml, "BarWidget.qml must use SplitParser for zero-polling watch"
 assert 'command: [root.controlPath, "watch"]' in bar_qml, "BarWidget.qml must run arong-studyctl watch"
 assert "repeat: true" not in bar_qml, "BarWidget.qml must not contain a repeating polling Timer"
+assert "Commons.ShellIpc" in bar_qml, "BarWidget.qml must use ShellIpc instead of raw IpcHandler"
+assert "plainTooltipText" in bar_qml, "BarWidget.qml must sanitize dynamic tooltip markup"
+assert "active: root.status.ready === true && root.status.active === true" in bar_qml, "BarWidget.qml must bind WidgetButton.active"
 
 panel_qml = (plugin_dir / "Panel.qml").read_text(encoding="utf-8")
-assert "advancedExpanded: false" in panel_qml, "Panel.qml must default advanced section collapsed"
-assert '"--test-api"' in panel_qml and '"--json"' in panel_qml, "Panel.qml must wire inline --test-api --json"
-m_count = re.search(r"readonly property int controlCount:\s*(\d+)", panel_qml)
-assert m_count, "Panel.qml must define controlCount"
-control_count = int(m_count.group(1))
-indices = sorted({int(x) for x in re.findall(r"focusIndex === (\d+)", panel_qml)})
-assert indices == list(range(control_count)), (
-    f"Panel.qml focusIndex mismatch: controlCount={control_count}, indices={indices}"
-)
+assert "moreExpanded: false" in panel_qml, "Panel.qml must default More section collapsed"
+assert "PlainText" in panel_qml, "Panel.qml must use PlainText wrapper"
+assert "Commons.Translations" in panel_qml, "Panel.qml must use Commons.Translations"
+assert "Style.duration(" in panel_qml, "Panel.qml animations must use Style.duration()"
+assert "--test-api" not in panel_qml, "Panel.qml must not duplicate API test button"
+assert "--sync-theme" not in panel_qml, "Panel.qml must not contain redundant sync-theme button"
 PY
-pass "manifest.json schema, version parity, and QML zero-polling/focus/disclosure invariants verified"
+pass "manifest.json schema, version parity, i18n catalogs, and QML safety/motion invariants verified"
 
 # ---------------------------------------------------------------------------
 # 2. Validate plugin/scripts/setup --help and SHA-256 tamper rejection
@@ -144,7 +152,23 @@ setup_help="$(bash "${PLUGIN_DIR}/scripts/setup" --help)"
 assert_contains "$setup_help" "--from-ui" "setup --help missing --from-ui"
 assert_contains "$setup_help" "--enable" "setup --help missing --enable"
 assert_contains "$setup_help" "--version" "setup --help missing --version"
+assert_contains "$setup_help" "--sha256" "setup --help missing --sha256"
 pass "plugin/scripts/setup --help succeeds with expected options"
+
+# Static compliance guards: zero `|| true` in setup, zero SKIP in PKGBUILD.in, zero raw Text in plugin QML
+if grep -q '|| true' "${PLUGIN_DIR}/scripts/setup"; then
+  fail "plugin/scripts/setup must not contain '|| true'"
+fi
+if grep -q 'SKIP' "${OMARCHY_DIR}/packaging/PKGBUILD.in"; then
+  fail "omarchy/packaging/PKGBUILD.in must not contain SKIP checksums"
+fi
+for qml_file in "${PLUGIN_DIR}"/*.qml; do
+  [[ "$(basename "$qml_file")" == "PlainText.qml" ]] && continue
+  if grep -Eq '(^|[^A-Za-z0-9_])Text[[:space:]]*\{' "$qml_file"; then
+    fail "Raw Text {} element found outside PlainText.qml: ${qml_file}"
+  fi
+done
+pass "Static security guards pass (no || true in setup, no SKIP in PKGBUILD.in, PlainText-only plugin QML)"
 
 test_root="$(mktemp -d)"
 cleanup() {
@@ -162,18 +186,15 @@ mkdir -p "$mock_bin"
 cat >"${mock_bin}/curl" <<'MOCK'
 #!/usr/bin/env bash
 out=""
-url=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
-    -H|--proto) shift 2 ;;
+    -H|--proto|--connect-timeout|--max-time|--max-filesize) shift 2 ;;
     -*) shift ;;
-    *) url="$1"; shift ;;
+    *) shift ;;
   esac
 done
-if [[ "$url" == *.sha256 ]]; then
-  printf '0000000000000000000000000000000000000000000000000000000000000000  fcitx5-arong-study-0.8.18-1-x86_64.pkg.tar.zst\n' >"$out"
-elif [[ -n "$out" ]]; then
+if [[ -n "$out" ]]; then
   printf 'tampered-package-bytes\n' >"$out"
 fi
 MOCK
@@ -191,15 +212,57 @@ MOCK
 
 chmod +x "${mock_bin}/curl" "${mock_bin}/pacman" "${mock_bin}/sudo"
 
+# 2a. --version without --sha256 must abort before pacman
 if MOCK_LOG="$mock_log" \
+   ARONG_SETUP_TEST_MODE=1 \
    ARONG_SETUP_CURL="${mock_bin}/curl" \
    ARONG_SETUP_PACMAN="${mock_bin}/pacman" \
    ARONG_SETUP_SUDO="${mock_bin}/sudo" \
-   bash "${PLUGIN_DIR}/scripts/setup" --version 0.8.18 >/dev/null 2>&1; then
+   bash "${PLUGIN_DIR}/scripts/setup" --version 0.9.2 >/dev/null 2>&1; then
+  fail "scripts/setup --version without --sha256 must abort"
+fi
+
+# 2b. --local-pkg without --sha256 must abort before pacman
+dummy_pkg="${test_root}/dummy.pkg.tar.zst"
+printf 'dummy-pkg\n' >"$dummy_pkg"
+if MOCK_LOG="$mock_log" \
+   ARONG_SETUP_TEST_MODE=1 \
+   ARONG_SETUP_PACMAN="${mock_bin}/pacman" \
+   ARONG_SETUP_SUDO="${mock_bin}/sudo" \
+   bash "${PLUGIN_DIR}/scripts/setup" --local-pkg "$dummy_pkg" >/dev/null 2>&1; then
+  fail "scripts/setup --local-pkg without --sha256 must abort"
+fi
+
+# 2c. --version with wrong --sha256 must abort before pacman
+if MOCK_LOG="$mock_log" \
+   ARONG_SETUP_TEST_MODE=1 \
+   ARONG_SETUP_CURL="${mock_bin}/curl" \
+   ARONG_SETUP_PACMAN="${mock_bin}/pacman" \
+   ARONG_SETUP_SUDO="${mock_bin}/sudo" \
+   bash "${PLUGIN_DIR}/scripts/setup" --version 0.9.2 \
+     --sha256 0000000000000000000000000000000000000000000000000000000000000000 >/dev/null 2>&1; then
   fail "scripts/setup must abort when SHA-256 verification fails"
 fi
 assert_eq "0" "$(wc -c <"$mock_log" | tr -d '[:space:]')" "pacman/sudo must never run after checksum mismatch"
-pass "plugin/scripts/setup rejects tampered package checksum before pacman"
+pass "plugin/scripts/setup enforces pinned --sha256 and rejects tampered packages before pacman"
+
+# 2d. render-pkgbuild.sh rejects short commit SHA / invalid SHA-256 and renders valid pinned PKGBUILD
+rendered_pkgbuild="${test_root}/PKGBUILD"
+if bash "${OMARCHY_DIR}/scripts/render-pkgbuild.sh" \
+     --pkgver 0.9.2 --commit deadbeef \
+     --sha256 0000000000000000000000000000000000000000000000000000000000000000 \
+     --output "$rendered_pkgbuild" >/dev/null 2>&1; then
+  fail "render-pkgbuild.sh must reject non-40-char commit SHA"
+fi
+bash "${OMARCHY_DIR}/scripts/render-pkgbuild.sh" \
+  --pkgver 0.9.2 \
+  --commit 0123456789abcdef0123456789abcdef01234567 \
+  --sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --output "$rendered_pkgbuild"
+assert_file_contains "$rendered_pkgbuild" "_commit=0123456789abcdef0123456789abcdef01234567" "rendered PKGBUILD missing 40-char _commit"
+assert_file_contains "$rendered_pkgbuild" "sha256sums=('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')" "rendered PKGBUILD missing 64-char sha256sums"
+assert_file_not_contains "$rendered_pkgbuild" "SKIP" "rendered PKGBUILD must not contain SKIP"
+pass "render-pkgbuild.sh validates 40-char commit SHA and 64-char SHA-256 cleanly"
 
 # ---------------------------------------------------------------------------
 # 3. Hermetic arong-studyctl CLI integration tests
@@ -246,6 +309,9 @@ for key in (
     "shuangpin_schema",
     "fuzzy_pinyin",
     "api_configured",
+    "api_provider",
+    "api_target_host",
+    "api_is_local",
     "startupLanguage",
     "label",
     "tooltip",
@@ -253,6 +319,7 @@ for key in (
 ):
     assert key in obj, f"status JSON missing key: {key}"
 assert obj["ready"] is False, "offline status must report ready=false"
+assert obj["sentence_translation"] is False, "fresh config must default sentence_translation=false"
 assert obj["label"] == "--", f"offline label must be '--', got {obj['label']!r}"
 assert obj["schema"] == "quanpin"
 assert obj["fuzzy_pinyin"] is False
@@ -349,9 +416,9 @@ pass "arong-studyctl --dry-run prevents mutations across set-startup/set-prompt/
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'prompt_id = "academic"' "--set-prompt failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_vocabulary = false' "--set-cet off failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'default_output_english = false' "--toggle-output failed"
-assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = false' "--toggle-sentence first toggle failed"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = true' "--toggle-sentence first toggle failed"
 "$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root"
-assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = true' "--toggle-sentence second toggle failed"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = false' "--toggle-sentence second toggle failed"
 assert_file_contains "${cfg_root}/fcitx5/config" 'ActiveByDefault=True' "--set-startup cn failed"
 pass "arong-studyctl --set-prompt, --set-cet, --set-startup, --toggle-output, and --toggle-sentence persist cleanly"
 
@@ -395,6 +462,10 @@ for attempt in 1 2; do
 done
 installed_plugin="${fresh_cfg}/omarchy/plugins/community.arong-study-ime"
 cmp -s "${installed_plugin}/manifest.json" "${PLUGIN_DIR}/manifest.json" || fail "installed manifest differs"
+cmp -s "${installed_plugin}/PlainText.qml" "${PLUGIN_DIR}/PlainText.qml" || fail "installed PlainText.qml differs"
+cmp -s "${installed_plugin}/i18n/en.json" "${PLUGIN_DIR}/i18n/en.json" || fail "installed i18n/en.json differs"
+cmp -s "${installed_plugin}/i18n/zh-CN.json" "${PLUGIN_DIR}/i18n/zh-CN.json" || fail "installed i18n/zh-CN.json differs"
+cmp -s "${installed_plugin}/i18n/zh-TW.json" "${PLUGIN_DIR}/i18n/zh-TW.json" || fail "installed i18n/zh-TW.json differs"
 [[ -x "${installed_plugin}/scripts/setup" ]] || fail "installed setup script is not executable"
 assert_eq 2 "$(grep -c '^omarchy-shell shell rescanPlugins$' "$mock_log")" "plugin was not rescanned"
 assert_eq 2 "$(grep -c '^omarchy plugin enable community.arong-study-ime$' "$mock_log")" "plugin was not enabled"
@@ -438,7 +509,10 @@ pass "build_libime_dict.py produces clean libime text format"
 remote_help="$(bash "${OMARCHY_DIR}/scripts/sync-and-test-remote.sh" --help)"
 assert_contains "$remote_help" "--host" "sync-and-test-remote.sh --help missing --host"
 assert_contains "$remote_help" "--remote-dir" "sync-and-test-remote.sh --help missing --remote-dir"
-pass "sync-and-test-remote.sh --help succeeds"
+remote_no_host_rc=0
+ARONG_REMOTE_HOST="" bash "${OMARCHY_DIR}/scripts/sync-and-test-remote.sh" >/dev/null 2>&1 || remote_no_host_rc=$?
+assert_eq "2" "$remote_no_host_rc" "sync-and-test-remote.sh must exit 2 when no host is provided"
+pass "sync-and-test-remote.sh --help succeeds and rejects missing host"
 
 # --set-schema and --set-fuzzy (--dry-run, persistence, invalid args)
 "$CTL_BIN" --dry-run --set-schema shuangpin:ziranma --config-root "$cfg_root" --state-root "$state_root" >/dev/null
@@ -451,6 +525,9 @@ assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'fuzzy_pinyin = f
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'schema = "shuangpin"' "--set-schema shuangpin failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'shuangpin_schema = "ziranma"' "--set-schema layout failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'fuzzy_pinyin = true' "--set-fuzzy on failed"
+
+"$CTL_BIN" --set-schema shuangpin:zhongwenzhixing --config-root "$cfg_root" --state-root "$state_root"
+assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'shuangpin_schema = "zhongwenzhixing"' "--set-schema zhongwenzhixing failed"
 
 "$CTL_BIN" --set-schema quanpin --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --set-fuzzy off --config-root "$cfg_root" --state-root "$state_root"

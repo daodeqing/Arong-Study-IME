@@ -194,10 +194,10 @@ bool IsUsableConfig(const Config &config)
         return OpenAiCompatibleUrl::IsLoopbackUrl(config.endpoint) && !config.model.empty() &&
                (config.token.empty() || CloudTranslation::IsUsableSecret(config.token));
     if (IsFlexibleCustomProvider(config.provider))
-        return OpenAiCompatibleUrl::IsHttpUrl(config.endpoint) && !config.model.empty() &&
+        return OpenAiCompatibleUrl::IsAllowedEndpointUrl(config.endpoint) && !config.model.empty() &&
                (config.token.empty() || CloudTranslation::IsUsableSecret(config.token));
     return CloudTranslation::IsUsableSecret(config.token) && !config.model.empty() &&
-           OpenAiCompatibleUrl::IsHttpUrl(config.endpoint);
+           OpenAiCompatibleUrl::IsAllowedEndpointUrl(config.endpoint);
 }
 
 namespace detail

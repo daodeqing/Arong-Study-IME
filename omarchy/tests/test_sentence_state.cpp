@@ -240,6 +240,19 @@ int main() {
         const auto off = st.OnTranslationResult(st.Revision(), "你", TranslationPhase::Offline, {}, {});
         EXPECT(off.cancel_watchdog);
         EXPECT(st.StatusLine(true).find("离线") != std::string::npos);
+
+        // ResumeAutoPreview transitions Idle -> Pending only when >= 2 Han chars and English output
+        st.Reset();
+        st.AddSelection("今天天气");
+        EXPECT(st.Phase() == TranslationPhase::Pending);
+        st.DismissTranslation();
+        EXPECT(st.Phase() == TranslationPhase::Idle);
+        const auto resumed = st.ResumeAutoPreview();
+        EXPECT(resumed.request_translation);
+        EXPECT(!resumed.request_immediate);
+        EXPECT(!resumed.request_retry);
+        EXPECT(resumed.translation_source == "今天天气");
+        EXPECT(st.Phase() == TranslationPhase::Pending);
     }
 
     if (g_failures != 0) {

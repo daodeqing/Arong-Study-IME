@@ -327,12 +327,29 @@ bool InsertTomlValuePreservingFormatting(std::string &text, const std::string &s
 
 std::string ReadFileText(const std::filesystem::path &path)
 {
+    constexpr std::uintmax_t kMaxConfigFileBytes = 1024ULL * 1024ULL;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec)
+    {
+        return {};
+    }
+    const auto file_bytes = std::filesystem::file_size(path, ec);
+    if (ec || file_bytes > kMaxConfigFileBytes)
+    {
+        return {};
+    }
     std::ifstream input(path, std::ios::binary);
     if (!input)
     {
         return {};
     }
-    return std::string((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    std::string text;
+    text.resize(static_cast<std::size_t>(file_bytes));
+    if (file_bytes > 0 && !input.read(text.data(), static_cast<std::streamsize>(file_bytes)))
+    {
+        text.resize(static_cast<std::size_t>(input.gcount()));
+    }
+    return text;
 }
 
 bool WriteFileBytes(const std::filesystem::path &path, const std::string &text)

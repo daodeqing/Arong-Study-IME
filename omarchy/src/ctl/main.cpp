@@ -1,7 +1,11 @@
 #include "core/api_client.h"
 #include "core/cet_dictionary.h"
 #include "core/config.h"
+#include "core/dbus_client.h"
+#include "core/dbus_contract.h"
+#include "core/fcitx_ini.h"
 #include "core/openai_url.h"
+#include "core/paths.h"
 #include "core/prompt_presets.h"
 
 #include <nlohmann/json.hpp>
@@ -45,13 +49,23 @@
 
 namespace {
 
-constexpr const char *kFcitxService = "org.fcitx.Fcitx5";
-constexpr const char *kControllerPath = "/controller";
-constexpr const char *kControllerIface = "org.fcitx.Fcitx.Controller1";
-constexpr const char *kArongPath = "/org/fcitx/Fcitx5/ArongStudy";
-constexpr const char *kArongIface = "org.fcitx.Fcitx5.ArongStudy1";
-constexpr const char *kPluginId = "community.arong-study-ime";
-constexpr const char *kDefaultPluginDir = "/usr/share/arong-study-ime/omarchy-plugin";
+namespace dbus = arong_study::dbus;
+namespace contract = arong_study::dbus_contract;
+
+using dbus::BusError;
+using dbus::BusPtr;
+using dbus::CallArongStudyString;
+using dbus::CallArongStudyVoid;
+using dbus::CallControllerString;
+using dbus::CallControllerVoid;
+using dbus::ImEntry;
+using dbus::MsgPtr;
+using dbus::OpenUserBus;
+using dbus::QueryArongStudyStatus;
+using dbus::QueryControllerGroupInfo;
+using dbus::QueryControllerStateAndIm;
+using dbus::SetControllerGroupInfo;
+using dbus::SlotPtr;
 
 volatile std::sig_atomic_t g_stop_requested = 0;
 int g_signal_pipe_write_fd = -1;
@@ -67,54 +81,6 @@ void HandleStopSignal(int /*signum*/) {
     }
     errno = saved_errno;
 }
-
-struct BusDeleter {
-    void operator()(sd_bus *bus) const noexcept {
-        if (bus != nullptr) {
-            sd_bus_flush_close_unref(bus);
-        }
-    }
-};
-using BusPtr = std::unique_ptr<sd_bus, BusDeleter>;
-
-struct MsgDeleter {
-    void operator()(sd_bus_message *msg) const noexcept {
-        if (msg != nullptr) {
-            sd_bus_message_unref(msg);
-        }
-    }
-};
-using MsgPtr = std::unique_ptr<sd_bus_message, MsgDeleter>;
-
-struct SlotDeleter {
-    void operator()(sd_bus_slot *slot) const noexcept {
-        if (slot != nullptr) {
-            sd_bus_slot_unref(slot);
-        }
-    }
-};
-using SlotPtr = std::unique_ptr<sd_bus_slot, SlotDeleter>;
-
-struct BusError {
-    sd_bus_error raw{};
-
-    BusError() = default;
-    ~BusError() {
-        sd_bus_error_free(&raw);
-    }
-    BusError(const BusError &) = delete;
-    BusError &operator=(const BusError &) = delete;
-
-    std::string Message() const {
-        if (raw.message != nullptr && raw.message[0] != '\0') {
-            return raw.message;
-        }
-        if (raw.name != nullptr && raw.name[0] != '\0') {
-            return raw.name;
-        }
-        return {};
-    }
-};
 
 struct FdGuard {
     int fd = -1;
@@ -163,20 +129,11 @@ std::string ToLower(std::string_view view) {
 }
 
 std::filesystem::path ResolveConfigRoot(const Options &opts) {
-    if (!opts.config_root.empty()) {
-        return opts.config_root;
-    }
-    if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg != nullptr && xdg[0] != '\0') {
-        return std::filesystem::path(xdg);
-    }
-    if (const char *home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
-        return std::filesystem::path(home) / ".config";
-    }
-    return std::filesystem::path(".") / ".config";
+    return arong_study::ResolveConfigRoot(opts.config_root);
 }
 
 std::filesystem::path ResolveFcitxDir(const Options &opts) {
-    return ResolveConfigRoot(opts) / "fcitx5";
+    return arong_study::ResolveFcitxConfigDir(opts.config_root);
 }
 
 std::filesystem::path ResolveFcitxConfigPath(const Options &opts) {
@@ -191,106 +148,22 @@ std::filesystem::path ResolvePluginDir(const Options &opts) {
     if (!opts.plugin_dir.empty()) {
         return opts.plugin_dir;
     }
-    return std::filesystem::path(kDefaultPluginDir);
+    return arong_study::ResolveDataFile("ARONG_PLUGIN_DIR", "omarchy-plugin");
 }
 
 bool WriteFileAtomic(const std::filesystem::path &path, std::string_view content, mode_t mode,
                      std::string *error_out = nullptr) {
-    std::error_code ec;
-    const std::filesystem::path parent = path.parent_path();
-    if (!parent.empty()) {
-        std::filesystem::create_directories(parent, ec);
-        if (ec) {
-            if (error_out != nullptr) {
-                *error_out = "Failed to create directory " + parent.string() + ": " + ec.message();
-            }
-            return false;
-        }
-    }
-
-    std::string tmpl = path.string() + ".tmp.XXXXXX";
-    std::vector<char> mutable_tmpl(tmpl.begin(), tmpl.end());
-    mutable_tmpl.push_back('\0');
-
-    const int fd = ::mkstemp(mutable_tmpl.data());
-    if (fd < 0) {
-        if (error_out != nullptr) {
-            *error_out = std::string("mkstemp failed: ") + std::strerror(errno);
-        }
-        return false;
-    }
-    const std::string tmp_path(mutable_tmpl.data());
-    auto cleanup_tmp = [&] {
-        ::close(fd);
-        ::unlink(tmp_path.c_str());
-    };
-
-    if (::fchmod(fd, mode) != 0) {
-        if (error_out != nullptr) {
-            *error_out = std::string("fchmod failed: ") + std::strerror(errno);
-        }
-        cleanup_tmp();
-        return false;
-    }
-
-    std::size_t written = 0;
-    while (written < content.size()) {
-        const ssize_t n = ::write(fd, content.data() + written, content.size() - written);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            if (error_out != nullptr) {
-                *error_out = std::string("write failed: ") + std::strerror(errno);
-            }
-            cleanup_tmp();
-            return false;
-        }
-        written += static_cast<std::size_t>(n);
-    }
-
-    if (::fsync(fd) != 0) {
-        if (error_out != nullptr) {
-            *error_out = std::string("fsync failed: ") + std::strerror(errno);
-        }
-        cleanup_tmp();
-        return false;
-    }
-    if (::close(fd) != 0) {
-        ::unlink(tmp_path.c_str());
-        if (error_out != nullptr) {
-            *error_out = std::string("close failed: ") + std::strerror(errno);
-        }
-        return false;
-    }
-    if (::rename(tmp_path.c_str(), path.c_str()) != 0) {
-        ::unlink(tmp_path.c_str());
-        if (error_out != nullptr) {
-            *error_out = std::string("rename failed: ") + std::strerror(errno);
-        }
-        return false;
-    }
-    return true;
+    return arong_study::WriteBytesAtomic(path, content, static_cast<unsigned int>(mode), error_out);
 }
 
-bool ReadFileToString(const std::filesystem::path &path, std::string *out, std::string *error_out = nullptr) {
-    std::ifstream in(path, std::ios::in | std::ios::binary);
-    if (!in) {
-        if (error_out != nullptr) {
-            *error_out = "Could not open file: " + path.string();
-        }
-        return false;
-    }
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    if (!in && !in.eof()) {
-        if (error_out != nullptr) {
-            *error_out = "Failed reading file: " + path.string();
-        }
-        return false;
-    }
-    *out = ss.str();
-    return true;
+constexpr std::size_t kMaxCtlFileBytes = 1024U * 1024U;
+constexpr std::size_t kMaxProcessStdoutBytes = 256U * 1024U;
+constexpr std::size_t kMaxPluginInstallFiles = 64U;
+constexpr std::size_t kMaxPluginInstallBytes = 4U * 1024U * 1024U;
+
+bool ReadFileToString(const std::filesystem::path &path, std::string *out, std::string *error_out = nullptr,
+                      std::size_t max_bytes = kMaxCtlFileBytes) {
+    return arong_study::ReadFileBounded(path, max_bytes, out, error_out);
 }
 
 bool CopyFileAtomic(const std::filesystem::path &src, const std::filesystem::path &dst,
@@ -333,109 +206,8 @@ std::optional<std::string> ParseSectionHeader(std::string_view line) {
     return std::nullopt;
 }
 
-std::optional<std::string> ReadIniValue(const std::filesystem::path &path, std::string_view wanted_section,
-                                        std::string_view wanted_key) {
-    std::string content;
-    if (!ReadFileToString(path, &content)) {
-        return std::nullopt;
-    }
-    bool in_section = false;
-    for (const std::string &line : SplitLines(content)) {
-        if (const auto section = ParseSectionHeader(line); section.has_value()) {
-            in_section = (*section == wanted_section);
-            continue;
-        }
-        if (!in_section) {
-            continue;
-        }
-        const std::string trimmed = Trim(line);
-        if (trimmed.empty() || trimmed.front() == '#') {
-            continue;
-        }
-        const std::size_t eq = trimmed.find('=');
-        if (eq == std::string::npos) {
-            continue;
-        }
-        if (Trim(std::string_view(trimmed).substr(0, eq)) == wanted_key) {
-            return Trim(std::string_view(trimmed).substr(eq + 1));
-        }
-    }
-    return std::nullopt;
-}
-
-bool SetIniValueAtomic(const std::filesystem::path &path, std::string_view wanted_section, std::string_view wanted_key,
-                       std::string_view wanted_value, std::string *error_out = nullptr) {
-    std::string existing;
-    const bool existed = ReadFileToString(path, &existing);
-    mode_t mode = S_IRUSR | S_IWUSR;
-    if (existed) {
-        struct stat st {};
-        if (::stat(path.c_str(), &st) == 0) {
-            mode = static_cast<mode_t>(st.st_mode & 0777);
-        }
-    }
-
-    const std::vector<std::string> lines = existed ? SplitLines(existing) : std::vector<std::string>{};
-    std::ostringstream out;
-    bool in_section = false;
-    bool found_section = false;
-    bool wrote_value = false;
-
-    auto emit_value = [&] {
-        if (!wrote_value) {
-            out << wanted_key << '=' << wanted_value << '\n';
-            wrote_value = true;
-        }
-    };
-
-    for (const std::string &line : lines) {
-        if (const auto section = ParseSectionHeader(line); section.has_value()) {
-            if (in_section) {
-                emit_value();
-            }
-            in_section = (*section == wanted_section);
-            if (in_section) {
-                found_section = true;
-            }
-            out << line << '\n';
-            continue;
-        }
-        if (in_section) {
-            const std::string trimmed = Trim(line);
-            const std::size_t eq = trimmed.find('=');
-            if (!trimmed.empty() && trimmed.front() != '#' && eq != std::string::npos &&
-                Trim(std::string_view(trimmed).substr(0, eq)) == wanted_key) {
-                emit_value();
-                continue;
-            }
-        }
-        out << line << '\n';
-    }
-
-    if (in_section) {
-        emit_value();
-    }
-    if (!found_section) {
-        if (!lines.empty()) {
-            out << '\n';
-        }
-        out << '[' << wanted_section << "]\n";
-        emit_value();
-    }
-
-    return WriteFileAtomic(path, out.str(), mode, error_out);
-}
-
 std::string ReadStartupLanguage(const std::filesystem::path &fcitx_config) {
-    const auto val = ReadIniValue(fcitx_config, "Behavior", "ActiveByDefault");
-    if (!val.has_value()) {
-        return "en";
-    }
-    const std::string lower = ToLower(*val);
-    if (lower == "true" || lower == "yes" || lower == "1" || lower == "on") {
-        return "cn";
-    }
-    return "en";
+    return arong_study::ReadFcitxActiveByDefault(fcitx_config) ? "cn" : "en";
 }
 
 struct ClassicUiInfo {
@@ -536,11 +308,6 @@ EnvironmentDInfo InspectEnvironmentD(const std::filesystem::path &cfg_root, bool
     }
     return info;
 }
-
-struct ImEntry {
-    std::string name;
-    std::string layout;
-};
 
 bool ProfileHasArongStudy(const std::filesystem::path &profile_path) {
     std::string content;
@@ -791,7 +558,11 @@ bool RunProcess(const std::vector<std::string> &argv, bool capture_stdout, std::
             if (n == 0) {
                 break;
             }
-            captured.append(buf.data(), static_cast<std::size_t>(n));
+            if (captured.size() < kMaxProcessStdoutBytes) {
+                const std::size_t keep =
+                    std::min(static_cast<std::size_t>(n), kMaxProcessStdoutBytes - captured.size());
+                captured.append(buf.data(), keep);
+            }
         }
         if (stdout_out != nullptr) {
             *stdout_out = std::move(captured);
@@ -815,298 +586,7 @@ bool RunProcess(const std::vector<std::string> &argv, bool capture_stdout, std::
 }
 
 bool AddonBinaryPresent() {
-    if (const char *env_override = std::getenv("ARONG_ADDON_SO_PATH");
-        env_override != nullptr && env_override[0] != '\0') {
-        std::error_code ec;
-        return std::filesystem::exists(env_override, ec);
-    }
-    static constexpr std::array<const char *, 4> kPaths = {
-        "/usr/lib/fcitx5/libarongstudy.so",
-        "/usr/lib64/fcitx5/libarongstudy.so",
-        "/usr/local/lib/fcitx5/libarongstudy.so",
-        "/usr/lib/x86_64-linux-gnu/fcitx5/libarongstudy.so",
-    };
-    std::error_code ec;
-    for (const char *path : kPaths) {
-        if (std::filesystem::exists(path, ec)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-BusPtr OpenUserBus() {
-    sd_bus *raw = nullptr;
-    if (sd_bus_open_user(&raw) < 0 || raw == nullptr) {
-        return nullptr;
-    }
-    return BusPtr(raw);
-}
-
-bool QueryArongStudyStatus(sd_bus *bus, nlohmann::json *json_out) {
-    if (bus == nullptr) {
-        return false;
-    }
-    BusError err;
-    sd_bus_message *raw_reply = nullptr;
-    const int r =
-        sd_bus_call_method(bus, kFcitxService, kArongPath, kArongIface, "GetStatus", &err.raw, &raw_reply, "");
-    MsgPtr reply(raw_reply);
-    if (r < 0 || !reply) {
-        return false;
-    }
-    const char *payload = nullptr;
-    if (sd_bus_message_read(reply.get(), "s", &payload) < 0 || payload == nullptr) {
-        return false;
-    }
-    auto parsed = nlohmann::json::parse(payload, nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_object()) {
-        return false;
-    }
-    *json_out = std::move(parsed);
-    return true;
-}
-
-bool CallArongStudyVoid(sd_bus *bus, const char *method, std::string *error_out = nullptr) {
-    if (bus == nullptr) {
-        if (error_out != nullptr) {
-            *error_out = "D-Bus user session is unavailable";
-        }
-        return false;
-    }
-    BusError err;
-    sd_bus_message *raw_reply = nullptr;
-    const int r = sd_bus_call_method(bus, kFcitxService, kArongPath, kArongIface, method, &err.raw, &raw_reply, "");
-    MsgPtr reply(raw_reply);
-    if (r < 0) {
-        if (error_out != nullptr) {
-            *error_out = err.Message().empty() ? std::strerror(-r) : err.Message();
-        }
-        return false;
-    }
-    return true;
-}
-
-bool CallArongStudyString(sd_bus *bus, const char *method, const std::string &arg, std::string *error_out = nullptr) {
-    if (bus == nullptr) {
-        if (error_out != nullptr) {
-            *error_out = "D-Bus user session is unavailable";
-        }
-        return false;
-    }
-    BusError err;
-    sd_bus_message *raw_reply = nullptr;
-    const int r =
-        sd_bus_call_method(bus, kFcitxService, kArongPath, kArongIface, method, &err.raw, &raw_reply, "s", arg.c_str());
-    MsgPtr reply(raw_reply);
-    if (r < 0) {
-        if (error_out != nullptr) {
-            *error_out = err.Message().empty() ? std::strerror(-r) : err.Message();
-        }
-        return false;
-    }
-    return true;
-}
-
-bool CallControllerVoid(sd_bus *bus, const char *method, std::string *error_out = nullptr) {
-    if (bus == nullptr) {
-        if (error_out != nullptr) {
-            *error_out = "D-Bus user session is unavailable";
-        }
-        return false;
-    }
-    BusError err;
-    sd_bus_message *raw_reply = nullptr;
-    const int r =
-        sd_bus_call_method(bus, kFcitxService, kControllerPath, kControllerIface, method, &err.raw, &raw_reply, "");
-    MsgPtr reply(raw_reply);
-    if (r < 0) {
-        if (error_out != nullptr) {
-            *error_out = err.Message().empty() ? std::strerror(-r) : err.Message();
-        }
-        return false;
-    }
-    return true;
-}
-
-bool CallControllerString(sd_bus *bus, const char *method, const std::string &arg, std::string *error_out = nullptr) {
-    if (bus == nullptr) {
-        if (error_out != nullptr) {
-            *error_out = "D-Bus user session is unavailable";
-        }
-        return false;
-    }
-    BusError err;
-    sd_bus_message *raw_reply = nullptr;
-    const int r = sd_bus_call_method(bus, kFcitxService, kControllerPath, kControllerIface, method, &err.raw,
-                                     &raw_reply, "s", arg.c_str());
-    MsgPtr reply(raw_reply);
-    if (r < 0) {
-        if (error_out != nullptr) {
-            *error_out = err.Message().empty() ? std::strerror(-r) : err.Message();
-        }
-        return false;
-    }
-    return true;
-}
-
-bool QueryControllerStateAndIm(sd_bus *bus, int *state_out, std::string *im_out) {
-    if (bus == nullptr) {
-        return false;
-    }
-    BusError err1;
-    sd_bus_message *raw_state = nullptr;
-    if (sd_bus_call_method(bus, kFcitxService, kControllerPath, kControllerIface, "State", &err1.raw, &raw_state, "") <
-            0 ||
-        raw_state == nullptr) {
-        return false;
-    }
-    MsgPtr state_reply(raw_state);
-    int32_t state_val = 0;
-    if (sd_bus_message_read(state_reply.get(), "i", &state_val) < 0) {
-        return false;
-    }
-
-    BusError err2;
-    sd_bus_message *raw_im = nullptr;
-    std::string im_val;
-    if (sd_bus_call_method(bus, kFcitxService, kControllerPath, kControllerIface, "CurrentInputMethod", &err2.raw,
-                           &raw_im, "") >= 0 &&
-        raw_im != nullptr) {
-        MsgPtr im_reply(raw_im);
-        const char *im_cstr = nullptr;
-        if (sd_bus_message_read(im_reply.get(), "s", &im_cstr) >= 0 && im_cstr != nullptr) {
-            im_val = im_cstr;
-        }
-    }
-
-    if (state_out != nullptr) {
-        *state_out = static_cast<int>(state_val);
-    }
-    if (im_out != nullptr) {
-        *im_out = std::move(im_val);
-    }
-    return true;
-}
-
-bool QueryControllerGroupInfo(sd_bus *bus, std::string *group_out, std::string *default_layout_out,
-                              std::vector<ImEntry> *items_out) {
-    if (bus == nullptr) {
-        return false;
-    }
-    BusError err1;
-    sd_bus_message *raw_group = nullptr;
-    if (sd_bus_call_method(bus, kFcitxService, kControllerPath, kControllerIface, "CurrentInputMethodGroup", &err1.raw,
-                           &raw_group, "") < 0 ||
-        raw_group == nullptr) {
-        return false;
-    }
-    MsgPtr group_reply(raw_group);
-    const char *group_cstr = nullptr;
-    if (sd_bus_message_read(group_reply.get(), "s", &group_cstr) < 0 || group_cstr == nullptr) {
-        return false;
-    }
-    const std::string group_name(group_cstr);
-
-    BusError err2;
-    sd_bus_message *raw_info = nullptr;
-    if (sd_bus_call_method(bus, kFcitxService, kControllerPath, kControllerIface, "InputMethodGroupInfo", &err2.raw,
-                           &raw_info, "s", group_name.c_str()) < 0 ||
-        raw_info == nullptr) {
-        return false;
-    }
-    MsgPtr info_reply(raw_info);
-
-    const char *layout_cstr = nullptr;
-    if (sd_bus_message_read(info_reply.get(), "s", &layout_cstr) < 0 || layout_cstr == nullptr) {
-        return false;
-    }
-    std::string layout(layout_cstr);
-
-    if (sd_bus_message_enter_container(info_reply.get(), 'a', "(ss)") < 0) {
-        return false;
-    }
-    std::vector<ImEntry> items;
-    for (;;) {
-        const char *im_name = nullptr;
-        const char *im_layout = nullptr;
-        const int r = sd_bus_message_read(info_reply.get(), "(ss)", &im_name, &im_layout);
-        if (r < 0) {
-            return false;
-        }
-        if (r == 0) {
-            break;
-        }
-        items.push_back(ImEntry{im_name != nullptr ? im_name : "", im_layout != nullptr ? im_layout : ""});
-    }
-    if (sd_bus_message_exit_container(info_reply.get()) < 0) {
-        return false;
-    }
-
-    if (group_out != nullptr) {
-        *group_out = group_name;
-    }
-    if (default_layout_out != nullptr) {
-        *default_layout_out = std::move(layout);
-    }
-    if (items_out != nullptr) {
-        *items_out = std::move(items);
-    }
-    return true;
-}
-
-bool SetControllerGroupInfo(sd_bus *bus, const std::string &group, const std::string &default_layout,
-                            const std::vector<ImEntry> &items, std::string *error_out = nullptr) {
-    if (bus == nullptr) {
-        if (error_out != nullptr) {
-            *error_out = "D-Bus user session is unavailable";
-        }
-        return false;
-    }
-    sd_bus_message *raw_call = nullptr;
-    if (sd_bus_message_new_method_call(bus, &raw_call, kFcitxService, kControllerPath, kControllerIface,
-                                       "SetInputMethodGroupInfo") < 0 ||
-        raw_call == nullptr) {
-        if (error_out != nullptr) {
-            *error_out = "Failed to allocate SetInputMethodGroupInfo message";
-        }
-        return false;
-    }
-    MsgPtr call(raw_call);
-
-    if (sd_bus_message_append(call.get(), "ss", group.c_str(), default_layout.c_str()) < 0 ||
-        sd_bus_message_open_container(call.get(), 'a', "(ss)") < 0) {
-        if (error_out != nullptr) {
-            *error_out = "Failed to encode group header";
-        }
-        return false;
-    }
-    for (const ImEntry &item : items) {
-        if (sd_bus_message_append(call.get(), "(ss)", item.name.c_str(), item.layout.c_str()) < 0) {
-            if (error_out != nullptr) {
-                *error_out = "Failed to encode input method entry";
-            }
-            return false;
-        }
-    }
-    if (sd_bus_message_close_container(call.get()) < 0) {
-        if (error_out != nullptr) {
-            *error_out = "Failed to close group entry array";
-        }
-        return false;
-    }
-
-    BusError err;
-    sd_bus_message *raw_reply = nullptr;
-    const int r = sd_bus_call(bus, call.get(), 0, &err.raw, &raw_reply);
-    MsgPtr reply(raw_reply);
-    if (r < 0) {
-        if (error_out != nullptr) {
-            *error_out = err.Message().empty() ? std::strerror(-r) : err.Message();
-        }
-        return false;
-    }
-    return true;
+    return arong_study::FindExistingAddonLibrary().has_value();
 }
 
 bool IsArongStudyConfigured(sd_bus *bus, const std::filesystem::path &fcitx_profile) {
@@ -1118,13 +598,8 @@ bool IsArongStudyConfigured(sd_bus *bus, const std::filesystem::path &fcitx_prof
 }
 
 nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann::json *signal_payload,
-                               std::optional<bool> *last_active_cache = nullptr) {
-    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
-    const arong_study::Config cfg = arong_study::LoadConfig(cfg_path);
-    const auto fcitx_cfg = ResolveFcitxConfigPath(opts);
-    const auto fcitx_profile = ResolveFcitxProfilePath(opts);
-    const std::string startup_lang = ReadStartupLanguage(fcitx_cfg);
-
+                               std::optional<bool> *last_active_cache = nullptr,
+                               std::optional<bool> *configured_cache = nullptr) {
     nlohmann::json engine_json;
     bool have_arong_dbus = false;
     if (signal_payload != nullptr && signal_payload->is_object()) {
@@ -1132,6 +607,24 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
         have_arong_dbus = true;
     } else if (bus != nullptr && QueryArongStudyStatus(bus, &engine_json)) {
         have_arong_dbus = true;
+    }
+
+    // Fast path: when a live engine D-Bus payload already provides all fields, avoid disk reads.
+    const bool payload_complete = have_arong_dbus && engine_json.contains("output_mode") &&
+                                  engine_json.contains("sentence_translation") &&
+                                  engine_json.contains("translation_state") && engine_json.contains("prompt_preset") &&
+                                  engine_json.contains("prompt_is_custom") && engine_json.contains("cet_gloss") &&
+                                  engine_json.contains("schema") && engine_json.contains("shuangpin_schema") &&
+                                  engine_json.contains("fuzzy_pinyin") && engine_json.contains("api_configured") &&
+                                  engine_json.contains("api_provider") && engine_json.contains("api_target_host") &&
+                                  engine_json.contains("api_is_local") && engine_json.contains("startup_language");
+
+    arong_study::Config cfg;
+    std::string startup_lang = "en";
+    const auto fcitx_profile = ResolveFcitxProfilePath(opts);
+    if (!payload_complete) {
+        cfg = arong_study::LoadConfig(arong_study::DefaultConfigPath(opts.config_root));
+        startup_lang = ReadStartupLanguage(ResolveFcitxConfigPath(opts));
     }
 
     bool fcitx_running = have_arong_dbus;
@@ -1143,7 +636,19 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
     if (have_arong_dbus) {
         active = engine_json.value("active", false);
         im_name = engine_json.value("im", std::string{});
-        configured = IsArongStudyConfigured(bus, fcitx_profile) || active;
+        if (active) {
+            configured = true;
+            if (configured_cache != nullptr) {
+                *configured_cache = true;
+            }
+        } else if (configured_cache != nullptr && configured_cache->has_value()) {
+            configured = **configured_cache;
+        } else {
+            configured = IsArongStudyConfigured(bus, fcitx_profile);
+            if (configured_cache != nullptr) {
+                *configured_cache = configured;
+            }
+        }
         if (last_active_cache != nullptr) {
             *last_active_cache = active;
         }
@@ -1152,6 +657,9 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
         if (QueryControllerStateAndIm(bus, &state, &im_name)) {
             fcitx_running = true;
             configured = IsArongStudyConfigured(bus, fcitx_profile);
+            if (configured_cache != nullptr) {
+                *configured_cache = configured;
+            }
             if (state == 0 && last_active_cache != nullptr && last_active_cache->has_value()) {
                 // Prevent Wayland bar-click focus loss from flickering cn -> en -> cn.
                 active = **last_active_cache;
@@ -1178,6 +686,9 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
         have_arong_dbus ? engine_json.value("translation_state", std::string("idle")) : std::string("idle");
     const std::string prompt_preset =
         have_arong_dbus ? engine_json.value("prompt_preset", cfg.prompt_id) : cfg.prompt_id;
+    const bool prompt_is_custom =
+        have_arong_dbus ? engine_json.value("prompt_is_custom", !arong_study::prompts::IsBuiltinPromptId(prompt_preset))
+                        : !arong_study::prompts::IsBuiltinPromptId(prompt_preset);
     const bool cet_gloss =
         have_arong_dbus ? engine_json.value("cet_gloss", cfg.sentence_vocabulary) : cfg.sentence_vocabulary;
     const std::string schema = have_arong_dbus ? engine_json.value("schema", cfg.schema) : cfg.schema;
@@ -1187,6 +698,16 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
     const bool api_configured = have_arong_dbus
                                     ? engine_json.value("api_configured", arong_study::IsUsableApiConfig(cfg))
                                     : arong_study::IsUsableApiConfig(cfg);
+    std::string fallback_host;
+    (void)arong_study::openai_url::ParseHttpHost(cfg.endpoint, fallback_host);
+    const std::string api_provider = have_arong_dbus ? engine_json.value("api_provider", cfg.provider) : cfg.provider;
+    const std::string api_target_host =
+        have_arong_dbus ? engine_json.value("api_target_host", fallback_host) : fallback_host;
+    const bool api_is_local =
+        have_arong_dbus ? engine_json.value("api_is_local", arong_study::openai_url::IsDirectLocalUrl(cfg.endpoint))
+                        : arong_study::openai_url::IsDirectLocalUrl(cfg.endpoint);
+    const std::string resolved_startup =
+        have_arong_dbus ? engine_json.value("startup_language", startup_lang) : startup_lang;
 
     bool ready = false;
     std::string message;
@@ -1203,10 +724,7 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
 
     std::string label = "--";
     if (ready) {
-        if (have_arong_dbus && engine_json.contains("label") && engine_json["label"].is_string() &&
-            !engine_json["label"].get<std::string>().empty()) {
-            label = engine_json["label"].get<std::string>();
-        } else if (!active) {
+        if (!active) {
             label = "en";
         } else if (translation_state == "pending") {
             label = "译…";
@@ -1222,20 +740,17 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
     }
 
     std::string tooltip;
-    if (have_arong_dbus && engine_json.contains("tooltip") && engine_json["tooltip"].is_string()) {
-        tooltip = engine_json["tooltip"].get<std::string>();
-    }
-    if (tooltip.empty()) {
-        if (!ready) {
-            tooltip = "Arong Study IME: " + message;
-        } else if (!active) {
-            tooltip = "Arong Study IME: English | Preset: " + prompt_preset;
-        } else if (sentence_translation) {
-            tooltip = std::string("Arong Study IME: ") + (output_mode == "en" ? "EN translation" : "CN output") +
-                      " | Preset: " + prompt_preset + " | CET-4/6: " + (cet_gloss ? "ON" : "OFF");
-        } else {
-            tooltip = "Arong Study IME: Chinese | CET-4/6: " + std::string(cet_gloss ? "ON" : "OFF");
-        }
+    if (!ready) {
+        tooltip = "Arong Study IME: " + message;
+    } else if (!active) {
+        tooltip = "Arong Study IME: English | Preset: " + prompt_preset;
+    } else if (sentence_translation && !api_configured) {
+        tooltip = "Arong Study IME: API unconfigured (Chinese pinyin fallback)";
+    } else if (sentence_translation) {
+        tooltip = std::string("Arong Study IME: ") + (output_mode == "en" ? "EN translation" : "CN output") +
+                  " | Preset: " + prompt_preset + " | CET-4/6: " + (cet_gloss ? "ON" : "OFF");
+    } else {
+        tooltip = "Arong Study IME: Chinese | CET-4/6: " + std::string(cet_gloss ? "ON" : "OFF");
     }
 
     nlohmann::json out;
@@ -1247,12 +762,17 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
     out["sentence_translation"] = sentence_translation;
     out["translation_state"] = translation_state;
     out["prompt_preset"] = prompt_preset;
+    out["prompt_is_custom"] = prompt_is_custom;
     out["cet_gloss"] = cet_gloss;
     out["schema"] = schema;
     out["shuangpin_schema"] = shuangpin_schema;
     out["fuzzy_pinyin"] = fuzzy_pinyin;
     out["api_configured"] = api_configured;
-    out["startupLanguage"] = startup_lang;
+    out["api_provider"] = api_provider;
+    out["api_target_host"] = api_target_host;
+    out["api_is_local"] = api_is_local;
+    out["startup_language"] = resolved_startup;
+    out["startupLanguage"] = resolved_startup;
     out["label"] = label;
     out["tooltip"] = tooltip;
     out["message"] = message;
@@ -1312,7 +832,9 @@ struct WatchContext {
     bool waybar = false;
     bool arong_signal_seen = false;
     bool fcitx_running = false;
+    bool pending_post_start_probe = false;
     std::optional<bool> last_active;
+    std::optional<bool> configured_cache;
     std::string last_emitted;
 };
 
@@ -1331,7 +853,9 @@ int OnArongStateChanged(sd_bus_message *msg, void *userdata, sd_bus_error * /*re
     }
     ctx->arong_signal_seen = true;
     ctx->fcitx_running = true;
-    const nlohmann::json status = BuildStatusJson(*ctx->opts, ctx->bus, &parsed, &ctx->last_active);
+    ctx->pending_post_start_probe = false;
+    const nlohmann::json status =
+        BuildStatusJson(*ctx->opts, ctx->bus, &parsed, &ctx->last_active, &ctx->configured_cache);
     EmitStatusLine(status, ctx->waybar, &ctx->last_emitted);
     return 0;
 }
@@ -1347,21 +871,27 @@ int OnNameOwnerChanged(sd_bus_message *msg, void *userdata, sd_bus_error * /*ret
     if (sd_bus_message_read(msg, "sss", &name, &old_owner, &new_owner) < 0 || name == nullptr) {
         return 0;
     }
-    if (std::string_view(name) != kFcitxService) {
+    if (std::string_view(name) != contract::kFcitxService) {
         return 0;
     }
     const bool has_owner = (new_owner != nullptr && new_owner[0] != '\0');
     ctx->fcitx_running = has_owner;
+    ctx->configured_cache.reset();
     if (!has_owner) {
         ctx->arong_signal_seen = false;
+        ctx->pending_post_start_probe = false;
     }
     nlohmann::json engine_status;
     const bool got_arong = has_owner && QueryArongStudyStatus(ctx->bus, &engine_status);
     if (got_arong) {
         ctx->arong_signal_seen = true;
+        ctx->pending_post_start_probe = false;
+    } else if (has_owner) {
+        // Schedule a single post-startup probe in case addon D-Bus registration completes right after name acquisition.
+        ctx->pending_post_start_probe = true;
     }
-    const nlohmann::json status =
-        BuildStatusJson(*ctx->opts, ctx->bus, got_arong ? &engine_status : nullptr, &ctx->last_active);
+    const nlohmann::json status = BuildStatusJson(*ctx->opts, ctx->bus, got_arong ? &engine_status : nullptr,
+                                                  &ctx->last_active, &ctx->configured_cache);
     EmitStatusLine(status, ctx->waybar, &ctx->last_emitted);
     return 0;
 }
@@ -1392,113 +922,124 @@ int RunWatchCommand(const Options &opts) {
 
     auto clear_signal_fd = [&] { g_signal_pipe_write_fd = -1; };
 
-    BusPtr bus = OpenUserBus();
     WatchContext ctx;
     ctx.opts = &opts;
-    ctx.bus = bus.get();
     ctx.waybar = opts.waybar;
+    int reconnect_backoff_ms = 1000;
 
-    if (!bus) {
-        const nlohmann::json offline = BuildStatusJson(opts, nullptr, nullptr, &ctx.last_active);
-        EmitStatusLine(offline, opts.waybar, &ctx.last_emitted);
-        while (!g_stop_requested) {
+    while (!g_stop_requested) {
+        BusPtr bus = OpenUserBus();
+        if (!bus) {
+            ctx.bus = nullptr;
+            ctx.fcitx_running = false;
+            ctx.arong_signal_seen = false;
+            ctx.pending_post_start_probe = false;
+            const nlohmann::json offline = BuildStatusJson(opts, nullptr, nullptr, &ctx.last_active);
+            EmitStatusLine(offline, opts.waybar, &ctx.last_emitted);
+
             pollfd pfd{};
             pfd.fd = sig_read.fd;
             pfd.events = POLLIN;
-            const int pr = ::poll(&pfd, 1, -1);
+            const int pr = ::poll(&pfd, 1, reconnect_backoff_ms);
             if (pr < 0 && errno != EINTR) {
                 break;
             }
+            reconnect_backoff_ms = std::min(reconnect_backoff_ms * 2, 30000);
+            continue;
         }
-        clear_signal_fd();
-        return 0;
-    }
 
-    sd_bus_slot *raw_state_slot = nullptr;
-    sd_bus_match_signal(bus.get(), &raw_state_slot, kFcitxService, kArongPath, kArongIface, "StateChanged",
-                        OnArongStateChanged, &ctx);
-    SlotPtr state_slot(raw_state_slot);
+        reconnect_backoff_ms = 1000;
+        ctx.bus = bus.get();
+        ctx.pending_post_start_probe = false;
+        ctx.configured_cache.reset();
 
-    sd_bus_slot *raw_owner_slot = nullptr;
-    sd_bus_match_signal(bus.get(), &raw_owner_slot, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                        "org.freedesktop.DBus", "NameOwnerChanged", OnNameOwnerChanged, &ctx);
-    SlotPtr owner_slot(raw_owner_slot);
+        sd_bus_slot *raw_state_slot = nullptr;
+        sd_bus_match_signal(bus.get(), &raw_state_slot, contract::kFcitxService, contract::kArongPath,
+                            contract::kArongIface, "StateChanged", OnArongStateChanged, &ctx);
+        SlotPtr state_slot(raw_state_slot);
 
-    nlohmann::json initial_engine;
-    const bool got_arong = QueryArongStudyStatus(bus.get(), &initial_engine);
-    ctx.arong_signal_seen = got_arong;
-    const nlohmann::json initial_status =
-        BuildStatusJson(opts, bus.get(), got_arong ? &initial_engine : nullptr, &ctx.last_active);
-    ctx.fcitx_running = initial_status.value("fcitxRunning", false);
-    EmitStatusLine(initial_status, opts.waybar, &ctx.last_emitted);
+        sd_bus_slot *raw_owner_slot = nullptr;
+        sd_bus_match_signal(bus.get(), &raw_owner_slot, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                            "org.freedesktop.DBus", "NameOwnerChanged", OnNameOwnerChanged, &ctx);
+        SlotPtr owner_slot(raw_owner_slot);
 
-    while (!g_stop_requested) {
-        for (;;) {
-            const int r = sd_bus_process(bus.get(), nullptr);
-            if (r < 0) {
-                clear_signal_fd();
-                return 0;
+        nlohmann::json initial_engine;
+        const bool got_arong = QueryArongStudyStatus(bus.get(), &initial_engine);
+        ctx.arong_signal_seen = got_arong;
+        const nlohmann::json initial_status = BuildStatusJson(opts, bus.get(), got_arong ? &initial_engine : nullptr,
+                                                              &ctx.last_active, &ctx.configured_cache);
+        ctx.fcitx_running = initial_status.value("fcitxRunning", false);
+        EmitStatusLine(initial_status, opts.waybar, &ctx.last_emitted);
+
+        while (!g_stop_requested) {
+            bool bus_lost = false;
+            for (;;) {
+                const int r = sd_bus_process(bus.get(), nullptr);
+                if (r < 0) {
+                    bus_lost = true;
+                    break;
+                }
+                if (r == 0) {
+                    break;
+                }
             }
-            if (r == 0) {
+            if (bus_lost || g_stop_requested) {
                 break;
             }
-        }
-        if (g_stop_requested) {
-            break;
-        }
 
-        const int bus_fd = sd_bus_get_fd(bus.get());
-        const int bus_events = sd_bus_get_events(bus.get());
-        if (bus_fd < 0 || bus_events < 0) {
-            break;
-        }
-
-        int timeout_ms = -1;
-        uint64_t bus_timeout_us = std::numeric_limits<uint64_t>::max();
-        if (sd_bus_get_timeout(bus.get(), &bus_timeout_us) >= 0 &&
-            bus_timeout_us != std::numeric_limits<uint64_t>::max()) {
-            struct timespec ts {};
-            if (::clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-                const uint64_t now_us =
-                    static_cast<uint64_t>(ts.tv_sec) * 1000000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
-                const uint64_t delta_ms =
-                    (bus_timeout_us > now_us) ? ((bus_timeout_us - now_us + 999ULL) / 1000ULL) : 0ULL;
-                timeout_ms = static_cast<int>(
-                    std::min<uint64_t>(delta_ms, static_cast<uint64_t>(std::numeric_limits<int>::max())));
+            const int bus_fd = sd_bus_get_fd(bus.get());
+            const int bus_events = sd_bus_get_events(bus.get());
+            if (bus_fd < 0 || bus_events < 0) {
+                break;
             }
-        }
 
-        // Only use a gentle fallback refresh while Fcitx5 is running without ArongStudy1 loaded yet.
-        // Once ArongStudy1 is registered (the default with OnDemand=False), timeout_ms remains -1 (0% CPU).
-        if (ctx.fcitx_running && !ctx.arong_signal_seen) {
-            if (timeout_ms < 0 || timeout_ms > 2000) {
-                timeout_ms = 2000;
+            int timeout_ms = -1;
+            uint64_t bus_timeout_us = std::numeric_limits<uint64_t>::max();
+            if (sd_bus_get_timeout(bus.get(), &bus_timeout_us) >= 0 &&
+                bus_timeout_us != std::numeric_limits<uint64_t>::max()) {
+                struct timespec ts {};
+                if (::clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+                    const uint64_t now_us =
+                        static_cast<uint64_t>(ts.tv_sec) * 1000000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
+                    const uint64_t delta_ms =
+                        (bus_timeout_us > now_us) ? ((bus_timeout_us - now_us + 999ULL) / 1000ULL) : 0ULL;
+                    timeout_ms = static_cast<int>(
+                        std::min<uint64_t>(delta_ms, static_cast<uint64_t>(std::numeric_limits<int>::max())));
+                }
             }
-        }
 
-        std::array<pollfd, 2> pfds{};
-        pfds[0].fd = bus_fd;
-        pfds[0].events = static_cast<short>(bus_events);
-        pfds[1].fd = sig_read.fd;
-        pfds[1].events = POLLIN;
+            // Strictly event-driven (timeout_ms == -1) once steady; at most one delayed probe after Fcitx5 startup.
+            if (ctx.pending_post_start_probe && !ctx.arong_signal_seen) {
+                if (timeout_ms < 0 || timeout_ms > 1000) {
+                    timeout_ms = 1000;
+                }
+            }
 
-        const int pr = ::poll(pfds.data(), pfds.size(), timeout_ms);
-        if (pr < 0) {
-            if (errno == EINTR) {
-                continue;
+            std::array<pollfd, 2> pfds{};
+            pfds[0].fd = bus_fd;
+            pfds[0].events = static_cast<short>(bus_events);
+            pfds[1].fd = sig_read.fd;
+            pfds[1].events = POLLIN;
+
+            const int pr = ::poll(pfds.data(), pfds.size(), timeout_ms);
+            if (pr < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
             }
-            break;
-        }
-        if (pr == 0 && ctx.fcitx_running && !ctx.arong_signal_seen) {
-            nlohmann::json probe_engine;
-            const bool found = QueryArongStudyStatus(bus.get(), &probe_engine);
-            if (found) {
-                ctx.arong_signal_seen = true;
+            if (pr == 0 && ctx.pending_post_start_probe && !ctx.arong_signal_seen) {
+                ctx.pending_post_start_probe = false;
+                nlohmann::json probe_engine;
+                const bool found = QueryArongStudyStatus(bus.get(), &probe_engine);
+                if (found) {
+                    ctx.arong_signal_seen = true;
+                }
+                const nlohmann::json next = BuildStatusJson(opts, bus.get(), found ? &probe_engine : nullptr,
+                                                            &ctx.last_active, &ctx.configured_cache);
+                ctx.fcitx_running = next.value("fcitxRunning", false);
+                EmitStatusLine(next, opts.waybar, &ctx.last_emitted);
             }
-            const nlohmann::json next =
-                BuildStatusJson(opts, bus.get(), found ? &probe_engine : nullptr, &ctx.last_active);
-            ctx.fcitx_running = next.value("fcitxRunning", false);
-            EmitStatusLine(next, opts.waybar, &ctx.last_emitted);
         }
     }
 
@@ -1572,7 +1113,7 @@ bool InstallPackagedPlugin(const std::filesystem::path &source, const std::files
             return false;
         }
         const auto data = nlohmann::json::parse(manifest, nullptr, false);
-        return data.is_object() && data.contains("id") && data["id"] == kPluginId;
+        return data.is_object() && data.contains("id") && data["id"] == contract::kPluginId;
     };
     try {
         if (!is_arong_plugin(source) || std::filesystem::is_symlink(target)) {
@@ -1598,8 +1139,46 @@ bool InstallPackagedPlugin(const std::filesystem::path &source, const std::files
         const auto next = staging / "next";
         const auto previous = staging / "previous";
         std::error_code cleanup;
-        for (const auto *path : {"manifest.json", "BarWidget.qml", "Panel.qml", "scripts/setup"}) {
-            if (!CopyFileAtomic(source / path, next / path, error)) {
+
+        std::filesystem::create_directories(next);
+        std::size_t copied_files = 0;
+        std::size_t copied_bytes = 0;
+        for (std::filesystem::recursive_directory_iterator it(source), end; it != end; ++it) {
+            if (it->path().filename() == ".git") {
+                it.disable_recursion_pending();
+                continue;
+            }
+            if (it->is_symlink()) {
+                *error = "Symlink not allowed in plugin source: " + it->path().string();
+                std::filesystem::remove_all(staging, cleanup);
+                return false;
+            }
+            const auto rel = std::filesystem::relative(it->path(), source);
+            if (rel.empty() || rel.is_absolute() || *rel.begin() == "..") {
+                *error = "Unsafe relative path in plugin source: " + it->path().string();
+                std::filesystem::remove_all(staging, cleanup);
+                return false;
+            }
+            if (it->is_directory()) {
+                std::filesystem::create_directories(next / rel);
+                continue;
+            }
+            if (!it->is_regular_file()) {
+                continue;
+            }
+            if (++copied_files > kMaxPluginInstallFiles) {
+                *error = "Plugin source exceeds maximum file count limit";
+                std::filesystem::remove_all(staging, cleanup);
+                return false;
+            }
+            const auto sz = it->file_size();
+            if (sz > kMaxPluginInstallBytes || copied_bytes > kMaxPluginInstallBytes - static_cast<std::size_t>(sz)) {
+                *error = "Plugin source exceeds maximum total byte limit";
+                std::filesystem::remove_all(staging, cleanup);
+                return false;
+            }
+            copied_bytes += static_cast<std::size_t>(sz);
+            if (!CopyFileAtomic(it->path(), next / rel, error)) {
                 std::filesystem::remove_all(staging, cleanup);
                 return false;
             }
@@ -1640,7 +1219,7 @@ int RunEnableCommand(const Options &opts) {
     const auto state_dir = arong_study::DefaultStateDir(opts.state_root);
     const auto arong_cfg = arong_study::DefaultConfigPath(opts.config_root);
     const auto plugin_dir = ResolvePluginDir(opts);
-    const auto plugin_target = ResolveConfigRoot(opts) / "omarchy" / "plugins" / kPluginId;
+    const auto plugin_target = ResolveConfigRoot(opts) / "omarchy" / "plugins" / contract::kPluginId;
 
     std::error_code ec;
     const bool has_omarchy = !opts.no_plugin && CommandExistsOnPath("omarchy");
@@ -1762,8 +1341,8 @@ int RunEnableCommand(const Options &opts) {
                 return 2;
             }
             if (RunProcess({"omarchy-shell", "shell", "rescanPlugins"}, false, nullptr, &exit_code) &&
-                RunProcess({"omarchy", "plugin", "enable", kPluginId}, false, nullptr, &exit_code)) {
-                std::cout << "Registered and enabled Omarchy 4 bar plugin (" << kPluginId << ").\n";
+                RunProcess({"omarchy", "plugin", "enable", contract::kPluginId}, false, nullptr, &exit_code)) {
+                std::cout << "Registered and enabled Omarchy 4 bar plugin (" << contract::kPluginId << ").\n";
             } else {
                 std::cerr << "Input method enabled and plugin files installed; shell activation failed (" << exit_code
                           << "). Retry arong-studyctl --enable from Omarchy.\n";
@@ -1789,7 +1368,7 @@ int RunDisableCommand(const Options &opts) {
 
     if (opts.dry_run) {
         if (has_omarchy) {
-            std::cout << "[dry-run] Would run: omarchy plugin disable " << kPluginId << '\n';
+            std::cout << "[dry-run] Would run: omarchy plugin disable " << contract::kPluginId << '\n';
         }
         std::cout << "[dry-run] Would remove 'arongstudy' from active Fcitx5 group (preserving backups & config)\n";
         return 0;
@@ -1797,9 +1376,9 @@ int RunDisableCommand(const Options &opts) {
 
     if (has_omarchy) {
         int exit_code = 0;
-        const std::vector<std::string> cmd = {"omarchy", "plugin", "disable", kPluginId};
+        const std::vector<std::string> cmd = {"omarchy", "plugin", "disable", contract::kPluginId};
         if (RunProcess(cmd, false, nullptr, &exit_code)) {
-            std::cout << "Disabled Omarchy plugin " << kPluginId << ".\n";
+            std::cout << "Disabled Omarchy plugin " << contract::kPluginId << ".\n";
         }
     }
 
@@ -2070,13 +1649,14 @@ int RunSetStartupCommand(const Options &opts) {
         std::cerr << "arong-studyctl: backup failed: " << err << '\n';
         return 1;
     }
-    if (!SetIniValueAtomic(fcitx_cfg, "Behavior", "ActiveByDefault", lang == "cn" ? "True" : "False", &err)) {
+    if (!arong_study::SetFcitxActiveByDefault(fcitx_cfg, lang == "cn", &err)) {
         std::cerr << "arong-studyctl: failed saving ActiveByDefault: " << err << '\n';
         return 1;
     }
     BusPtr bus = OpenUserBus();
     if (bus && opts.config_root.empty()) {
         CallControllerVoid(bus.get(), "ReloadConfig");
+        CallArongStudyVoid(bus.get(), "ReloadConfig");
     }
     return 0;
 }
@@ -2160,12 +1740,14 @@ int RunSetSchemaCommand(const Options &opts) {
     } else if (raw.rfind("shuangpin:", 0) == 0) {
         schema = "shuangpin";
         sp_layout = raw.substr(std::string_view("shuangpin:").size());
-        static constexpr std::array<std::string_view, 8> kLayouts = {
-            "xiaohe", "ziranma", "microsoft", "sogou", "ziguang", "zhinengabc", "guobiao", "pinyinjiajia",
+        static constexpr std::array<std::string_view, 9> kLayouts = {
+            "xiaohe",     "ziranma",         "microsoft", "sogou",        "ziguang",
+            "zhinengabc", "zhongwenzhixing", "guobiao",   "pinyinjiajia",
         };
         if (std::find(kLayouts.begin(), kLayouts.end(), sp_layout) == kLayouts.end()) {
             std::cerr << "arong-studyctl: unsupported shuangpin layout '" << sp_layout
-                      << "'. Expected xiaohe|ziranma|microsoft|sogou|ziguang|zhinengabc|guobiao|pinyinjiajia.\n";
+                      << "'. Expected xiaohe|ziranma|microsoft|sogou|ziguang|zhinengabc|zhongwenzhixing|guobiao|"
+                         "pinyinjiajia.\n";
             return 2;
         }
     } else {
@@ -2373,8 +1955,9 @@ int RunConfigWizardCommand(const Options &opts) {
 
     const std::string raw_endpoint = PromptLine("OpenAI-compatible Base URL", cfg.endpoint);
     const std::string norm_endpoint = arong_study::openai_url::NormalizeBaseUrl(raw_endpoint);
-    if (!arong_study::openai_url::IsHttpOrHttpsUrl(norm_endpoint)) {
-        std::cerr << "Error: Base URL must be a valid http:// or https:// URL without embedded credentials.\n";
+    if (!arong_study::openai_url::IsAllowedEndpointUrl(norm_endpoint)) {
+        std::cerr << "Error: Base URL must use https:// for public remote hosts (http:// is allowed only for "
+                     "local/LAN/Tailscale).\n";
         return 1;
     }
     cfg.endpoint = norm_endpoint;
@@ -2386,7 +1969,10 @@ int RunConfigWizardCommand(const Options &opts) {
 
     const std::string fetch_ans = ToLower(PromptLine("Fetch available models from /models now? (Y/n)", "y"));
     if (fetch_ans != "n" && fetch_ans != "no" && fetch_ans != "off" && fetch_ans != "0") {
-        std::cout << "Fetching models from " << arong_study::openai_url::ModelsEndpoint(cfg.endpoint) << "...\n";
+        std::cout << "Fetching models from "
+                  << arong_study::openai_url::StripQueryForDisplay(
+                         arong_study::openai_url::ModelsEndpoint(cfg.endpoint))
+                  << "...\n";
         const arong_study::ModelListResult fetched = arong_study::FetchModels(cfg);
         if (fetched.ok) {
             constexpr std::size_t kMaxShown = 40;
@@ -2686,8 +2272,8 @@ int RunDoctorCommand(const Options &opts) {
     }
 
     // 3. Addon shared object & group registration
-    if (AddonBinaryPresent()) {
-        ok("Addon binary", "libarongstudy.so found");
+    if (const auto addon_path = arong_study::FindExistingAddonLibrary(); addon_path.has_value()) {
+        ok("Addon binary", addon_path->string());
     } else {
         fail("Addon binary", "libarongstudy.so not found in standard Fcitx5 addon directories");
     }
@@ -2824,9 +2410,17 @@ int RunDoctorCommand(const Options &opts) {
         }
         const arong_study::Config cfg = arong_study::LoadConfig(arong_cfg_path);
         const std::string endpoint = arong_study::openai_url::ChatCompletionsEndpoint(cfg.endpoint);
-        if (arong_study::IsUsableApiConfig(cfg)) {
-            ok("Translation API",
-               "configured (" + arong_study::openai_url::StripQueryForDisplay(endpoint) + ", model=" + cfg.model + ")");
+        if (arong_study::openai_url::IsHttpOrHttpsUrl(endpoint) &&
+            !arong_study::openai_url::IsAllowedEndpointUrl(endpoint)) {
+            fail("Translation API", "public remote endpoint uses plaintext http:// (" +
+                                        arong_study::openai_url::StripQueryForDisplay(endpoint) +
+                                        "); switch to https://");
+        } else if (arong_study::IsUsableApiConfig(cfg)) {
+            ok("Translation API", "configured (" + arong_study::openai_url::StripQueryForDisplay(endpoint) +
+                                      ", model=" + cfg.model +
+                                      ", enabled=" + std::string(cfg.sentence_translation ? "true" : "false") + ")");
+        } else if (!cfg.sentence_translation) {
+            ok("Translation API", "sentence translation disabled (local-only mode)");
         } else {
             warn("Translation API",
                  "endpoint/model/key incomplete for sentence translation (run 'arong-studyctl --config')");
@@ -2860,7 +2454,7 @@ int RunDoctorCommand(const Options &opts) {
     }
 
     // 9. Omarchy 4 plugin installation & manifest/symlink validation
-    const auto omarchy_plugin_dir = cfg_root / "omarchy" / "plugins" / kPluginId;
+    const auto omarchy_plugin_dir = cfg_root / "omarchy" / "plugins" / contract::kPluginId;
     const auto omarchy_plugin_manifest = omarchy_plugin_dir / "manifest.json";
     if (std::filesystem::is_regular_file(omarchy_plugin_manifest, ec)) {
         std::string found_symlink;
@@ -2897,7 +2491,7 @@ int RunDoctorCommand(const Options &opts) {
                 const bool valid_manifest =
                     !parsed.is_discarded() && parsed.is_object() && parsed.contains("schemaVersion") &&
                     parsed["schemaVersion"].is_number_integer() && parsed["schemaVersion"].get<int>() == 1 &&
-                    parsed.value("id", std::string{}) == kPluginId;
+                    parsed.value("id", std::string{}) == contract::kPluginId;
                 if (valid_manifest) {
                     ok("Omarchy plugin", "installed at " + omarchy_plugin_dir.string());
                 } else {
@@ -2909,6 +2503,36 @@ int RunDoctorCommand(const Options &opts) {
         warn("Omarchy plugin", "not installed yet (run 'arong-studyctl --enable')");
     } else {
         ok("Omarchy plugin", "Omarchy 4 not detected (use 'arong-studyctl watch --waybar' for Waybar)");
+    }
+
+    // 9b. Informational check for duplicate bar indicator alongside built-in omarchy.keyboard-layout (read-only)
+    if (opts.config_root.empty() && CommandExistsOnPath("omarchy-shell")) {
+        std::string plugins_raw;
+        int list_rc = 0;
+        if (RunProcess({"omarchy-shell", "shell", "listPlugins"}, true, &plugins_raw, &list_rc)) {
+            const auto plugins_json = nlohmann::json::parse(plugins_raw, nullptr, false);
+            if (plugins_json.is_array()) {
+                bool arong_enabled = false;
+                bool kb_enabled = false;
+                for (const auto &entry : plugins_json) {
+                    if (!entry.is_object()) {
+                        continue;
+                    }
+                    const std::string id = entry.value("id", std::string{});
+                    const bool enabled = entry.value("enabled", false);
+                    if (id == contract::kPluginId && enabled) {
+                        arong_enabled = true;
+                    } else if (id == "omarchy.keyboard-layout" && enabled) {
+                        kb_enabled = true;
+                    }
+                }
+                if (arong_enabled && kb_enabled) {
+                    std::cout << "  [INFO] Bar indicators: both omarchy.keyboard-layout and " << contract::kPluginId
+                              << " are enabled (optional: run 'omarchy plugin disable omarchy.keyboard-layout' to "
+                                 "hide the duplicate indicator)\n";
+                }
+            }
+        }
     }
 
     std::cout << "\nSummary: " << fails << " failure(s), " << warns << " warning(s).\n";

@@ -1,7 +1,10 @@
 module qs.Ui
 BarWidget 1.0 BarWidget.qml
-WidgetButton 1.0 WidgetButton.qml
-Panel 1.0 Panel.qml
-KeyboardPanel 1.0 KeyboardPanel.qml
-PanelKeyCatcher 1.0 PanelKeyCatcher.qml
 Button 1.0 Button.qml
+KeyboardPanel 1.0 KeyboardPanel.qml
+Panel 1.0 Panel.qml
+PanelKeyCatcher 1.0 PanelKeyCatcher.qml
+PanelSectionHeader 1.0 PanelSectionHeader.qml
+PanelSeparator 1.0 PanelSeparator.qml
+ToggleSwitch 1.0 ToggleSwitch.qml
+WidgetButton 1.0 WidgetButton.qml

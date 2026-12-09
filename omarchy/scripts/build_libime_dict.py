@@ -36,7 +36,13 @@ def normalize_line(line: str, line_no: int) -> tuple[str, str] | None:
     return word, "'".join(syllables)
 
 
+MAX_INPUT_BYTES = 64 * 1024 * 1024
+
+
 def convert_to_libime_text(input_path: pathlib.Path) -> tuple[str, int]:
+    size = input_path.stat().st_size
+    if size > MAX_INPUT_BYTES:
+        raise ValueError(f"Input file exceeds {MAX_INPUT_BYTES} byte safety limit: {input_path} ({size} bytes)")
     seen: set[tuple[str, str]] = set()
     out_lines: list[str] = []
     for idx, line in enumerate(input_path.read_text(encoding="utf-8").splitlines(), 1):

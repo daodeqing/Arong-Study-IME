@@ -69,6 +69,24 @@ arong-studyctl --enable --plugin-dir "$plugin_dir"
 | `Esc` | 先撤销译文和自动上屏许可，保留中文。再次取消可结束组合 |
 | `Tab` | 在整句译文就绪后展开或收起预览 |
 
+### 状态栏插件手势（Omarchy 4）
+
+- **左键**：打开 / 关闭快捷面板（支持 `j`/`k`/方向键/数字键与完整多语言）
+- **右键**：输入法已激活时快捷切换 EN 译文 / 中文输出；未激活时一键激活输入法
+- **中键**：快速开关整句英文翻译
+- **内置键盘指示器共存**：启用 `arongstudy` 后，Omarchy 内置的 `omarchy.keyboard-layout` 会默认与本插件共存；如需隐藏重复指示器，可按需运行 `omarchy plugin disable omarchy.keyboard-layout`（本包不会擅自修改 Omarchy 内置插件配置）。
+
+### 设置应用快捷键（`arong-study-app`）
+
+| 快捷键 | 行为 |
+|---|---|
+| `Ctrl+1` .. `Ctrl+4` | 切换设置分区（API 与模型 / 输入与翻译 / 提示词 / 网络与系统） |
+| `Ctrl+S` / `Ctrl+R` | 保存并热重载 / 从磁盘重新加载 |
+| `Ctrl+M` / `Ctrl+T` | 获取可用模型 / 测试翻译连通性 |
+| `Ctrl+F` | 聚焦模型筛选输入框 |
+| `F1` / `Ctrl+?` | 显示或隐藏快捷键帮助浮层 |
+| `Ctrl+Q` / `Ctrl+W` | 关闭设置窗口（有未保存修改时安全提示） |
+
 ---
 
 ## 命令行工具 (`arong-studyctl`)
@@ -128,7 +146,7 @@ arong-studyctl --enable --plugin-dir "$plugin_dir"
 ### Arch Linux 完整构建（含 Fcitx5 插件、CLI、Qt6 设置应用、CET 词典与单元测试）
 
 ```bash
-sudo pacman -S --needed cmake ninja extra-cmake-modules fcitx5 libime boost curl nlohmann-json python systemd-libs qt6-base hicolor-icon-theme
+sudo pacman -S --needed cmake ninja extra-cmake-modules fcitx5 libime boost curl nlohmann-json python systemd-libs qt6-base qt6-declarative qt6-svg qt6-wayland hicolor-icon-theme
 cmake -S omarchy -B omarchy/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=/usr \

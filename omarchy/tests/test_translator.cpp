@@ -35,6 +35,7 @@ int main() {
         openai_cfg.model = "gpt-5-mini";
         const auto body = SentenceTranslator::BuildRequestBody(openai_cfg, "你好世界");
         EXPECT(body.contains("max_completion_tokens"));
+        EXPECT(body.at("max_completion_tokens").get<int>() <= 1536);
         EXPECT(!body.contains("max_tokens"));
         EXPECT(body.at("reasoning_effort") == "low");
         EXPECT(!body.contains("temperature"));
@@ -45,6 +46,7 @@ int main() {
         ds_cfg.model = "deepseek-chat";
         const auto body = SentenceTranslator::BuildRequestBody(ds_cfg, "你好世界");
         EXPECT(body.contains("max_tokens"));
+        EXPECT(body.at("max_tokens").get<int>() <= 1024);
         EXPECT(body.at("temperature") == 0.0);
         EXPECT(body.at("thinking").at("type") == "disabled");
     }
