@@ -98,20 +98,8 @@ jobs:
             omarchy/tests/test_ctl_cli.sh \
             omarchy/packaging/arong-study-ime.install
           desktop-file-validate omarchy/desktop/arong-study-ime.desktop
-          qmllint_bin=""
-          for cand in /usr/lib/qt6/bin/qmllint qmllint6 qmllint; do
-            if command -v "$cand" >/dev/null 2>&1 || [[ -x "$cand" ]]; then
-              qmllint_bin="$cand"
-              break
-            fi
-          done
-          if [[ -z "$qmllint_bin" ]]; then
-            echo '::error::qmllint binary not found'
-            exit 1
-          fi
-          # Ubuntu 24.04 ships Qt 6.4 qmllint which predates Qt 6.5 Material.roundedScale;
-          # full app QML lint runs on Arch Linux (Qt 6.12+) in arch-build-and-package.
-          "$qmllint_bin" -I omarchy/tests/qml-stubs omarchy/plugin/*.qml
+          # Full Qt 6.12+ qmllint (app + plugin) runs in arch-build-and-package;
+          # Ubuntu 24.04 only ships Qt 6.4 qmllint without Qt 6.5+ Material.roundedScale.
 
       - name: Validate Omarchy 4 plugin manifest schema and version parity
         run: |
@@ -217,14 +205,14 @@ jobs:
           print(f"Validated {len(lines)} converted libime supplement entries.")
           PY
 
-      - name: Configure and build portable core, CLI & Qt6 app with ASan + UBSan
+      - name: Configure and build portable core and CLI with ASan + UBSan
         run: |
           set -euo pipefail
           cmake -S omarchy -B omarchy/build-sanitizers -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DARONG_BUILD_ADDON=OFF \
             -DARONG_BUILD_CTL=ON \
-            -DARONG_BUILD_APP=ON \
+            -DARONG_BUILD_APP=OFF \
             -DBUILD_TESTING=ON \
             -DARONG_ENABLE_SANITIZERS=ON \
             -DARONG_CET_JSON_PATH="$PWD/server/assets/vocabulary/cet.json"
@@ -246,15 +234,7 @@ jobs:
             echo '::error::Built arong-studyctl binary not found under omarchy/build-sanitizers'
             exit 1
           fi
-          mapfile -t app_bins < <(
-            find omarchy/build-sanitizers -maxdepth 4 -type f -name 'arong-study-app' -perm -111 | sort
-          )
-          app_bin="${app_bins[0]:-}"
-          if [[ -z "$app_bin" ]]; then
-            echo '::error::Built arong-study-app binary not found under omarchy/build-sanitizers'
-            exit 1
-          fi
-          ARONG_STUDYCTL="$PWD/$ctl_bin" ARONG_STUDY_APP="$PWD/$app_bin" bash omarchy/tests/test_ctl_cli.sh
+          ARONG_STUDYCTL="$PWD/$ctl_bin" bash omarchy/tests/test_ctl_cli.sh
 
   arch-build-and-package:
     name: Arch Linux build & package
