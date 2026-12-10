@@ -128,3 +128,34 @@ TEST_CASE(creating_word_state_tracks_cursor_and_preserves_legacy_at_end_assignme
     REQUIRE(cw.word.empty());
     REQUIRE(!cw.active);
 }
+
+TEST_CASE(composition_state_tail_backspace_preserves_intact_earlier_snapshot_pinyin)
+{
+    GlobalIme::CompositionState state;
+
+    // Select "我" ("wo"), then "喜欢" ("xihuan").
+    state.push_selection_snapshot("wo");
+    state.creating_word.insert_at_cursor("\xE6\x88\x91"); // 我
+    state.push_selection_snapshot("xihuan");
+    state.creating_word.insert_at_cursor("\xE5\x96\x9C\xE6\xAC\xA2"); // 喜欢
+    REQUIRE_EQ(state.selection_history.size(), std::size_t{2});
+
+    // Single-codepoint Backspace deletes "欢", trimming "喜欢" -> clears its stale pinyin.
+    REQUIRE(state.creating_word.backspace_at_cursor());
+    state.sync_selection_history_after_tail_backspace();
+    REQUIRE_EQ(state.creating_word.word, std::string("\xE6\x88\x91\xE5\x96\x9C"));
+    REQUIRE_EQ(state.selection_history.size(), std::size_t{2});
+    REQUIRE(state.selection_history.back().consumed_raw_input_with_cases.empty());
+
+    // Second Backspace deletes "喜", popping the "喜欢" snapshot and exposing intact "我" ("wo").
+    REQUIRE(state.creating_word.backspace_at_cursor());
+    state.sync_selection_history_after_tail_backspace();
+    REQUIRE_EQ(state.creating_word.word, std::string("\xE6\x88\x91"));
+    REQUIRE_EQ(state.selection_history.size(), std::size_t{1});
+    REQUIRE_EQ(state.selection_history.back().consumed_raw_input_with_cases, std::string("wo"));
+
+    // Ctrl+Backspace restores "wo" into raw input and clears "我".
+    REQUIRE(state.restore_last_selection());
+    REQUIRE_EQ(state.raw_input_with_cases, std::string("wo"));
+    REQUIRE(state.creating_word.word.empty());
+}

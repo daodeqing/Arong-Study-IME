@@ -376,10 +376,12 @@ struct CompositionState
     // for a partial chunk.
     void sync_selection_history_after_tail_backspace()
     {
+        bool popped = false;
         while (!selection_history.empty() &&
                selection_history.back().previous_creating_word.word.size() >= creating_word.word.size())
         {
             selection_history.pop_back();
+            popped = true;
         }
         if (!selection_history.empty())
         {
@@ -388,7 +390,7 @@ struct CompositionState
             {
                 selection_history.clear();
             }
-            else
+            else if (!popped)
             {
                 selection_history.back().consumed_raw_input_with_cases.clear();
             }

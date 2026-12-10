@@ -706,7 +706,20 @@ void ArongStudyEngine::deactivate(const fcitx::InputMethodEntry & /*entry*/, fci
             const bool sensitive = ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive);
             std::string commit_text;
             if (!sensitive) {
-                commit_text = BuildSafeCommitText(state, /*prefer_pinyin_candidate=*/true);
+                if (!state->pinyin_ctx.empty()) {
+                    state->pinyin_ctx.setCursor(state->pinyin_ctx.size());
+                    for (int step = 0; step < 64 && !state->pinyin_ctx.empty(); ++step) {
+                        const auto &cands = state->pinyin_ctx.candidates();
+                        if (cands.empty()) {
+                            break;
+                        }
+                        state->pinyin_ctx.select(0);
+                        if (state->pinyin_ctx.selected()) {
+                            break;
+                        }
+                    }
+                }
+                commit_text = BuildSafeCommitText(state, /*prefer_pinyin_candidate=*/false);
             }
             ResetAll(ic, state);
             if (!commit_text.empty()) {
@@ -947,7 +960,7 @@ void ArongStudyEngine::FlushPinyinAndCommitPlain(fcitx::InputContext *ic, ArongS
             }
         }
     }
-    std::string out = BuildSafeCommitText(state, /*prefer_pinyin_candidate=*/true);
+    std::string out = BuildSafeCommitText(state, /*prefer_pinyin_candidate=*/false);
     out.append(trailing);
     ResetAll(ic, state);
     if (!out.empty()) {
@@ -1209,6 +1222,7 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
     }
 
     if (ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+        state->last_cleared_sentence.reset();
         if (!state->pinyin_ctx.empty() || state->sentence.HasSentence()) {
             ResetAll(ic, state);
         }
@@ -1289,6 +1303,9 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
 
     // 2. Plain English passthrough when sentence translation is off or unconfigured
     if (!active_sentence && state->english_passthrough) {
+        if (!key.isModifier()) {
+            state->last_cleared_sentence.reset();
+        }
         return;
     }
 
@@ -1305,6 +1322,9 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
             ApplySentenceAction(ic, state, act);
             return;
         }
+        state->last_cleared_sentence.reset();
+    }
+    if (!composing && !key.isModifier()) {
         state->last_cleared_sentence.reset();
     }
 
