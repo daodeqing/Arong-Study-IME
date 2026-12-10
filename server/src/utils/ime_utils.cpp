@@ -9,9 +9,18 @@
 std::wstring GetPreedit()
 {
     std::wstring preedit_pinyin = string_to_wstring(GlobalIme::composition.segmented_pinyin);
-    if (!GlobalIme::composition.creating_word.word.empty())
+    const auto &cw = GlobalIme::composition.creating_word;
+    if (!cw.word.empty())
     {
-        preedit_pinyin = string_to_wstring(GlobalIme::composition.creating_word.word) + preedit_pinyin;
+        if (cw.is_cursor_at_end())
+        {
+            preedit_pinyin = string_to_wstring(cw.word) + preedit_pinyin;
+        }
+        else
+        {
+            preedit_pinyin = string_to_wstring(std::string(cw.prefix())) + preedit_pinyin +
+                             string_to_wstring(std::string(cw.suffix()));
+        }
     }
     return preedit_pinyin;
 }
@@ -19,16 +28,18 @@ std::wstring GetPreedit()
 std::wstring GetPreeditWithCaretMarker()
 {
     const auto &composition = GlobalIme::composition;
+    const auto &cw = composition.creating_word;
     if (GetConfiguredCandidateWindowPreeditShuangpinQuanpin() && composition.has_shuangpin_forms())
     {
         const std::string &raw = composition.raw_input_with_cases;
         const ShuangpinQuanpinPreedit quanpin =
             BuildShuangpinQuanpinPreedit(raw, composition.shuangpin_raw_segmentation,
                                          composition.shuangpin_quanpin_segmentation, /*keep_separators=*/true);
-        const std::wstring word = string_to_wstring(composition.creating_word.word);
-        std::wstring preedit = word + string_to_wstring(quanpin.text);
+        const std::wstring prefix = string_to_wstring(std::string(cw.prefix()));
+        const std::wstring suffix = string_to_wstring(std::string(cw.suffix()));
+        std::wstring preedit = prefix + string_to_wstring(quanpin.text) + suffix;
         const size_t caret = (std::min)(composition.caret_position, raw.size());
-        preedit.insert(word.size() + quanpin.caret_map[caret], 1, L'\uE000');
+        preedit.insert(prefix.size() + quanpin.caret_map[caret], 1, L'\uE000');
         return preedit;
     }
 
@@ -44,10 +55,12 @@ std::wstring GetPreeditWithCaretMarker()
         }
     }
 
-    const size_t word_prefix = string_to_wstring(GlobalIme::composition.creating_word.word).size();
-    size_t display_pos = (std::min)(word_prefix, preedit.size());
+    const size_t word_prefix = cw.cursor_utf16_offset();
+    const size_t word_suffix = cw.is_cursor_at_end() ? 0 : string_to_wstring(std::string(cw.suffix())).size();
+    const size_t raw_display_end = word_suffix <= preedit.size() ? (preedit.size() - word_suffix) : preedit.size();
+    size_t display_pos = (std::min)(word_prefix, raw_display_end);
     size_t seen_letters = 0;
-    while (display_pos < preedit.size() && seen_letters < letters_before_caret)
+    while (display_pos < raw_display_end && seen_letters < letters_before_caret)
     {
         if (preedit[display_pos] != L'\'')
         {
@@ -57,7 +70,7 @@ std::wstring GetPreeditWithCaretMarker()
     }
     if (caret > 0 && raw[caret - 1] == '\'')
     {
-        while (display_pos < preedit.size() && preedit[display_pos] == L'\'')
+        while (display_pos < raw_display_end && preedit[display_pos] == L'\'')
         {
             ++display_pos;
         }
@@ -69,15 +82,20 @@ std::wstring GetPreeditWithCaretMarker()
 std::wstring BuildTsfPreedit(const std::wstring &word, const std::string &raw)
 {
     const auto &composition = GlobalIme::composition;
+    const auto &cw = composition.creating_word;
+    const bool split_word = !word.empty() && cw.active && !cw.is_cursor_at_end() && word == string_to_wstring(cw.word);
+    const std::size_t split = split_word ? (std::min)(cw.cursor_utf16_offset(), word.size()) : word.size();
+    const std::wstring prefix = word.substr(0, split);
+    const std::wstring suffix = word.substr(split);
     if (!GetConfiguredTsfPreeditShuangpinQuanpin())
     {
-        return word + string_to_wstring(composition.segmented_pinyin);
+        return prefix + string_to_wstring(composition.segmented_pinyin) + suffix;
     }
     const bool raw_style = GetConfiguredTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Raw;
     if (!composition.has_shuangpin_forms())
     {
         // 原始按键样式只是为了双拼才改由回包驱动，其余组合（特殊模式、英文模式等）照旧显示按键。
-        return word + string_to_wstring(raw_style ? raw : composition.segmented_pinyin);
+        return prefix + string_to_wstring(raw_style ? raw : composition.segmented_pinyin) + suffix;
     }
     const ShuangpinQuanpinPreedit quanpin =
         BuildShuangpinQuanpinPreedit(raw, composition.shuangpin_raw_segmentation,
@@ -86,9 +104,9 @@ std::wstring BuildTsfPreedit(const std::wstring &word, const std::string &raw)
     caret_map.reserve(quanpin.caret_map.size());
     for (const std::size_t position : quanpin.caret_map)
     {
-        caret_map.push_back(word.size() + position);
+        caret_map.push_back(prefix.size() + position);
     }
-    return FanyImePreeditCaretMap::Encode(word + string_to_wstring(quanpin.text), caret_map);
+    return FanyImePreeditCaretMap::Encode(prefix + string_to_wstring(quanpin.text) + suffix, caret_map);
 }
 
 std::wstring GetTsfPreedit()

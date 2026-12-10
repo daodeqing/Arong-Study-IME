@@ -613,22 +613,6 @@ ApplicationWindow {
                                 }
 
                                 CheckBox {
-                                    objectName: "defaultOutputEnglishCheck"
-                                    Layout.fillWidth: true
-                                    text: qsTr("Default to English translation output (EN)")
-                                    checked: backend.defaultOutputEnglish
-                                    onToggled: backend.defaultOutputEnglish = checked
-                                }
-
-                                PlainLabel {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Applies immediately to idle windows on save; press Shift while typing to temporarily switch output for the current window.")
-                                    font.pixelSize: win.captionSize
-                                    color: win.mutedColor
-                                    wrapMode: Text.Wrap
-                                }
-
-                                CheckBox {
                                     objectName: "cetVocabularyCheck"
                                     Layout.fillWidth: true
                                     text: qsTr("Show CET-4/6 vocabulary glosses")

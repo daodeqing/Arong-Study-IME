@@ -42,6 +42,10 @@ bool ClientNegotiatedSentenceAutoCommit(uint64_t)
 {
     return true;
 }
+bool ClientNegotiatedSentenceCaretEditing(uint64_t)
+{
+    return true;
+}
 bool ClientNegotiatedCompositionRestore(uint64_t)
 {
     return true;
@@ -113,6 +117,10 @@ std::wstring BuildCreateWordPipePayload(const std::string &raw, const std::strin
                                         const std::wstring &caret_suffix)
 {
     return string_to_wstring(raw + "\t" + word + "\t" + word + raw) + caret_suffix;
+}
+std::wstring BuildSentenceCaretSuffix(uint64_t, std::size_t)
+{
+    return {};
 }
 void RefreshCandidatePageUi(bool)
 {

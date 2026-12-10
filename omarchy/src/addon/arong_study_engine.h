@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,6 +20,7 @@
 #include <fcitx-utils/dbus/objectvtable.h>
 #include <fcitx-utils/eventloopinterface.h>
 #include <fcitx-utils/handlertable.h>
+#include <fcitx-utils/keysym.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputcontextproperty.h>
@@ -32,18 +34,29 @@ namespace arong_study {
 class ArongStudyEngine;
 
 struct ArongStudyState : public fcitx::InputContextProperty {
+    struct ClearedSentenceSnapshot {
+        std::string buffer;
+        std::size_t cursor_bytes = 0;
+        std::uint64_t expires_at_us = 0;
+    };
+
     explicit ArongStudyState(ArongStudyEngine *engine);
 
     libime::PinyinContext pinyin_ctx;
     SentenceState sentence;
     bool english_passthrough = false;
+    bool caps_lock_on = false;
+    bool caps_lock_known = false;
     bool shift_pressed_clean = false;
+    std::uint64_t shift_press_time_us = 0;
+    fcitx::KeySym shift_pressed_sym = FcitxKey_None;
     bool double_quote_open = false;
     bool single_quote_open = false;
     std::uint64_t last_translation_revision = 0;
     std::uint64_t expanded_preview_revision = 0;
     std::uint64_t watchdog_request_id = 0;
     std::string transient_notice;
+    std::optional<ClearedSentenceSnapshot> last_cleared_sentence;
     std::unique_ptr<fcitx::EventSourceTime> watchdog_timer;
 };
 
@@ -81,6 +94,7 @@ public:
     void deactivate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
     void reset(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;
     void keyEvent(const fcitx::InputMethodEntry &entry, fcitx::KeyEvent &keyEvent) override;
+    void invokeActionImpl(const fcitx::InputMethodEntry &entry, fcitx::InvokeActionEvent &event) override;
     void reloadConfig() override;
     void save() override;
 
@@ -138,6 +152,8 @@ private:
     void InvalidateActiveTranslations();
     void ApplySentenceAction(fcitx::InputContext *ic, ArongStudyState *state, const SentenceAction &action,
                              bool keep_candidates = false);
+    std::string BuildSafeCommitText(const ArongStudyState *state, bool prefer_pinyin_candidate) const;
+    void FlushPinyinAndCommitPlain(fcitx::InputContext *ic, ArongStudyState *state, std::string_view trailing = {});
     bool FlushRemainingPinyinToSentence(fcitx::InputContext *ic, ArongStudyState *state);
     void ArmWatchdog(fcitx::InputContext *ic, ArongStudyState *state, std::uint64_t request_id);
     void OnWatchdogTimeout(fcitx::InputContext *ic, std::uint64_t request_id);
@@ -145,6 +161,8 @@ private:
                                   TranslationResult result);
     void UpdateUi(fcitx::InputContext *ic, ArongStudyState *state, bool keep_candidates = false);
     void ResetAll(fcitx::InputContext *ic, ArongStudyState *state);
+    bool HandleRawLettersOnSwitch(fcitx::InputContext *ic, ArongStudyState *state, bool uppercase);
+    void TogglePassthroughMode(fcitx::InputContext *ic, ArongStudyState *state, bool show_osd);
     bool ShouldUseChinesePunctuation(const ArongStudyState *state) const noexcept;
     void RefreshStartupLanguageCache(bool force = false);
     StatusSnapshot CollectStatusSnapshot();

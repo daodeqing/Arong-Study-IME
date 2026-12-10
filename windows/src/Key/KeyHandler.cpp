@@ -146,8 +146,7 @@ HRESULT CMetasequoiaIME::_HandleComplete(TfEditCookie ec, _In_ ITfContext *pCont
     g_toggleImeFallbackBuffer.clear();
     // The composition ends here, so the creating-word prefix must not survive
     // into the next one: a leftover word would be prepended to its preedit.
-    GlobalIme::word_for_creating_word.clear();
-    GlobalIme::pending_create_word_preedit.clear();
+    GlobalIme::ClearCreatingWord();
     _DeleteCandidateList(FALSE, pContext);
 
     // just terminate the composition
@@ -162,8 +161,7 @@ HRESULT CMetasequoiaIME::_HandleCompleteCommitFirst(TfEditCookie ec, _In_ ITfCon
     g_toggleImeFallbackBuffer.clear();
     // Same terminal cleanup as _HandleComplete: the accumulated word belongs to
     // the composition being finished, never to the next one.
-    GlobalIme::word_for_creating_word.clear();
-    GlobalIme::pending_create_word_preedit.clear();
+    GlobalIme::ClearCreatingWord();
 
     _DeleteCandidateList(FALSE, pContext);
 
@@ -182,8 +180,7 @@ HRESULT CMetasequoiaIME::_HandleCompleteCommitFirst(TfEditCookie ec, _In_ ITfCon
 HRESULT CMetasequoiaIME::_HandleCancel(TfEditCookie ec, _In_ ITfContext *pContext)
 {
     g_toggleImeFallbackBuffer.clear();
-    GlobalIme::word_for_creating_word = L"";
-    GlobalIme::pending_create_word_preedit.clear();
+    GlobalIme::ClearCreatingWord();
     _RemoveDummyCompositionForComposing(ec, _pComposition);
 
     _DeleteCandidateList(FALSE, pContext);
@@ -233,27 +230,26 @@ HRESULT CMetasequoiaIME::_HandleEscapeCancel(TfEditCookie ec, _In_ ITfContext *p
 void CMetasequoiaIME::_ClearCreatingWordState()
 {
     g_toggleImeFallbackBuffer.clear();
-    GlobalIme::word_for_creating_word.clear();
-    GlobalIme::pending_create_word_preedit.clear();
+    GlobalIme::ClearCreatingWord();
 }
 
 HRESULT CMetasequoiaIME::_HandleToogleIMEMode(TfEditCookie ec, _In_ ITfContext *pContext)
 {
     CStringRange keyStrokebuffer = _pCompositionProcessorEngine->GetKeystrokeBuffer();
-    std::wstring commitString = GlobalIme::word_for_creating_word;
-
+    std::wstring rawPart;
     if (keyStrokebuffer.GetLength())
     {
-        commitString.append(keyStrokebuffer.Get(), keyStrokebuffer.GetLength());
+        rawPart.assign(keyStrokebuffer.Get(), keyStrokebuffer.GetLength());
     }
     else if (!g_toggleImeFallbackBuffer.empty())
     {
-        commitString += g_toggleImeFallbackBuffer;
+        rawPart = g_toggleImeFallbackBuffer;
     }
+    std::wstring commitString = GlobalIme::SpliceCreatingWord(rawPart);
 
     // Claim the selected word and reading string before ending composition so a
     // second toggle edit session cannot commit the same text again
-    GlobalIme::word_for_creating_word.clear();
+    GlobalIme::ClearCreatingWord();
     _pCompositionProcessorEngine->PurgeVirtualKey();
     g_toggleImeFallbackBuffer.clear();
 
@@ -283,19 +279,43 @@ HRESULT CMetasequoiaIME::_HandleToogleIMEMode(TfEditCookie ec, _In_ ITfContext *
     return S_OK;
 }
 
-HRESULT CMetasequoiaIME::_HandleCommitRawLetters(TfEditCookie ec, _In_ ITfContext *pContext, bool uppercase)
+HRESULT CMetasequoiaIME::_HandleCommitRawLetters(TfEditCookie ec, _In_ ITfContext *pContext, bool uppercase,
+                                                 uint64_t requestId)
 {
     if (!_pCompositionProcessorEngine)
         return S_OK;
     const auto buffer = _pCompositionProcessorEngine->GetKeystrokeBuffer();
     std::wstring raw(buffer.Get(), buffer.GetLength());
     if (!SentenceTranslationKeyPolicy::CanCommitRawLetters(
-            IsSentenceTranslationEnabled(), raw, !GlobalIme::word_for_creating_word.empty(),
-            Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed)))
+            IsSentenceTranslationEnabled(), raw, Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed)))
         return S_OK;
     if (uppercase)
         for (wchar_t &ch : raw)
             ch = ch - L'a' + L'A';
+    if (!GlobalIme::word_for_creating_word.empty())
+    {
+        if (SupportsCompositionRestore() && requestId != FANY_IME_NO_REQUEST_ID)
+        {
+            struct FanyImeNamedpipeDataToTsf *receivedData =
+                TryReadDataFromServerPipeWithTimeout(requestId, /*abortTransportOnTimeout=*/false);
+            if (receivedData->msg_type == Global::DataFromServerMsgType::CompositionRestored)
+            {
+                CreatingWordPayload payload;
+                if (ParseCreatingWordPayload(receivedData->candidate_string, payload))
+                {
+                    return _ApplyCreatingWordPayload(ec, pContext, payload);
+                }
+            }
+        }
+        const std::wstring merged = GlobalIme::SpliceCreatingWord(raw);
+        const size_t newWordCaret = GlobalIme::ClampedCreatingWordCaret() + raw.size();
+        CreatingWordPayload fallbackPayload;
+        fallbackPayload.word = merged;
+        fallbackPayload.display_preedit = merged;
+        fallbackPayload.has_word_caret = true;
+        fallbackPayload.word_caret = min(newWordCaret, merged.size());
+        return _ApplyCreatingWordPayload(ec, pContext, fallbackPayload);
+    }
     return _HandleInsertText(ec, pContext, raw);
 }
 
@@ -469,8 +489,7 @@ HRESULT CMetasequoiaIME::_HandleUpdateVoiceComposition(TfEditCookie ec, _In_ ITf
         {
             _pCompositionProcessorEngine->PurgeVirtualKey();
         }
-        GlobalIme::word_for_creating_word.clear();
-        GlobalIme::pending_create_word_preedit.clear();
+        GlobalIme::ClearCreatingWord();
         _DeleteCandidateList(FALSE, pContext);
         _voiceCompositionActive = true;
     }
@@ -497,8 +516,7 @@ HRESULT CMetasequoiaIME::_HandleCommitVoiceComposition(TfEditCookie ec, _In_ ITf
     {
         _pCompositionProcessorEngine->PurgeVirtualKey();
     }
-    GlobalIme::word_for_creating_word.clear();
-    GlobalIme::pending_create_word_preedit.clear();
+    GlobalIme::ClearCreatingWord();
 
     if (text.empty())
     {
@@ -717,9 +735,9 @@ HRESULT CMetasequoiaIME::_HandleCompositionInputWorker(_In_ CCompositionProcesso
             }
             else if (!GlobalIme::word_for_creating_word.empty())
             {
-                // Fallback when Preedit is missing: keep 汉字 + remaining raw,
+                // Fallback when Preedit is missing: keep Prefix + remaining raw + Suffix,
                 // matching raw create-word structure until the next Preedit.
-                readingStr = GlobalIme::word_for_creating_word + readingStr;
+                readingStr = GlobalIme::SpliceCreatingWord(readingStr);
             }
             curReadingStr.Set(readingStr.c_str(), readingStr.length());
         }
@@ -729,15 +747,18 @@ HRESULT CMetasequoiaIME::_HandleCompositionInputWorker(_In_ CCompositionProcesso
             GlobalIme::pending_create_word_preedit.clear();
             if (!GlobalIme::word_for_creating_word.empty())
             { /* 造词过程中 */
-                readingStr = GlobalIme::word_for_creating_word + readingStr;
+                readingStr = GlobalIme::SpliceCreatingWord(readingStr);
             }
             curReadingStr.Set(readingStr.c_str(), readingStr.length());
         }
 
-        const size_t preeditPrefixLength =
-            preeditStyle == GlobalSettings::TsfPreeditStyle::Empty ? 0 : GlobalIme::word_for_creating_word.size();
+        const size_t wordCaret = GlobalIme::ClampedCreatingWordCaret();
+        const size_t preeditPrefixLength = preeditStyle == GlobalSettings::TsfPreeditStyle::Empty ? 0 : wordCaret;
+        const size_t preeditSuffixLength = preeditStyle == GlobalSettings::TsfPreeditStyle::Empty
+                                               ? 0
+                                               : (GlobalIme::word_for_creating_word.size() - wordCaret);
         pCompositionProcessorEngine->SetRenderedPreedit(curReadingStr.ToWString(), preeditPrefixLength,
-                                                        std::move(preeditCaretMap));
+                                                        std::move(preeditCaretMap), preeditSuffixLength);
         const DWORD_PTR displayCaret = pCompositionProcessorEngine->GetRenderedCaretPosition();
 
         hr = _AddComposingAndChar(ec, pContext, &curReadingStr);
@@ -1004,6 +1025,8 @@ HRESULT CMetasequoiaIME::_ApplyCreatingWordPayload(TfEditCookie ec, _In_ ITfCont
                                                    const CreatingWordPayload &payload)
 {
     GlobalIme::word_for_creating_word = payload.word;
+    GlobalIme::word_caret_for_creating_word =
+        payload.has_word_caret ? min(payload.word_caret, payload.word.size()) : payload.word.size();
     g_toggleImeFallbackBuffer = payload.remaining_raw;
     GlobalIme::pending_create_word_preedit.clear();
     if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
@@ -1060,13 +1083,19 @@ HRESULT CMetasequoiaIME::_ApplyCreatingWordPayload(TfEditCookie ec, _In_ ITfCont
             pCompositionProcessorEngine->SetRenderedPreedit(std::wstring{}, 0);
             return S_OK;
         }
-        // Keep the rendered preedit in step with the composition text: the arrow
-        // keys map the raw caret through it, and the value from before the
-        // deletion would point past the shorter word.
-        pCompositionProcessorEngine->SetRenderedPreedit(payload.word, payload.word.size());
+        // Keep the rendered preedit in step with the composition text and honor
+        // the Server's mid-sentence UTF-16 caret offset when negotiated.
+        const size_t wordCaret = GlobalIme::ClampedCreatingWordCaret();
+        const size_t wordSuffix = payload.word.size() - wordCaret;
+        pCompositionProcessorEngine->SetRenderedPreedit(payload.word, wordCaret, {}, wordSuffix);
         CStringRange wordString;
         wordString.Set(payload.word.c_str(), payload.word.length());
-        return _AddComposingAndChar(ec, pContext, &wordString);
+        const HRESULT hr = _AddComposingAndChar(ec, pContext, &wordString);
+        if (SUCCEEDED(hr))
+        {
+            (void)_SetCompositionCaretSelection(ec, pContext);
+        }
+        return hr;
     }
     return _HandleCompositionInputWorker(pCompositionProcessorEngine, ec, pContext, FANY_IME_NO_REQUEST_ID);
 }
@@ -1296,6 +1325,34 @@ HRESULT CMetasequoiaIME::_HandleCompositionDelete(TfEditCookie ec, _In_ ITfConte
             {
                 workerResult = _HandleCompositionInputWorker(pCompositionProcessorEngine, ec, pContext, requestId);
             }
+            else if (!GlobalIme::word_for_creating_word.empty() && IsSentenceTranslationEnabled())
+            {
+                // Deleting the last raw character mid-sentence keeps the confirmed
+                // sentence alive instead of cancelling the whole composition.
+                bool appliedServerPayload = false;
+                if (SupportsCompositionRestore() && !Global::IsUiLessMode() && requestId != FANY_IME_NO_REQUEST_ID)
+                {
+                    struct FanyImeNamedpipeDataToTsf *receivedData =
+                        TryReadDataFromServerPipeWithTimeout(requestId, /*abortTransportOnTimeout=*/false);
+                    if (receivedData->msg_type == Global::DataFromServerMsgType::CompositionRestored)
+                    {
+                        CreatingWordPayload payload;
+                        if (ParseCreatingWordPayload(receivedData->candidate_string, payload))
+                        {
+                            workerResult = _ApplyCreatingWordPayload(ec, pContext, payload);
+                            appliedServerPayload = true;
+                        }
+                    }
+                }
+                if (!appliedServerPayload)
+                {
+                    CreatingWordPayload fallbackPayload;
+                    fallbackPayload.word = GlobalIme::word_for_creating_word;
+                    fallbackPayload.has_word_caret = true;
+                    fallbackPayload.word_caret = GlobalIme::ClampedCreatingWordCaret();
+                    workerResult = _ApplyCreatingWordPayload(ec, pContext, fallbackPayload);
+                }
+            }
             else
             {
                 _HandleCancel(ec, pContext);
@@ -1318,9 +1375,21 @@ HRESULT CMetasequoiaIME::_HandleCompositionDelete(TfEditCookie ec, _In_ ITfConte
 HRESULT CMetasequoiaIME::_HandleCompositionArrowKey(TfEditCookie ec, _In_ ITfContext *pContext,
                                                     KEYSTROKE_FUNCTION keyFunction, uint64_t requestId)
 {
-    if (keyFunction == FUNCTION_MOVE_LEFT || keyFunction == FUNCTION_MOVE_RIGHT)
+    if (keyFunction == FUNCTION_MOVE_LEFT || keyFunction == FUNCTION_MOVE_RIGHT || keyFunction == FUNCTION_MOVE_HOME ||
+        keyFunction == FUNCTION_MOVE_END)
     {
-        _pCompositionProcessorEngine->MoveCaret(keyFunction == FUNCTION_MOVE_LEFT ? -1 : 1);
+        if (keyFunction == FUNCTION_MOVE_HOME)
+        {
+            _pCompositionProcessorEngine->MoveCaretHome();
+        }
+        else if (keyFunction == FUNCTION_MOVE_END)
+        {
+            _pCompositionProcessorEngine->MoveCaretEnd();
+        }
+        else
+        {
+            _pCompositionProcessorEngine->MoveCaret(keyFunction == FUNCTION_MOVE_LEFT ? -1 : 1);
+        }
         (void)_SetCompositionCaretSelection(ec, pContext);
         if (Global::IsUiLessMode() && _pCandidateListUIPresenter)
         {
@@ -1468,6 +1537,10 @@ HRESULT CMetasequoiaIME::_HandleCompositionArrowKeySegment(TfEditCookie ec, _In_
                 if (target >= 0 && target <= length && target != caret)
                 {
                     pCompositionProcessorEngine->MoveCaret(static_cast<int>(target - caret));
+                }
+                if (length == 0 && !payload.word.empty())
+                {
+                    return _ApplyCreatingWordPayload(ec, pContext, payload);
                 }
                 return _SetCompositionCaretSelection(ec, pContext);
             }
@@ -1659,8 +1732,7 @@ HRESULT CMetasequoiaIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITf
     const std::wstring punctuationCommitText =
         hasActiveComposition ? BuildPunctuationCommitText(GlobalIme::word_for_creating_word, punctuationStr)
                              : punctuationStr;
-    GlobalIme::word_for_creating_word.clear();
-    GlobalIme::pending_create_word_preedit.clear();
+    GlobalIme::ClearCreatingWord();
 
     CStringRange punctuationString;
     punctuationString.Set(punctuationCommitText.c_str(), punctuationCommitText.length());

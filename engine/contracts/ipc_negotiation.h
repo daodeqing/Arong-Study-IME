@@ -37,6 +37,11 @@ constexpr std::uint32_t SentenceTranslation = 1u << 9;
 // Enter is acknowledged immediately; a request-bound worker result may later commit.
 constexpr std::uint32_t SentenceAutoCommit = 1u << 10;
 constexpr std::uint32_t LongSentenceCommit = 1u << 11;
+// Optional: mid-sentence caret editing inside confirmed sentence composition.
+// NeedToCreateWord / CompositionRestored may carry a 5th tab-separated field
+// `word_caret` (UTF-16 code unit offset in committed_word); omitting it keeps
+// the legacy meaning of caret at the end of committed_word.
+constexpr std::uint32_t SentenceCaretEditing = 1u << 12;
 constexpr std::uint32_t Capabilities = RequestIds | FocusEpochs | FramedVoice;
 constexpr std::uint32_t RequiredCapabilities = RequestIds | FocusEpochs;
 

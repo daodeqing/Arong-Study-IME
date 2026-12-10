@@ -84,3 +84,7 @@ Older clients and older Servers retain temporary R mode's previous key policy.
 ## Long sentence commits
 
 SentenceAutoCommit retains the published bit 10 and reply opcode 16 for pending translation. LongSentenceCommit uses bit 11 and reply opcode 17. long_commit.h encodes bounded UTF-16 fragments in the unchanged 200-unit reply array: offset, total units, chunk units, then chunk and NUL. Each fragment carries the original request ID. Consumers assemble ordered fragments (at most 4096 units) before exposing a single exact commit to the focus- and composition-guarded edit session. Older peers receive only negotiated features.
+
+## Mid-sentence caret editing
+
+`SentenceCaretEditing` (bit 12) is optional. When both Server and TSF negotiate it, `NeedToCreateWord` and `CompositionRestored` may append a 5th tab-separated decimal field `word_caret` (UTF-16 code unit offset within `committed_word`, `0..committed_word.size()`) specifying where `remaining_raw` is spliced (`Prefix + remaining_raw + Suffix`) and where the TSF caret sits when `remaining_raw` is empty. Omitting the 5th field preserves the legacy at-end meaning, so at-end frames stay byte-identical and older peers never receive the extra field.

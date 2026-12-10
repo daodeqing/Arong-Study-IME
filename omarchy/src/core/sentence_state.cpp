@@ -56,6 +56,75 @@ bool IsHanCodepoint(std::uint32_t cp) noexcept {
            (cp >= 0x2B820U && cp <= 0x2CEAFU) || (cp >= 0xF900U && cp <= 0xFAFFU);
 }
 
+bool IsClauseSeparator(std::uint32_t cp) noexcept {
+    switch (cp) {
+    case ' ':
+    case '\t':
+    case ',':
+    case '.':
+    case '?':
+    case '!':
+    case ';':
+    case ':':
+    case 0x3000U: // Fullwidth space
+    case 0x3001U: // Ideographic comma 、
+    case 0x3002U: // Ideographic full stop 。
+    case 0xFF01U: // Fullwidth exclamation ！
+    case 0xFF0CU: // Fullwidth comma ，
+    case 0xFF1AU: // Fullwidth colon ：
+    case 0xFF1BU: // Fullwidth semicolon ；
+    case 0xFF1FU: // Fullwidth question ？
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::size_t SnapToCodepointBoundary(std::string_view text, std::size_t byte_pos) noexcept {
+    if (byte_pos >= text.size()) {
+        return text.size();
+    }
+    std::size_t idx = 0;
+    std::uint32_t cp = 0;
+    while (idx < text.size()) {
+        const std::size_t start = idx;
+        if (!DecodeUtf8Codepoint(text, idx, cp)) {
+            break;
+        }
+        if (byte_pos < idx) {
+            return start;
+        }
+    }
+    return text.size();
+}
+
+std::size_t PrevCodepointBoundary(std::string_view text, std::size_t byte_pos) noexcept {
+    if (byte_pos == 0 || text.empty()) {
+        return 0;
+    }
+    const std::size_t clamped = std::min(byte_pos, text.size());
+    std::size_t prev = 0;
+    std::size_t idx = 0;
+    std::uint32_t cp = 0;
+    while (idx < clamped) {
+        prev = idx;
+        if (!DecodeUtf8Codepoint(text, idx, cp)) {
+            break;
+        }
+    }
+    return prev;
+}
+
+std::size_t NextCodepointBoundary(std::string_view text, std::size_t byte_pos) noexcept {
+    if (byte_pos >= text.size()) {
+        return text.size();
+    }
+    std::size_t idx = SnapToCodepointBoundary(text, byte_pos);
+    std::uint32_t cp = 0;
+    DecodeUtf8Codepoint(text, idx, cp);
+    return idx;
+}
+
 bool IsTranslationFailure(TranslationPhase phase) {
     return phase == TranslationPhase::Failed || phase == TranslationPhase::TimedOut ||
            phase == TranslationPhase::Offline || phase == TranslationPhase::Unconfigured;
@@ -86,9 +155,7 @@ void TrimUtf8SpacesInPlace(std::string_view &view) noexcept {
 
 } // namespace
 
-SentenceState::SentenceState(bool sentence_mode, bool default_english_output)
-    : sentence_mode_enabled_(sentence_mode),
-      output_mode_(default_english_output ? OutputMode::English : OutputMode::Chinese) {
+SentenceState::SentenceState(bool sentence_mode) : sentence_mode_enabled_(sentence_mode) {
     BumpRevision();
 }
 
@@ -103,11 +170,6 @@ void SentenceState::SetSentenceModeEnabled(bool enabled) {
         return;
     }
     sentence_mode_enabled_ = enabled;
-    ClearPendingFlags();
-}
-
-void SentenceState::SetOutputMode(OutputMode mode) {
-    output_mode_ = mode;
     ClearPendingFlags();
 }
 
@@ -193,7 +255,114 @@ void SentenceState::ClearPreview() noexcept {
     }
 }
 
-SentenceAction SentenceState::AddSelection(std::string_view text, std::string_view original_pinyin) {
+void SentenceState::RefreshAfterBufferEdit(SentenceAction &action) {
+    BumpRevision();
+    ClearPreview();
+    if (buffer_.empty()) {
+        action.cancel_translation = true;
+        action.clear_composition = true;
+    } else if (sentence_mode_enabled_) {
+        if (CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
+            phase_ = TranslationPhase::Pending;
+            translated_source_ = buffer_;
+            action.request_translation = true;
+            action.request_immediate = false;
+            action.translation_source = buffer_;
+        } else {
+            action.cancel_translation = true;
+        }
+    }
+}
+
+SentenceAction SentenceState::SetCursorBytes(std::size_t byte_pos) {
+    SentenceAction action = CancelPending();
+    cursor_bytes_ = SnapToCodepointBoundary(buffer_, byte_pos);
+    return action;
+}
+
+SentenceAction SentenceState::MoveLeft() {
+    SentenceAction action = CancelPending();
+    if (cursor_bytes_ > 0) {
+        cursor_bytes_ = PrevCodepointBoundary(buffer_, cursor_bytes_);
+    }
+    return action;
+}
+
+SentenceAction SentenceState::MoveRight() {
+    SentenceAction action = CancelPending();
+    if (cursor_bytes_ < buffer_.size()) {
+        cursor_bytes_ = NextCodepointBoundary(buffer_, cursor_bytes_);
+    }
+    return action;
+}
+
+SentenceAction SentenceState::MoveLeftClause() {
+    SentenceAction action = CancelPending();
+    if (cursor_bytes_ == 0) {
+        return action;
+    }
+    std::size_t pos = PrevCodepointBoundary(buffer_, cursor_bytes_);
+    while (pos > 0) {
+        std::size_t probe = pos;
+        std::uint32_t cp = 0;
+        if (!DecodeUtf8Codepoint(buffer_, probe, cp) || !IsClauseSeparator(cp)) {
+            break;
+        }
+        pos = PrevCodepointBoundary(buffer_, pos);
+    }
+    while (pos > 0) {
+        const std::size_t prev = PrevCodepointBoundary(buffer_, pos);
+        std::size_t probe = prev;
+        std::uint32_t cp = 0;
+        if (!DecodeUtf8Codepoint(buffer_, probe, cp) || IsClauseSeparator(cp)) {
+            break;
+        }
+        pos = prev;
+    }
+    cursor_bytes_ = pos;
+    return action;
+}
+
+SentenceAction SentenceState::MoveRightClause() {
+    SentenceAction action = CancelPending();
+    if (cursor_bytes_ >= buffer_.size()) {
+        return action;
+    }
+    std::size_t pos = cursor_bytes_;
+    bool skipped_non_sep = false;
+    while (pos < buffer_.size()) {
+        std::size_t next = pos;
+        std::uint32_t cp = 0;
+        if (!DecodeUtf8Codepoint(buffer_, next, cp)) {
+            break;
+        }
+        if (IsClauseSeparator(cp)) {
+            pos = next;
+            if (skipped_non_sep) {
+                break;
+            }
+        } else {
+            skipped_non_sep = true;
+            pos = next;
+        }
+    }
+    cursor_bytes_ = pos;
+    return action;
+}
+
+SentenceAction SentenceState::MoveHome() {
+    SentenceAction action = CancelPending();
+    cursor_bytes_ = 0;
+    return action;
+}
+
+SentenceAction SentenceState::MoveEnd() {
+    SentenceAction action = CancelPending();
+    cursor_bytes_ = buffer_.size();
+    return action;
+}
+
+SentenceAction SentenceState::InsertAtCursor(std::string_view text, std::string_view original_pinyin) {
     SentenceAction action;
     if (text.empty()) {
         return action;
@@ -217,89 +386,135 @@ SentenceAction SentenceState::AddSelection(std::string_view text, std::string_vi
         action.cancel_watchdog = true;
     }
 
-    buffer_.append(text.data(), text.size());
-    chunks_.push_back({text.size(), std::string(original_pinyin)});
-    BumpRevision();
-    ClearPreview();
+    const std::size_t insert_pos = std::min(cursor_bytes_, buffer_.size());
+    const bool at_end = (insert_pos == buffer_.size());
 
-    if (output_mode_ == OutputMode::English) {
-        if (CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
-            phase_ = TranslationPhase::Pending;
-            translated_source_ = buffer_;
-            action.request_translation = true;
-            action.request_immediate = false;
-            action.translation_source = buffer_;
-        } else {
-            action.cancel_translation = true;
+    buffer_.insert(insert_pos, text.data(), text.size());
+    cursor_bytes_ = insert_pos + text.size();
+
+    if (at_end) {
+        chunks_.push_back({insert_pos, text.size(), std::string(original_pinyin)});
+    } else {
+        chunks_.erase(std::remove_if(chunks_.begin(), chunks_.end(),
+                                     [insert_pos](const Chunk &c) {
+                                         return c.start_bytes < insert_pos && insert_pos < c.start_bytes + c.bytes;
+                                     }),
+                      chunks_.end());
+        for (Chunk &c : chunks_) {
+            if (c.start_bytes >= insert_pos) {
+                c.start_bytes += text.size();
+            }
+        }
+        auto it = std::lower_bound(chunks_.begin(), chunks_.end(), insert_pos,
+                                   [](const Chunk &c, std::size_t pos) { return c.start_bytes < pos; });
+        chunks_.insert(it, Chunk{insert_pos, text.size(), std::string(original_pinyin)});
+    }
+
+    RefreshAfterBufferEdit(action);
+    return action;
+}
+
+SentenceAction SentenceState::BackspaceAtCursor() {
+    SentenceAction action;
+    if (buffer_.empty()) {
+        return action;
+    }
+    if (pending_auto_commit_) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+    }
+    if (cursor_bytes_ == 0) {
+        return action;
+    }
+
+    const std::size_t prev = PrevCodepointBoundary(buffer_, cursor_bytes_);
+    const std::size_t del_len = cursor_bytes_ - prev;
+    buffer_.erase(prev, del_len);
+
+    chunks_.erase(std::remove_if(chunks_.begin(), chunks_.end(),
+                                 [prev, end = cursor_bytes_](const Chunk &c) {
+                                     return c.start_bytes < end && prev < c.start_bytes + c.bytes;
+                                 }),
+                  chunks_.end());
+    for (Chunk &c : chunks_) {
+        if (c.start_bytes >= cursor_bytes_) {
+            c.start_bytes -= del_len;
         }
     }
+    cursor_bytes_ = prev;
+
+    RefreshAfterBufferEdit(action);
     return action;
+}
+
+SentenceAction SentenceState::DeleteAtCursor() {
+    SentenceAction action;
+    if (buffer_.empty()) {
+        return action;
+    }
+    if (pending_auto_commit_) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+    }
+    if (cursor_bytes_ >= buffer_.size()) {
+        return action;
+    }
+
+    const std::size_t next = NextCodepointBoundary(buffer_, cursor_bytes_);
+    const std::size_t del_len = next - cursor_bytes_;
+    buffer_.erase(cursor_bytes_, del_len);
+
+    chunks_.erase(std::remove_if(chunks_.begin(), chunks_.end(),
+                                 [start = cursor_bytes_, next](const Chunk &c) {
+                                     return c.start_bytes < next && start < c.start_bytes + c.bytes;
+                                 }),
+                  chunks_.end());
+    for (Chunk &c : chunks_) {
+        if (c.start_bytes >= next) {
+            c.start_bytes -= del_len;
+        }
+    }
+
+    RefreshAfterBufferEdit(action);
+    return action;
+}
+
+SentenceAction SentenceState::BackspaceChunkUndo() {
+    SentenceAction action;
+    if (buffer_.empty()) {
+        return action;
+    }
+    if (!IsCursorAtEnd() || chunks_.empty() || chunks_.back().start_bytes + chunks_.back().bytes != buffer_.size()) {
+        return BackspaceAtCursor();
+    }
+    if (pending_auto_commit_) {
+        ClearPendingFlags();
+        action.cancel_watchdog = true;
+    }
+
+    Chunk last = std::move(chunks_.back());
+    chunks_.pop_back();
+    buffer_.erase(last.start_bytes);
+    cursor_bytes_ = buffer_.size();
+    action.restore_pinyin = std::move(last.original_pinyin);
+
+    RefreshAfterBufferEdit(action);
+    return action;
+}
+
+SentenceAction SentenceState::AddSelection(std::string_view text, std::string_view original_pinyin) {
+    return InsertAtCursor(text, original_pinyin);
 }
 
 SentenceAction SentenceState::AppendPunctuation(std::string_view punctuation) {
-    SentenceAction action;
     if (!sentence_mode_enabled_ || buffer_.empty() || punctuation.empty()) {
-        return action;
+        return {};
     }
-    if (CountUtf8Codepoints(buffer_) + CountUtf8Codepoints(punctuation) > kMaxSentenceCodepoints) {
-        action.rejected = true;
-        action.notice = "句子较长，请先提交或分句输入";
-        return action;
-    }
-    if (pending_auto_commit_) {
-        ClearPendingFlags();
-        action.cancel_watchdog = true;
-    }
-
-    buffer_.append(punctuation.data(), punctuation.size());
-    chunks_.push_back({punctuation.size(), {}});
-    BumpRevision();
-    ClearPreview();
-
-    if (output_mode_ == OutputMode::English) {
-        if (CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
-            phase_ = TranslationPhase::Pending;
-            translated_source_ = buffer_;
-            action.request_translation = true;
-            action.request_immediate = false;
-            action.translation_source = buffer_;
-        } else {
-            action.cancel_translation = true;
-        }
-    }
-    return action;
+    return InsertAtCursor(punctuation, {});
 }
 
 SentenceAction SentenceState::BackspaceUndo() {
-    SentenceAction action;
-    if (buffer_.empty()) {
-        return action;
-    }
-    if (pending_auto_commit_) {
-        ClearPendingFlags();
-        action.cancel_watchdog = true;
-    }
-
-    auto &last = chunks_.back();
-    buffer_.resize(buffer_.size() - last.bytes);
-    action.restore_pinyin = std::move(last.original_pinyin);
-    chunks_.pop_back();
-
-    BumpRevision();
-    ClearPreview();
-    if (buffer_.empty()) {
-        action.cancel_translation = true;
-        action.clear_composition = true;
-    } else if (output_mode_ == OutputMode::English && CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
-        phase_ = TranslationPhase::Pending;
-        translated_source_ = buffer_;
-        action.request_translation = true;
-        action.request_immediate = false;
-        action.translation_source = buffer_;
-    } else {
-        action.cancel_translation = true;
-    }
-    return action;
+    return BackspaceChunkUndo();
 }
 
 SentenceAction SentenceState::HandleEnter(bool api_usable) {
@@ -308,7 +523,7 @@ SentenceAction SentenceState::HandleEnter(bool api_usable) {
         return action;
     }
 
-    if (!sentence_mode_enabled_ || output_mode_ == OutputMode::Chinese) {
+    if (!sentence_mode_enabled_ || !ContainsHan(buffer_)) {
         action.commit_now = true;
         action.commit_text = buffer_;
         action.clear_composition = true;
@@ -374,26 +589,6 @@ SentenceAction SentenceState::HandleCtrlEnter() {
     return action;
 }
 
-SentenceAction SentenceState::ToggleShift() {
-    SentenceAction action;
-    output_mode_ = (output_mode_ == OutputMode::English) ? OutputMode::Chinese : OutputMode::English;
-    if (output_mode_ == OutputMode::Chinese) {
-        return DismissTranslation();
-    }
-    if (sentence_mode_enabled_ && !buffer_.empty() && CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
-        if (translated_source_ != buffer_ || phase_ == TranslationPhase::Idle || IsTranslationFailure(phase_)) {
-            BumpRevision();
-            ClearPreview();
-            phase_ = TranslationPhase::Pending;
-            translated_source_ = buffer_;
-            action.request_translation = true;
-            action.request_immediate = false;
-            action.translation_source = buffer_;
-        }
-    }
-    return action;
-}
-
 SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
     SentenceAction action;
     if (buffer_.empty()) {
@@ -403,8 +598,7 @@ SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
     ClearPendingFlags();
     BumpRevision();
     ClearPreview();
-    if (!request_refresh || !sentence_mode_enabled_ || output_mode_ != OutputMode::English ||
-        CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
+    if (!request_refresh || !sentence_mode_enabled_ || CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
         action.cancel_translation = request_refresh;
         return action;
     }
@@ -418,8 +612,8 @@ SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
 
 SentenceAction SentenceState::ResumeAutoPreview() {
     SentenceAction action;
-    if (!sentence_mode_enabled_ || output_mode_ != OutputMode::English || buffer_.empty() ||
-        phase_ != TranslationPhase::Idle || CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
+    if (!sentence_mode_enabled_ || buffer_.empty() || phase_ != TranslationPhase::Idle ||
+        CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
         return action;
     }
     BumpRevision();
@@ -459,6 +653,7 @@ SentenceAction SentenceState::Reset() {
     action.clear_composition = had_anything;
 
     buffer_.clear();
+    cursor_bytes_ = 0;
     chunks_.clear();
     if (buffer_.capacity() > 512) {
         std::string{}.swap(buffer_);
@@ -520,8 +715,8 @@ SentenceAction SentenceState::OnWatchdogTimeout(std::uint64_t request_id) {
 }
 
 std::string SentenceState::StatusLine(bool api_usable) const {
-    if (!sentence_mode_enabled_ || output_mode_ == OutputMode::Chinese) {
-        return "中文输出：Enter 或 Ctrl+Enter 提交；Shift 切换英文";
+    if (!sentence_mode_enabled_) {
+        return "Enter 或 Ctrl+Enter 提交中文";
     }
     if (!api_usable) {
         return "请在设置应用（arong-study-app）中配置接口与模型；Ctrl+Enter 可提交中文";
@@ -533,7 +728,7 @@ std::string SentenceState::StatusLine(bool api_usable) const {
     case TranslationPhase::Pending:
         return "正在预览整句；空格继续选词，Enter 确认英文";
     case TranslationPhase::Ready:
-        return translation_text_.size() <= kMaxTranslationBytes ? "Enter 确认英文；Ctrl+Enter 提交中文；Shift 切换输出"
+        return translation_text_.size() <= kMaxTranslationBytes ? "Enter 确认英文；Ctrl+Enter 提交中文"
                                                                 : "英文译文过长，请分句输入；Ctrl+Enter 可提交中文";
     case TranslationPhase::Failed:
         return "翻译失败：Enter 重试，Ctrl+Enter 提交中文";
@@ -557,10 +752,7 @@ std::string SentenceState::BarLabel(bool im_active) const {
         return "en";
     }
     if (!sentence_mode_enabled_) {
-        return output_mode_ == OutputMode::Chinese ? "cn" : "en";
-    }
-    if (output_mode_ == OutputMode::Chinese) {
-        return "cn";
+        return "中";
     }
     if (pending_auto_commit_ || phase_ == TranslationPhase::Pending) {
         return "译…";

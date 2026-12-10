@@ -284,6 +284,7 @@ assert_contains "$help_out" "--disable" "--help missing --disable"
 assert_contains "$help_out" "--rollback" "--help missing --rollback"
 assert_contains "$help_out" "--waybar" "--help missing --waybar"
 assert_contains "$help_out" "--doctor" "--help missing --doctor"
+assert_contains "$help_out" "--fix-shift-hotkey" "--help missing --fix-shift-hotkey"
 pass "arong-studyctl --help succeeds"
 
 version_out="$("$CTL_BIN" --version)"
@@ -407,20 +408,19 @@ assert_file_contains "${cfg_root}/fcitx5/config" 'ActiveByDefault=False' "--dry-
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'prompt_id = "daily"' "--dry-run --set-prompt mutated config.toml"
 pass "arong-studyctl --dry-run prevents mutations across set-startup/set-prompt/set-cet/toggle commands"
 
-# Config mutation commands (including hermetic --toggle-output and --toggle-sentence with --config-root)
+# Config mutation commands (including hermetic --toggle-sentence with --config-root)
 "$CTL_BIN" --set-prompt academic --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --set-cet off --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --set-startup cn --config-root "$cfg_root" --state-root "$state_root"
-"$CTL_BIN" --toggle-output --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'prompt_id = "academic"' "--set-prompt failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_vocabulary = false' "--set-cet off failed"
-assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'default_output_english = false' "--toggle-output failed"
+assert_file_not_contains "${cfg_root}/arong-study-ime/config.toml" 'default_output_english' "removed default_output_english leaked into config.toml"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = true' "--toggle-sentence first toggle failed"
 "$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = false' "--toggle-sentence second toggle failed"
 assert_file_contains "${cfg_root}/fcitx5/config" 'ActiveByDefault=True' "--set-startup cn failed"
-pass "arong-studyctl --set-prompt, --set-cet, --set-startup, --toggle-output, and --toggle-sentence persist cleanly"
+pass "arong-studyctl --set-prompt, --set-cet, --set-startup, and --toggle-sentence persist cleanly"
 
 # Disable preserves config & backups while removing arongstudy
 "$CTL_BIN" --disable --no-plugin --config-root "$cfg_root" --state-root "$state_root" >/dev/null
@@ -771,5 +771,61 @@ doc_val_out="$(PATH="${mock_bin}:$PATH" ARONG_DEV_SPOKEN_DICT_PATH="$doc_stub_di
   "$CTL_BIN" --doctor --config-root "$doc_cfg" --state-root "$doc_state" || true)"
 assert_contains "$doc_val_out" "[FAIL] Omarchy plugin" "--doctor did not fail on failing omarchy plugin validate"
 pass "arong-studyctl --doctor enforces 0600 perms and validates theme, env.d, dicts, and plugin"
+
+# Shift_L AltTriggerKeys conflict detection (--doctor) & explicit opt-in --fix-shift-hotkey
+shift_cfg="${test_root}/shift-cfg"
+shift_state="${test_root}/shift-state"
+mkdir -p "${shift_cfg}/fcitx5" "$shift_state"
+cat >"${shift_cfg}/fcitx5/config" <<'EOF'
+# Keep header comment
+[Hotkey/TriggerKeys]
+0=Control+space
+
+[Hotkey/AltTriggerKeys]
+# Omarchy default Shift_L
+0=Shift_L
+1=Shift_R
+
+[Behavior]
+ActiveByDefault=False
+EOF
+
+# --enable and --doctor must NEVER implicitly mutate [Hotkey/AltTriggerKeys]
+"$CTL_BIN" --enable --no-plugin --config-root "$shift_cfg" --state-root "$shift_state" >/dev/null
+assert_file_contains "${shift_cfg}/fcitx5/config" "0=Shift_L" "--enable must not implicitly remove Shift_L"
+
+shift_doc_before="$("$CTL_BIN" --doctor --config-root "$shift_cfg" --state-root "$shift_state" || true)"
+assert_contains "$shift_doc_before" "[WARN] Shift_L hotkey" "--doctor did not warn on AltTriggerKeys Shift_L"
+assert_contains "$shift_doc_before" "--fix-shift-hotkey" "--doctor did not suggest --fix-shift-hotkey"
+assert_file_contains "${shift_cfg}/fcitx5/config" "0=Shift_L" "--doctor must not mutate fcitx5/config"
+
+# --fix-shift-hotkey --dry-run makes zero mutations and creates no extra backup
+shift_backups_before="$(find "${shift_state}/community.arong-study-ime/backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d '[:space:]')"
+shift_dry_out="$("$CTL_BIN" --fix-shift-hotkey --dry-run --config-root "$shift_cfg" --state-root "$shift_state")"
+assert_contains "$shift_dry_out" "[dry-run]" "--fix-shift-hotkey --dry-run missing dry-run marker"
+shift_backups_after="$(find "${shift_state}/community.arong-study-ime/backups" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d '[:space:]')"
+assert_eq "$shift_backups_before" "$shift_backups_after" "--fix-shift-hotkey --dry-run created unexpected backup"
+assert_file_contains "${shift_cfg}/fcitx5/config" "0=Shift_L" "--fix-shift-hotkey --dry-run mutated fcitx5/config"
+
+# Explicit --fix-shift-hotkey removes Shift_L, preserves Shift_R (re-indexed to 0=Shift_R) & comments
+"$CTL_BIN" --fix-shift-hotkey --config-root "$shift_cfg" --state-root "$shift_state" >/dev/null
+assert_file_not_contains "${shift_cfg}/fcitx5/config" "=Shift_L" "--fix-shift-hotkey did not remove Shift_L"
+assert_file_contains "${shift_cfg}/fcitx5/config" "[Hotkey/AltTriggerKeys]" "--fix-shift-hotkey dropped AltTriggerKeys section"
+assert_file_contains "${shift_cfg}/fcitx5/config" "# Omarchy default Shift_L" "--fix-shift-hotkey dropped inline section comment"
+assert_file_contains "${shift_cfg}/fcitx5/config" "0=Shift_R" "--fix-shift-hotkey did not preserve/re-index Shift_R"
+assert_file_contains "${shift_cfg}/fcitx5/config" "# Keep header comment" "--fix-shift-hotkey dropped comments"
+assert_file_contains "${shift_cfg}/fcitx5/config" "0=Control+space" "--fix-shift-hotkey dropped TriggerKeys"
+
+shift_doc_after="$("$CTL_BIN" --doctor --config-root "$shift_cfg" --state-root "$shift_state" || true)"
+assert_contains "$shift_doc_after" "[OK]   Shift_L hotkey" "--doctor did not report OK after --fix-shift-hotkey"
+
+# Idempotent second run
+shift_second_out="$("$CTL_BIN" --fix-shift-hotkey --config-root "$shift_cfg" --state-root "$shift_state")"
+assert_contains "$shift_second_out" "no changes needed" "--fix-shift-hotkey second run was not idempotent"
+
+# --rollback restores original Shift_L cleanly
+"$CTL_BIN" --rollback --config-root "$shift_cfg" --state-root "$shift_state" >/dev/null
+assert_file_contains "${shift_cfg}/fcitx5/config" "0=Shift_L" "--rollback did not restore Shift_L"
+pass "arong-studyctl --doctor detects Shift_L conflict and --fix-shift-hotkey removes/rolls back atomically"
 
 printf '1..%d\n' "$tests_run"

@@ -102,6 +102,7 @@ AsyncRequestOrigin FindMixedRequestOrigin(const std::string &input, uint64_t gen
 std::string CandidateTextForOutput(const std::string &text);
 std::wstring BuildCreateWordPipePayload(const std::string &remaining_raw_input_with_cases,
                                         const std::string &current_word, const std::wstring &caret_suffix = {});
+std::wstring BuildSentenceCaretSuffix(uint64_t client_id, std::size_t raw_caret);
 // Safe PostMessage wrappers: never post to a null/destroyed HWND (which would
 // leak messages into the calling thread's undrained thread message queue).
 bool PostToMainWindow(UINT msg, WPARAM wparam = 0, LPARAM lparam = 0);
@@ -226,7 +227,7 @@ void DeliverSentenceTranslationIfReady();
 bool DismissSentenceTranslation();
 bool ToggleSentencePreview();
 void PopulateSentencePreview(Global::CandidatePageSnapshot &page);
-void HoldSentenceComposition();
+void HoldSentenceComposition(uint64_t client_id = 0);
 bool RetainSelectedSentence(uint64_t client_id);
 bool SentenceModeForClient(uint64_t client_id);
 void SendSentenceTranslationState(uint64_t client_id, uint64_t activation_epoch);
@@ -238,6 +239,7 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
 void HandleSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id,
                                 bool force_chinese = false);
 bool HandleSentencePunctuation(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id, WCHAR punctuation);
+void HandleSentenceRawMerge(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id, bool uppercase);
 bool ResolveCandidateItem(int one_based_index, WordItem &item);
 bool SendCurrentDataToClient(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id);
 } // namespace FanyNamedPipe

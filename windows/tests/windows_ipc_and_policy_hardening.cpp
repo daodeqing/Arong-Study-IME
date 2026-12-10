@@ -212,15 +212,14 @@ int TestOverlappedMultiFrameSliceDrainAndStalledTimeout()
 
 int TestSentenceCapabilityPunctuationPolicy()
 {
-    // P1-7: FollowedPunctuationOpen must stay Chinese when sentence capability
-    // is NOT negotiated (effective sentenceEnabled == false), even if
-    // englishOutput is true.
+    // FollowedPunctuationOpen depends strictly on IME open state (Chinese / EN译 vs EN)
+    // and Caps Lock, without closing punctuation based on legacy output-language submode.
     CHECK(FollowedPunctuationOpen(/*imeOpen=*/true, /*capsLock=*/false, /*sentenceEnabled=*/false,
                                   /*englishOutput=*/true) == true);
     CHECK(FollowedPunctuationOpen(/*imeOpen=*/true, /*capsLock=*/false, /*sentenceEnabled=*/true,
-                                  /*englishOutput=*/true) == false);
-    CHECK(FollowedPunctuationOpen(/*imeOpen=*/true, /*capsLock=*/false, /*sentenceEnabled=*/true,
-                                  /*englishOutput=*/false) == true);
+                                  /*englishOutput=*/true) == true);
+    CHECK(FollowedPunctuationOpen(/*imeOpen=*/false, /*capsLock=*/false, /*sentenceEnabled=*/true,
+                                  /*englishOutput=*/false) == false);
     return 0;
 }
 

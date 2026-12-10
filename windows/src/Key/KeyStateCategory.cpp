@@ -92,7 +92,8 @@ HRESULT CKeyStateCategory::KeyStateHandler(KEYSTROKE_FUNCTION function, KeyHandl
 
     case FUNCTION_COMMIT_RAW_LETTERS:
     case FUNCTION_COMMIT_RAW_UPPERCASE:
-        return _pTextService->_HandleCommitRawLetters(dto.ec, dto.pContext, function == FUNCTION_COMMIT_RAW_UPPERCASE);
+        return _pTextService->_HandleCommitRawLetters(dto.ec, dto.pContext, function == FUNCTION_COMMIT_RAW_UPPERCASE,
+                                                      dto.requestId);
 
     case FUNCTION_INSERT_TEXT:
         return _pTextService->_HandleInsertText(dto.ec, dto.pContext, dto.prefetchedText);
@@ -133,6 +134,8 @@ HRESULT CKeyStateCategory::KeyStateHandler(KEYSTROKE_FUNCTION function, KeyHandl
 
     case FUNCTION_MOVE_LEFT:
     case FUNCTION_MOVE_RIGHT:
+    case FUNCTION_MOVE_HOME:
+    case FUNCTION_MOVE_END:
         return HandleKeyArrow(dto);
 
     case FUNCTION_MOVE_LEFT_SEGMENT:

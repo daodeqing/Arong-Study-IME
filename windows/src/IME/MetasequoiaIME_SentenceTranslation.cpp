@@ -129,18 +129,21 @@ HRESULT CMetasequoiaIME::_ApplySentenceTranslationCommit(TfEditCookie cookie, IT
     TF_SELECTION selection = {};
     ULONG fetched = 0;
     ITfRange *compositionRange = nullptr;
-    LONG start = 1, end = 1;
-    bool atEnd = false;
+    BOOL isEmpty = FALSE;
+    bool covered = false;
     if (SUCCEEDED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) && fetched == 1 &&
         selection.range && _pComposition && SUCCEEDED(_pComposition->GetRange(&compositionRange)) && compositionRange)
-        atEnd = SUCCEEDED(selection.range->CompareStart(cookie, compositionRange, TF_ANCHOR_END, &start)) &&
-                SUCCEEDED(selection.range->CompareEnd(cookie, compositionRange, TF_ANCHOR_END, &end)) && start == 0 &&
-                end == 0;
+    {
+        // Allow mid-sentence caret positions inside the active composition while still
+        // rejecting selections that moved outside the composition or selected a range.
+        covered = SUCCEEDED(selection.range->IsEmpty(cookie, &isEmpty)) && isEmpty != FALSE &&
+                  _IsRangeCovered(cookie, selection.range, compositionRange) != FALSE;
+    }
     if (selection.range)
         selection.range->Release();
     if (compositionRange)
         compositionRange->Release();
-    if (!atEnd)
+    if (!covered)
     {
         _CancelSentenceTranslationCommit();
         return S_FALSE;

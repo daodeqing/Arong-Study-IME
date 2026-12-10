@@ -157,7 +157,7 @@ bool IsCandidateNavigationKey(UINT keycode)
 }
 
 bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool client_supports_restore,
-                             bool &composition_restored)
+                             bool &composition_restored, bool sentence_mode = false)
 {
     composition_restored = false;
     std::string raw = g_inputSession->get_pinyin_sequence_with_cases();
@@ -224,6 +224,13 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
         return true;
     }
 
+    if ((keycode == VK_HOME || keycode == VK_END) && (modifiers_down & FanyImeIpc::kKeyModifierMask) == 0)
+    {
+        composition.caret_position = keycode == VK_HOME ? 0 : raw.size();
+        resegment_by_caret();
+        return true;
+    }
+
     // A spelling emptied by a segment Backspace below keeps the creating-word
     // state alive with the word alone (PRD R3), so the empty-raw cleanup has to
     // know this key produced that state on purpose.
@@ -239,9 +246,10 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
         const bool segment_backspace = FanyImeIpc::IsSegmentBackspaceKey(keycode, modifiers_down);
         const bool segment_supported =
             segment_backspace && client_supports_restore && !IsUiLessMode() && !g_english_input_mode;
-        if (segment_supported && FanyImeIpc::ShouldDropCreatingWordSegment(
-                                     composition.creating_word.active, IsUiLessMode(), client_supports_restore,
-                                     composition.caret_position, composition.selection_history.size()))
+        if (segment_supported && (!sentence_mode || composition.creating_word.is_cursor_at_end()) &&
+            FanyImeIpc::ShouldDropCreatingWordSegment(composition.creating_word.active, IsUiLessMode(),
+                                                      client_supports_restore, composition.caret_position,
+                                                      composition.selection_history.size()))
         {
             // R3: nothing is left before the caret, so the key removes the last
             // selected segment itself. Its spelling is discarded -- unlike the
@@ -270,7 +278,7 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
             }
         }
 
-        if (!composition_restored &&
+        if (!composition_restored && !sentence_mode &&
             FanyImeIpc::ShouldRetreatCreatingWordSelection(
                 composition.creating_word.active, IsUiLessMode(), client_supports_restore, raw.size(),
                 composition.selection_history.size(), composition.last_selection_raw_edited()))
@@ -313,6 +321,11 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
         if (composition.caret_position < raw.size())
         {
             raw.erase(composition.caret_position, 1);
+            if (sentence_mode && raw.empty() && !composition.creating_word.word.empty())
+            {
+                keep_creating_word_after_empty_raw = true;
+                composition_restored = client_supports_restore && !IsUiLessMode();
+            }
         }
     }
     else
@@ -348,8 +361,7 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
         composition.note_raw_inserted();
     }
 
-    if (GetConfiguredSentenceTranslationEnabled() && composition_restored && raw.empty() &&
-        !composition.creating_word.word.empty())
+    if (sentence_mode && raw.empty() && !composition.creating_word.word.empty())
         keep_creating_word_after_empty_raw = true;
 
     if (raw.empty() && !keep_creating_word_after_empty_raw)
@@ -657,8 +669,8 @@ void HandleCreatingWordEscape(uint64_t client_id, uint64_t activation_epoch, uin
         composition.caret_position = 0;
         composition.restored_selection_highlight = {};
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
-        Global::candidate_ui.selected_text =
-            BuildCreateWordPipePayload(std::string{}, composition.creating_word.word, L"\t0");
+        Global::candidate_ui.selected_text = BuildCreateWordPipePayload(std::string{}, composition.creating_word.word,
+                                                                        BuildSentenceCaretSuffix(client_id, 0));
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
         if (GetConfiguredCandidateWindowPreeditStyle() == "empty")
         {
@@ -715,27 +727,30 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     // 是否生效以标记为准而不是再查配置：配置刚改、TSF 还没收到新状态时，两边仍按同一个约定走。
     const bool horizontal_arrow_request = (Global::ModifiersDown & FanyImePipeFlags::HorizontalArrowSelection) != 0;
     Global::ModifiersDown &= ~FanyImePipeFlags::HorizontalArrowSelection;
+    const bool raw_merge_request = (Global::ModifiersDown & FanyImePipeFlags::SentenceRawMerge) != 0;
+    Global::ModifiersDown &= ~FanyImePipeFlags::SentenceRawMerge;
+
+    if (raw_merge_request)
+    {
+        HandleSentenceRawMerge(client_id, activation_epoch, request_id, Global::Keycode == VK_CAPITAL);
+        return;
+    }
 
     // MainPipeClientThread only enqueues this from a negotiated client with a known action.
     if (namedpipeData.event_type == FanyImePipeEventType::InputStateAction)
     {
         if (namedpipeData.keycode == static_cast<unsigned>(FanyImeInputStateShortcuts::Action::OutputLanguage))
         {
-            if (GetConfiguredSentenceTranslationEnabled() && !g_english_input_mode)
-                SetEnglishInputMode(false);
-            ToggleOutputLanguage(client_id, activation_epoch, namedpipeData.point[0], namedpipeData.point[1]);
-            if (SentenceModeForClient(client_id))
+            if (g_english_input_mode)
             {
-                UpdateSentenceTranslationPreview();
-                if (!RefreshSentenceTranslationPreview() &&
-                    (!GlobalIme::composition.creating_word.word.empty() || !Global::candidate_ui.items.empty()))
-                {
+                ToggleOutputLanguage(client_id, activation_epoch, namedpipeData.point[0], namedpipeData.point[1]);
+                if (g_inputSession && !g_inputSession->get_pinyin_sequence_with_cases().empty())
                     RefreshCandidatePageUi(true);
-                }
             }
-            else if (g_english_input_mode && g_inputSession &&
-                     !g_inputSession->get_pinyin_sequence_with_cases().empty())
-                RefreshCandidatePageUi(true);
+            else if (!SentenceModeForClient(client_id))
+            {
+                ToggleOutputLanguage(client_id, activation_epoch, namedpipeData.point[0], namedpipeData.point[1]);
+            }
         }
         else
         {
@@ -762,12 +777,109 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         return;
     }
 
-    if (SentenceModeForClient(client_id) && Global::Keycode == VK_DELETE &&
+    if (SentenceModeForClient(client_id) && g_inputSession &&
         g_inputSession->get_pinyin_sequence_with_cases().empty() && !GlobalIme::composition.creating_word.word.empty())
     {
-        HoldSentenceComposition();
-        SendCurrentDataToClient(client_id, activation_epoch, request_id);
-        return;
+        const uint32_t mods = Global::ModifiersDown & FanyImeIpc::kKeyModifierMask;
+        auto &composition = GlobalIme::composition;
+        const auto send_sentence_state = [&]() {
+            Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
+            Global::candidate_ui.selected_text = BuildCreateWordPipePayload(
+                std::string{}, composition.creating_word.word, BuildSentenceCaretSuffix(client_id, 0));
+            SendCurrentDataToClient(client_id, activation_epoch, request_id);
+        };
+        if (((Global::Keycode == VK_LEFT || Global::Keycode == VK_RIGHT) &&
+             (mods == 0u || mods == FanyImeIpc::kModifierControl)) ||
+            ((Global::Keycode == VK_HOME || Global::Keycode == VK_END) && mods == 0u))
+        {
+            if (Global::Keycode == VK_LEFT)
+                composition.creating_word.move_left();
+            else if (Global::Keycode == VK_RIGHT)
+                composition.creating_word.move_right();
+            else if (Global::Keycode == VK_HOME)
+                composition.creating_word.move_home();
+            else
+                composition.creating_word.move_end();
+            // Pure cursor movement never re-triggers translation; only refresh the
+            // candidate window's preedit caret indicator and sync TSF caret.
+            RefreshSentenceTranslationPreview();
+            send_sentence_state();
+            return;
+        }
+        if ((Global::Keycode == VK_UP || Global::Keycode == VK_DOWN || Global::Keycode == VK_PRIOR ||
+             Global::Keycode == VK_NEXT) &&
+            mods == 0u)
+        {
+            Global::MsgTypeToTsf = Global::DataFromServerMsgType::NavigationIgnored;
+            Global::candidate_ui.selected_text.clear();
+            SendCurrentDataToClient(client_id, activation_epoch, request_id);
+            return;
+        }
+        if (Global::Keycode == VK_DELETE && (mods == 0u || mods == FanyImeIpc::kModifierControl))
+        {
+            if (composition.creating_word.delete_at_cursor())
+            {
+                composition.selection_history.clear();
+                if (composition.creating_word.word.empty())
+                {
+                    PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
+                    ClearState();
+                    Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
+                    Global::candidate_ui.selected_text = L"\t\t\t0";
+                    SendCurrentDataToClient(client_id, activation_epoch, request_id);
+                    return;
+                }
+                UpdateSentenceTranslationPreview();
+                RefreshSentenceTranslationPreview();
+            }
+            send_sentence_state();
+            return;
+        }
+        if (Global::Keycode == VK_BACK && (mods == 0u || mods == FanyImeIpc::kModifierControl))
+        {
+            const bool ctrl_tail_undo = mods == FanyImeIpc::kModifierControl &&
+                                        composition.creating_word.is_cursor_at_end() &&
+                                        !composition.selection_history.empty() &&
+                                        !composition.selection_history.back().consumed_raw_input_with_cases.empty();
+            if (ctrl_tail_undo && composition.restore_last_selection())
+            {
+                const std::string restored_raw = composition.raw_input_with_cases;
+                g_inputSession->set_pinyin_sequence(restored_raw);
+                g_inputSession->set_pinyin_sequence_with_cases(restored_raw);
+                g_inputSession->recompute_candidates();
+                composition.segmented_pinyin = g_inputSession->get_pinyin_segmentation_with_cases();
+                SyncShuangpinPreeditForms();
+                UpdateSentenceTranslationPreview();
+                Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
+                Global::candidate_ui.selected_text =
+                    BuildCreateWordPipePayload(composition.raw_input_with_cases, composition.creating_word.word,
+                                               BuildSentenceCaretSuffix(client_id, composition.caret_position));
+                SendCurrentDataToClient(client_id, activation_epoch, request_id);
+                PublishRestoredCompositionCandidates(client_id, activation_epoch);
+                return;
+            }
+            const bool was_at_end = composition.creating_word.is_cursor_at_end();
+            if (composition.creating_word.backspace_at_cursor())
+            {
+                if (was_at_end)
+                    composition.sync_selection_history_after_tail_backspace();
+                else
+                    composition.selection_history.clear();
+                if (composition.creating_word.word.empty())
+                {
+                    PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
+                    ClearState();
+                    Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
+                    Global::candidate_ui.selected_text = L"\t\t\t0";
+                    SendCurrentDataToClient(client_id, activation_epoch, request_id);
+                    return;
+                }
+                UpdateSentenceTranslationPreview();
+                RefreshSentenceTranslationPreview();
+            }
+            send_sentence_state();
+            return;
+        }
     }
     if (Global::Keycode == VK_TAB && Global::ModifiersDown == 0 && SentenceModeForClient(client_id) &&
         ToggleSentencePreview())
@@ -852,19 +964,46 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     {
         const std::string text = FanyImeIpc::EnteredPinyinText(
             input_before_key, convert_shuangpin ? g_inputSession->get_quanpin() : std::string{}, convert_shuangpin);
-        Global::candidate_ui.selected_text = string_to_wstring(GlobalIme::composition.creating_word.word + text);
+        const auto &cw = GlobalIme::composition.creating_word;
+        Global::candidate_ui.selected_text =
+            string_to_wstring(std::string(cw.prefix()) + text + std::string(cw.suffix()));
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
         return;
     }
 
-    if (SentenceModeForClient(client_id) && Global::Keycode == VK_ESCAPE)
+    if (SentenceModeForClient(client_id) && Global::Keycode == VK_ESCAPE &&
+        !GlobalIme::composition.creating_word.word.empty())
     {
+        // 3-stage Esc undo:
+        // 1) Active raw pinyin alongside confirmed sentence -> clear only raw pinyin.
+        // 2) Active translation preview -> dismiss preview, keep confirmed sentence.
+        // 3) Otherwise clear the entire sentence composition.
+        if (!input_before_key.empty())
+        {
+            g_inputSession->reset_state();
+            UpdateEnglishInput("");
+            UpdateMixedInput({});
+            g_dedicated_english_answer_pending = false;
+            auto &composition = GlobalIme::composition;
+            composition.raw_input_with_cases.clear();
+            composition.segmented_pinyin.clear();
+            composition.shuangpin_forms_source.clear();
+            composition.caret_position = 0;
+            composition.restored_selection_highlight = {};
+            RefreshSentenceTranslationPreview();
+            Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
+            Global::candidate_ui.selected_text = BuildCreateWordPipePayload(
+                std::string{}, composition.creating_word.word, BuildSentenceCaretSuffix(client_id, 0));
+            SendCurrentDataToClient(client_id, activation_epoch, request_id);
+            return;
+        }
         if (DismissSentenceTranslation())
         {
             SendCurrentDataToClient(client_id, activation_epoch, request_id);
             return;
         }
+        PostToMainWindow(WM_HIDE_MAIN_WINDOW, 0, 0);
         ClearState();
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
         Global::candidate_ui.selected_text = BuildCreateWordPipePayload("", "");
@@ -910,9 +1049,11 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
          IsCommitWithHighlightedCandidatePunctuationInCandidateMode(Global::Keycode, Global::Wch));
     const bool is_selection_key = IsSelectionKey(Global::Keycode);
     // 移高亮的左右键不碰组合，交给下面的候选导航分支。
+    const bool is_unmodified_home_end =
+        (Global::Keycode == VK_HOME || Global::Keycode == VK_END) && (Global::ModifiersDown & 0b00000111u) == 0;
     const bool is_composition_edit_key =
         ((Global::Keycode == VK_LEFT || Global::Keycode == VK_RIGHT) && !arrow_moves_selection) ||
-        Global::Keycode == VK_BACK || Global::Keycode == VK_DELETE ||
+        is_unmodified_home_end || Global::Keycode == VK_BACK || Global::Keycode == VK_DELETE ||
         (Global::Keycode >= 'A' && Global::Keycode <= 'Z') || is_manual_pinyin_separator ||
         is_microsoft_shuangpin_ing_key;
     const bool should_forward_key_to_session = !is_commit_with_highlighted_candidate_punctuation && !is_selection_key &&
@@ -973,14 +1114,16 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     const bool client_supports_restore = is_composition_edit_key && ClientNegotiatedCompositionRestore(client_id);
     if (is_composition_edit_key)
     {
+        const bool sentence_mode = SentenceModeForClient(client_id);
+        const std::string sentence_word_before_edit = GlobalIme::composition.creating_word.word;
         retreat_backspace_shape_before_key =
             Global::Keycode == VK_BACK &&
             FanyImeIpc::HasRetreatBackspaceShape(GlobalIme::composition.creating_word.active, IsUiLessMode(),
                                                  client_supports_restore);
         ScopedKeyStage engine_edit{client_id, activation_epoch, request_id, L"handle-engine"};
         ApplyCompositionEditKey(Global::Keycode, Global::Wch, Global::ModifiersDown, client_supports_restore,
-                                composition_restored);
-        if (SentenceModeForClient(client_id))
+                                composition_restored, sentence_mode);
+        if (sentence_mode && GlobalIme::composition.creating_word.word != sentence_word_before_edit)
             UpdateSentenceTranslationPreview();
         // 横排候选左右键移的是光标：TSF 不再自己移，等 CompositionRestored 里的光标（原地不动也要回这一帧）。
         if (horizontal_arrow_key)
@@ -1029,7 +1172,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
         Global::candidate_ui.selected_text = BuildCreateWordPipePayload(
             GlobalIme::composition.raw_input_with_cases, GlobalIme::composition.creating_word.word,
-            L'\t' + std::to_wstring(GlobalIme::composition.caret_position));
+            BuildSentenceCaretSuffix(client_id, GlobalIme::composition.caret_position));
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
         ScopedKeyStage publish_sentence_edit{client_id, activation_epoch, request_id, L"handle-candidates"};
         PublishRestoredCompositionCandidates(client_id, activation_epoch);
@@ -1103,7 +1246,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
             Global::MsgTypeToTsf = Global::DataFromServerMsgType::CompositionRestored;
             Global::candidate_ui.selected_text = BuildCreateWordPipePayload(
                 GlobalIme::composition.raw_input_with_cases, GlobalIme::composition.creating_word.word,
-                L'\t' + std::to_wstring(GlobalIme::composition.caret_position));
+                BuildSentenceCaretSuffix(client_id, GlobalIme::composition.caret_position));
             SendCurrentDataToClient(client_id, activation_epoch, request_id);
             ScopedKeyStage publish_restored{client_id, activation_epoch, request_id, L"handle-candidates"};
             PublishRestoredCompositionCandidates(client_id, activation_epoch);
@@ -1120,7 +1263,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         }
     }
     else if (IsUiLessMode() && is_composition_edit_key && Global::Keycode != VK_LEFT && Global::Keycode != VK_RIGHT &&
-             Global::Keycode != VK_BACK)
+             !is_unmodified_home_end && Global::Keycode != VK_BACK)
     {
         ScopedKeyStage prepare_edit_uiless{client_id, activation_epoch, request_id, L"handle-candidates"};
         PrepareCandidateList(client_id, activation_epoch);
@@ -1144,7 +1287,8 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         select_space_digit.Stop();
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
     }
-    else if ((Global::Keycode == VK_LEFT || Global::Keycode == VK_RIGHT) && !arrow_moves_selection)
+    else if (((Global::Keycode == VK_LEFT || Global::Keycode == VK_RIGHT) && !arrow_moves_selection) ||
+             is_unmodified_home_end)
     {
         if (IsUiLessMode())
         {

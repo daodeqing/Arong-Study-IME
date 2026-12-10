@@ -226,23 +226,29 @@ int main()
     CMetasequoiaIME service;
     WorkerSnapshots worker;
     worker.ResetGeneration(1);
-    // A process-global value already set by another TSF thread must not prevent
-    // this owner's first synchronization from entering Chinese composition.
+    // Applying sentence translation must NOT overwrite EN passthrough (imeOpen == FALSE).
     CHECK(Global::SentenceTranslationEnabled.load());
     worker.SentenceTranslation(&service, Value(true));
     CHECK(PumpMessages(service, worker));
-    CHECK(service.engine.imeOpen && !service.engine.punctuationOpen && service.engine.setModeCalls == 1);
-    CHECK(statusSnapshots >= 1 && cancellations == 0);
+    CHECK(!service.engine.imeOpen && !service.engine.punctuationOpen && service.engine.setModeCalls == 0);
+    CHECK(statusSnapshots == 0 && cancellations == 0);
 
-    // An optimistic Shift projection must be corrected when the authoritative
-    // Server echo arrives with the opposite language.
-    service.engine.punctuationOpen = TRUE;
+    // Switch into active EN译 (imeOpen == TRUE); sentence mode uses Chinese punctuation.
+    service.engine.imeOpen = TRUE;
+    service._sentencePunctuationKnown = false;
+    worker.SentenceTranslation(&service, Value(true));
+    CHECK(PumpMessages(service, worker));
+    CHECK(service.engine.imeOpen && service.engine.punctuationOpen && service.engine.setModeCalls == 0);
+
+    // An optimistic Shift projection still tracks pending count cleanly while keeping
+    // sentence-mode punctuation aligned with imeOpen.
+    service.engine.punctuationOpen = FALSE;
     service._deferredKeyProjectionValid = true;
     service._deferredProjectedImeOpen = true;
     service._optimisticOutputLanguagePendingCount = 1;
     service._optimisticOutputLanguageEnglish = true;
     ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 1, 2);
-    CHECK(!service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 1);
+    CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 1);
     ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 0, 1);
     CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 0);
 
@@ -260,16 +266,13 @@ int main()
     CHECK(!service._deferredProjectedOutputLanguageEnglish && service._deferredProjectedPunctuationOpen);
     service._deferredKeyDowns.clear();
 
-    // P1-7(b): Rapid double-Shift (Shift#1 -> EN, Shift#2 -> CN) with delayed
-    // echo #1 must keep CN active until echo #2 arrives.
+    // P1-7(b): Rapid double-Shift echoes decrement pending count in order.
     service._optimisticOutputLanguagePendingCount = 2;
     service._optimisticOutputLanguageEnglish = false;
     ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 0, 2);
     CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 2);
-    // Stale echo for Shift#1 (EN) arrives while Shift#2 (CN) is still in flight.
     ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 1, 1);
     CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 1);
-    // Echo for Shift#2 (CN) arrives and settles pending count to 0.
     ApplySentenceTranslation(&service, WM_SyncOutputLanguagePunctuation, 0, 1);
     CHECK(service.engine.punctuationOpen && service._optimisticOutputLanguagePendingCount == 0);
 
@@ -278,10 +281,12 @@ int main()
     CHECK(service.engine.punctuationOpen);
     worker.OutputLanguage(&service, Value(true));
     CHECK(PumpMessages(service, worker));
-    CHECK(!service.engine.punctuationOpen);
+    CHECK(service.engine.punctuationOpen);
 
     // Repeated enabled snapshots may validate the owner mode, but cannot write
     // the compartment or emit more status snapshots once it already matches.
+    worker.InputMode(&service, Value(false));
+    CHECK(PumpMessages(service, worker));
     cancellations = 0;
     confirmationPending = true;
     const int oldRefreshes = refreshes;
@@ -294,14 +299,14 @@ int main()
     }
     CHECK(PumpMessages(service, worker));
     CHECK(confirmationPending && cancellations == 0);
-    CHECK(statusSnapshots == oldStatusSnapshots && service.engine.setModeCalls == 1 && refreshes == oldRefreshes);
+    CHECK(statusSnapshots == oldStatusSnapshots && service.engine.setModeCalls == 0 && refreshes == oldRefreshes);
 
     // A manual punctuation toggle survives repeated status snapshots. Only
     // an actual output-language change applies the following rule again.
-    service.engine.punctuationOpen = TRUE;
+    service.engine.punctuationOpen = FALSE;
     worker.SentenceTranslation(&service, Value(true));
     CHECK(PumpMessages(service, worker));
-    CHECK(service.engine.punctuationOpen);
+    CHECK(!service.engine.punctuationOpen);
 
     // Only a real output-language edge cancels confirmation.
     worker.OutputLanguage(&service, Value(false));
@@ -319,33 +324,23 @@ int main()
     CHECK(PumpMessages(service, worker));
     CHECK(confirmationPending && cancellations == 1);
 
-    // A background initial sync cannot touch COM compartments. A later enabled
-    // activation snapshot must still apply, although its boolean is unchanged.
+    // A background initial sync cannot touch COM compartments. A later focused
+    // activation keeps the user's current imeOpen state without overriding it.
     CMetasequoiaIME background;
     WorkerSnapshots backgroundWorker;
     const int statusBeforeBackground = statusSnapshots;
+    background.engine.imeOpen = TRUE;
     backgroundWorker.ResetGeneration(1);
     background.manager.focused = FALSE;
     backgroundWorker.SentenceTranslation(&background, Value(true));
     CHECK(PumpMessages(background, backgroundWorker));
-    CHECK(!background.engine.imeOpen && background.engine.setModeCalls == 0);
+    CHECK(background.engine.setModeCalls == 0);
     background.manager.focused = TRUE;
     backgroundWorker.SentenceTranslation(&background, Value(true));
     CHECK(PumpMessages(background, backgroundWorker));
-    CHECK(background.engine.imeOpen && background.engine.setModeCalls == 1);
+    CHECK(background.engine.imeOpen && background.engine.setModeCalls == 0);
     CHECK(background.engine.punctuationOpen);
-    CHECK(statusSnapshots == statusBeforeBackground + 1);
-
-    // A host may reject the compartment write. Do not publish a false change
-    // that an older Server would answer with another identical apply request.
-    CMetasequoiaIME rejecting;
-    WorkerSnapshots rejectingWorker;
-    rejectingWorker.ResetGeneration(1);
-    rejecting.engine.acceptModeChange = false;
-    rejectingWorker.SentenceTranslation(&rejecting, Value(true));
-    CHECK(PumpMessages(rejecting, rejectingWorker));
-    CHECK(!rejecting.engine.imeOpen && rejecting.engine.setModeCalls == 1);
-    CHECK(statusSnapshots == statusBeforeBackground + 1);
+    CHECK(statusSnapshots == statusBeforeBackground);
 
     // Disabled state cancels once, while repeated disabled snapshots stay inert.
     worker.SentenceTranslation(&service, Value(false));
@@ -355,7 +350,7 @@ int main()
     for (int repeat = 0; repeat < 1000; ++repeat)
         worker.SentenceTranslation(&service, Value(false));
     CHECK(PumpMessages(service, worker));
-    CHECK(cancellations == disabledCancellations && statusSnapshots == statusBeforeBackground + 1);
+    CHECK(cancellations == disabledCancellations && statusSnapshots == statusBeforeBackground);
 
     std::cout << "Input-state echoes terminate and unchanged language preserves confirmation\n";
     return 0;

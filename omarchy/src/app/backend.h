@@ -56,8 +56,6 @@ class SettingsBackend : public QObject {
 
     Q_PROPERTY(
         bool sentenceTranslation READ sentenceTranslation WRITE setSentenceTranslation NOTIFY inputSettingsChanged)
-    Q_PROPERTY(
-        bool defaultOutputEnglish READ defaultOutputEnglish WRITE setDefaultOutputEnglish NOTIFY inputSettingsChanged)
     Q_PROPERTY(bool sentenceVocabulary READ sentenceVocabulary WRITE setSentenceVocabulary NOTIFY inputSettingsChanged)
     Q_PROPERTY(bool fuzzyPinyin READ fuzzyPinyin WRITE setFuzzyPinyin NOTIFY inputSettingsChanged)
     Q_PROPERTY(QString schema READ schema WRITE setSchema NOTIFY inputSettingsChanged)
@@ -155,10 +153,6 @@ public:
         return draft_.sentence_translation;
     }
     void setSentenceTranslation(bool value);
-    bool defaultOutputEnglish() const {
-        return draft_.default_output_english;
-    }
-    void setDefaultOutputEnglish(bool value);
     bool sentenceVocabulary() const {
         return draft_.sentence_vocabulary;
     }

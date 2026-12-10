@@ -32,12 +32,25 @@ void SentenceNotice(const wchar_t *text)
 {
     event_listener_detail::PostCaretStateBadge({text}, Global::Point[0], Global::Point[1]);
 }
-void HoldSentence()
+void HoldSentence(uint64_t client_id = 0)
 {
-    const auto raw = string_to_wstring(g_inputSession->get_pinyin_sequence_with_cases());
-    const auto word = string_to_wstring(GlobalIme::composition.creating_word.word);
-    const auto payload =
-        FanyImeIpc::FitCreateWordPipePayload(raw, word, word + raw, FanyImePipeLimits::CandidateTextCapacity - 1);
+    if (client_id == 0)
+        client_id = event_listener_detail::SnapshotCandidateUiOwner().client_id;
+    const auto raw_utf8 = g_inputSession->get_pinyin_sequence_with_cases();
+    const auto raw = string_to_wstring(raw_utf8);
+    const auto &cw = GlobalIme::composition.creating_word;
+    const auto word = string_to_wstring(cw.word);
+    const std::size_t split = (std::min)(cw.cursor_utf16_offset(), word.size());
+    const std::wstring display =
+        cw.is_cursor_at_end() ? (word + raw) : (word.substr(0, split) + raw + word.substr(split));
+    std::wstring caret_suffix;
+    if (client_id != 0 && ClientNegotiatedSentenceCaretEditing(client_id) && !cw.is_cursor_at_end())
+    {
+        const std::size_t raw_caret = (std::min)(GlobalIme::composition.caret_position, raw_utf8.size());
+        caret_suffix = L"\t" + std::to_wstring(raw_caret) + L"\t" + std::to_wstring(split);
+    }
+    const auto payload = FanyImeIpc::FitCreateWordPipePayload(
+        raw, word, display, FanyImePipeLimits::CandidateTextCapacity - 1, caret_suffix);
     Global::MsgTypeToTsf = payload.size() < FanyImePipeLimits::CandidateTextCapacity
                                ? Global::DataFromServerMsgType::NeedToCreateWord
                                : Global::DataFromServerMsgType::NavigationIgnored;
@@ -62,8 +75,6 @@ bool SelectRemainingSentence(uint64_t client_id, uint64_t activation_epoch)
 }
 std::string SentenceStatus(const SentenceTranslation::Snapshot &snapshot, const std::string &source)
 {
-    if (!event_listener_detail::IsEnglishOutputEnabled())
-        return "中文输出：Enter 或 Ctrl+Enter 提交；Shift 切换英文";
     if (pending.request)
         return "正在翻译，完成后自动上屏；继续编辑可撤销，Ctrl+Enter 提交中文";
     if (snapshot.source != source || snapshot.status == SentenceTranslation::Status::Idle)
@@ -78,7 +89,7 @@ std::string SentenceStatus(const SentenceTranslation::Snapshot &snapshot, const 
         return "正在预览整句；空格继续选词，Enter 确认英文";
     case SentenceTranslation::Status::Ready:
         return string_to_wstring(snapshot.translation).size() <= FanyImeSentenceTranslation::MaxSentenceTranslationUnits
-                   ? "Enter 确认英文；Ctrl+Enter 提交中文；Shift 切换输出"
+                   ? "Enter 确认英文；Ctrl+Enter 提交中文"
                    : "英文译文过长，请分句输入；Ctrl+Enter 可提交中文";
     case SentenceTranslation::Status::Failed:
         return "翻译失败：Enter 重试，Ctrl+Enter 提交中文";
@@ -132,16 +143,16 @@ bool ToggleSentencePreview()
     HoldSentence();
     return true;
 }
-void HoldSentenceComposition()
+void HoldSentenceComposition(uint64_t client_id)
 {
-    HoldSentence();
+    HoldSentence(client_id);
 }
 bool RetainSelectedSentence(uint64_t client_id)
 {
     if (!SentenceModeForClient(client_id) || !HasSentenceText() ||
         !g_inputSession->get_pinyin_sequence_with_cases().empty())
         return false;
-    HoldSentence();
+    HoldSentence(client_id);
     return true;
 }
 bool SentenceModeForClient(uint64_t client_id)
@@ -171,7 +182,7 @@ void SendSentenceTranslationState(uint64_t client_id, uint64_t activation_epoch)
 }
 void UpdateSentenceTranslationPreview()
 {
-    if (!HasSentenceText() || !IsEnglishOutputEnabled())
+    if (!HasSentenceText())
     {
         SentenceTranslation::Cancel();
         return;
@@ -239,11 +250,16 @@ bool AccumulateSentenceCandidate(const WordItem &item, uint64_t client_id, uint6
     const auto raw = g_inputSession->get_pinyin_sequence_with_cases();
     const auto transition =
         g_inputSession->advance_composition_after_selection(item.pinyin, item.word, item.canonical_pinyin, item.scheme);
-    composition.push_selection_snapshot(transition.continues_composition ? transition.consumed_raw_input_with_cases
-                                                                         : raw);
-    composition.creating_word.active = true;
-    composition.creating_word.word += word;
-    composition.creating_word.preedit = composition.creating_word.word;
+    if (composition.creating_word.is_cursor_at_end())
+    {
+        composition.push_selection_snapshot(transition.continues_composition ? transition.consumed_raw_input_with_cases
+                                                                             : raw);
+    }
+    else
+    {
+        composition.selection_history.clear();
+    }
+    composition.creating_word.insert_at_cursor(word);
     // 整句组合不属于用户造词；不写词库、候选学习或持久化上下文。
     if (!transition.continues_composition)
         g_inputSession->reset_state();
@@ -258,7 +274,7 @@ bool AccumulateSentenceCandidate(const WordItem &item, uint64_t client_id, uint6
         RefreshSentenceTranslationPreview();
     else
         PrepareCandidateList(client_id, activation_epoch);
-    HoldSentence();
+    HoldSentence(client_id);
     return true;
 }
 void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, bool force_chinese, uint64_t request_id)
@@ -267,11 +283,11 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
     if (!SelectRemainingSentence(client_id, activation_epoch) || !HasSentenceText())
     {
         SentenceNotice(L"请先用空格选择中文候选");
-        HoldSentence();
+        HoldSentence(client_id);
         return;
     }
     const auto chinese = CandidateTextForOutput(GlobalIme::composition.creating_word.word);
-    if (force_chinese || !IsEnglishOutputEnabled())
+    if (force_chinese || !OutputLanguagePolicy::ContainsHan(chinese))
     {
         SentenceTranslation::Cancel();
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
@@ -301,7 +317,7 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
                        GetTickCount64() + FanyImeSentenceTranslation::WaitMs,
                        chinese};
             RefreshSentenceTranslationPreview();
-            HoldSentence();
+            HoldSentence(client_id);
             Global::MsgTypeToTsf = FanyImeReplyType::SentenceTranslationPending;
             EnqueueSentenceTranslationResultTask();
             return;
@@ -322,7 +338,7 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
         SentenceNotice(snapshot.status == SentenceTranslation::Status::Unconfigured ? L"请先配置模型并测试连接"
                                                                                     : L"整句翻译中，请稍后按回车确认");
     RefreshSentenceTranslationPreview();
-    HoldSentence();
+    HoldSentence(client_id);
     if (pending.request)
         Global::MsgTypeToTsf = FanyImeReplyType::SentenceTranslationPending;
 }
@@ -339,7 +355,7 @@ void DeliverSentenceTranslationIfReady()
     const auto snapshot = SentenceTranslation::Current();
     if (!owner || owner.client_id != pending.client || owner.activation_epoch != pending.activation ||
         !IsPipeActivationCurrent(pending.client, pending.activation) || !SentenceModeForClient(pending.client) ||
-        !IsEnglishOutputEnabled() || !HasSentenceText() || !g_inputSession->get_pinyin_sequence_with_cases().empty() ||
+        !HasSentenceText() || !g_inputSession->get_pinyin_sequence_with_cases().empty() ||
         CandidateTextForOutput(GlobalIme::composition.creating_word.word) != pending.source ||
         snapshot.revision != pending.revision)
     {
@@ -385,22 +401,78 @@ bool HandleSentencePunctuation(uint64_t client_id, uint64_t activation_epoch, ui
     CancelSentenceConfirmation();
     if (!SelectRemainingSentence(client_id, activation_epoch))
     {
-        HoldSentence();
+        HoldSentence(client_id);
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
         return true;
     }
     if (punctuation != 0 && string_to_wstring(GlobalIme::composition.creating_word.word).size() < kMaxSentenceUnits)
     {
         auto &composition = GlobalIme::composition;
-        composition.selection_history.push_back({"", composition.creating_word, -1, "", false});
-        composition.creating_word.active = true;
-        composition.creating_word.word += wstring_to_string(std::wstring(1, punctuation));
-        composition.creating_word.preedit = composition.creating_word.word;
+        if (composition.creating_word.is_cursor_at_end())
+            composition.selection_history.push_back({"", composition.creating_word, -1, "", false});
+        else
+            composition.selection_history.clear();
+        composition.creating_word.insert_at_cursor(wstring_to_string(std::wstring(1, punctuation)));
         UpdateSentenceTranslationPreview();
     }
     RefreshSentenceTranslationPreview();
-    HoldSentence();
+    HoldSentence(client_id);
     SendCurrentDataToClient(client_id, activation_epoch, request_id);
     return true;
+}
+void HandleSentenceRawMerge(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id, bool uppercase)
+{
+    auto reply_current = [&]() {
+        if (!ClientNegotiatedCompositionRestore(client_id) || !g_inputSession)
+            return;
+        const auto &cw = GlobalIme::composition.creating_word;
+        Global::MsgTypeToTsf = FanyImeReplyType::CompositionRestored;
+        Global::candidate_ui.selected_text =
+            BuildCreateWordPipePayload(g_inputSession->get_pinyin_sequence_with_cases(), cw.word,
+                                       BuildSentenceCaretSuffix(client_id, GlobalIme::composition.caret_position));
+        SendCurrentDataToClient(client_id, activation_epoch, request_id);
+    };
+
+    if (!SentenceModeForClient(client_id) || !g_inputSession || !HasSentenceText())
+    {
+        reply_current();
+        return;
+    }
+    std::string raw_utf8 = g_inputSession->get_pinyin_sequence_with_cases();
+    if (raw_utf8.empty() ||
+        !std::all_of(raw_utf8.begin(), raw_utf8.end(), [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; }))
+    {
+        reply_current();
+        return;
+    }
+    if (uppercase)
+    {
+        for (char &ch : raw_utf8)
+            ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    auto &composition = GlobalIme::composition;
+    const auto current_units = string_to_wstring(composition.creating_word.word + raw_utf8).size();
+    if (current_units > kMaxSentenceUnits)
+    {
+        SentenceNotice(L"句子较长，请先提交或分句输入");
+        reply_current();
+        return;
+    }
+    CancelSentenceConfirmation();
+    if (composition.creating_word.is_cursor_at_end())
+        composition.selection_history.push_back({"", composition.creating_word, -1, "", false});
+    else
+        composition.selection_history.clear();
+    composition.creating_word.insert_at_cursor(raw_utf8);
+    g_inputSession->reset_state();
+    composition.raw_input_with_cases.clear();
+    composition.segmented_pinyin.clear();
+    composition.shuangpin_forms_source.clear();
+    composition.caret_position = 0;
+    PublishCandidateUiOwner(client_id, activation_epoch);
+    UpdateEnglishInput("");
+    UpdateSentenceTranslationPreview();
+    RefreshSentenceTranslationPreview();
+    reply_current();
 }
 } // namespace FanyNamedPipe

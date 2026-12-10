@@ -388,11 +388,36 @@ BOOL CCompositionProcessorEngine::MoveCaret(int offset)
     return TRUE;
 }
 
+BOOL CCompositionProcessorEngine::MoveCaretHome()
+{
+    const DWORD_PTR target = static_cast<DWORD_PTR>(FanyImeTemporaryJapanese::ClampCaret(
+        Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed), GetTemporaryJapanesePolicy(),
+        _keystrokeBuffer.Get(), static_cast<std::size_t>(_keystrokeBuffer.GetLength()), 0));
+    if (_caretPosition == target)
+    {
+        return FALSE;
+    }
+    _caretPosition = target;
+    return TRUE;
+}
+
+BOOL CCompositionProcessorEngine::MoveCaretEnd()
+{
+    const DWORD_PTR target = _keystrokeBuffer.GetLength();
+    if (_caretPosition == target)
+    {
+        return FALSE;
+    }
+    _caretPosition = target;
+    return TRUE;
+}
+
 void CCompositionProcessorEngine::SetRenderedPreedit(std::wstring preedit, size_t prefixLength,
-                                                     std::vector<size_t> caretMap)
+                                                     std::vector<size_t> caretMap, size_t suffixLength)
 {
     _renderedPreedit = std::move(preedit);
     _renderedPreeditPrefixLength = min(prefixLength, _renderedPreedit.size());
+    _renderedPreeditSuffixLength = min(suffixLength, _renderedPreedit.size() - _renderedPreeditPrefixLength);
     _renderedPreeditCaretMap = std::move(caretMap);
 }
 
@@ -403,6 +428,10 @@ DWORD_PTR CCompositionProcessorEngine::GetRenderedCaretPosition() const
         return min(_renderedPreeditCaretMap[min(_caretPosition, _keystrokeBuffer.GetLength())],
                    _renderedPreedit.size());
     }
+    const size_t rawDisplayEnd = _renderedPreeditSuffixLength <= _renderedPreedit.size()
+                                     ? (_renderedPreedit.size() - _renderedPreeditSuffixLength)
+                                     : _renderedPreedit.size();
+    const size_t prefixEnd = min(_renderedPreeditPrefixLength, rawDisplayEnd);
     size_t lettersBeforeCaret = 0;
     for (DWORD_PTR i = 0; i < min(_caretPosition, _keystrokeBuffer.GetLength()); ++i)
     {
@@ -411,9 +440,9 @@ DWORD_PTR CCompositionProcessorEngine::GetRenderedCaretPosition() const
             ++lettersBeforeCaret;
         }
     }
-    size_t displayPosition = _renderedPreeditPrefixLength;
+    size_t displayPosition = prefixEnd;
     size_t seenLetters = 0;
-    while (displayPosition < _renderedPreedit.size() && seenLetters < lettersBeforeCaret)
+    while (displayPosition < rawDisplayEnd && seenLetters < lettersBeforeCaret)
     {
         if (_renderedPreedit[displayPosition] != L'\'')
         {
@@ -423,7 +452,7 @@ DWORD_PTR CCompositionProcessorEngine::GetRenderedCaretPosition() const
     }
     if (_caretPosition > 0 && _keystrokeBuffer.Get()[_caretPosition - 1] == L'\'')
     {
-        while (displayPosition < _renderedPreedit.size() && _renderedPreedit[displayPosition] == L'\'')
+        while (displayPosition < rawDisplayEnd && _renderedPreedit[displayPosition] == L'\'')
         {
             ++displayPosition;
         }
@@ -451,6 +480,7 @@ void CCompositionProcessorEngine::PurgeVirtualKey()
     _caretPosition = 0;
     _renderedPreedit.clear();
     _renderedPreeditPrefixLength = 0;
+    _renderedPreeditSuffixLength = 0;
     _renderedPreeditCaretMap.clear();
 }
 

@@ -298,15 +298,6 @@ void SettingsBackend::setSentenceTranslation(bool value) {
     updateDirtyState();
 }
 
-void SettingsBackend::setDefaultOutputEnglish(bool value) {
-    if (draft_.default_output_english == value) {
-        return;
-    }
-    draft_.default_output_english = value;
-    emit inputSettingsChanged();
-    updateDirtyState();
-}
-
 void SettingsBackend::setSentenceVocabulary(bool value) {
     if (draft_.sentence_vocabulary == value) {
         return;

@@ -64,6 +64,7 @@ bool SupportsInputStateShortcuts();
 bool SupportsSentenceTranslation();
 std::wstring ServerReplyText(const FanyImeNamedpipeDataToTsf &reply);
 bool SupportsSentenceAutoCommit();
+bool SupportsSentenceCaretEditing();
 bool IsSentenceTranslationEnabled();
 bool FlushNamedpipeFocusSessionReset();
 bool FlushNamedpipeImeDeactivation(uint64_t focusToken = 0);

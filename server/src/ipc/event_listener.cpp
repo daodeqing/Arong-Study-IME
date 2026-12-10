@@ -500,6 +500,17 @@ std::wstring BuildCreateWordPipePayload(const std::string &remaining_raw_input_w
     return FanyImeIpc::FitCreateWordPipePayload(remaining, word, preedit, FanyImePipeLimits::CandidateTextCapacity - 1,
                                                 caret_suffix);
 }
+
+std::wstring BuildSentenceCaretSuffix(uint64_t client_id, std::size_t raw_caret)
+{
+    std::wstring suffix = L"\t" + std::to_wstring(raw_caret);
+    if (client_id != 0 && ClientNegotiatedSentenceCaretEditing(client_id) &&
+        !GlobalIme::composition.creating_word.is_cursor_at_end())
+    {
+        suffix += L"\t" + std::to_wstring(GlobalIme::composition.creating_word.cursor_utf16_offset());
+    }
+    return suffix;
+}
 } // namespace event_listener_detail
 
 namespace FanyNamedPipe

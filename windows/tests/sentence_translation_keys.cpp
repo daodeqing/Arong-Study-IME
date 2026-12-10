@@ -27,11 +27,11 @@ int main()
     if (SentenceTranslationKeyPolicy::KeepsComposition(10))
         return 12;
     using SentenceTranslationKeyPolicy::CanCommitRawLetters;
-    if (!CanCommitRawLetters(true, L"cpu", false, false))
+    if (!CanCommitRawLetters(true, L"cpu", false) || !CanCommitRawLetters(true, L"git", false))
         return 13;
-    if (CanCommitRawLetters(true, L"", false, false) || CanCommitRawLetters(true, L"cpu", true, false) ||
-        CanCommitRawLetters(true, L"cpu", false, true) || CanCommitRawLetters(false, L"cpu", false, false) ||
-        CanCommitRawLetters(true, L"Uzi", false, false) || CanCommitRawLetters(true, L"ni'hao", false, false))
+    if (CanCommitRawLetters(true, L"", false) || CanCommitRawLetters(true, L"cpu", true) ||
+        CanCommitRawLetters(false, L"cpu", false) || CanCommitRawLetters(true, L"Uzi", false) ||
+        CanCommitRawLetters(true, L"ni'hao", false))
         return 14;
     if (SentenceTranslationKeyPolicy::KeepsPinyinChannel(true, true, 'A', 0, false, true))
         return 15;
@@ -65,5 +65,29 @@ int main()
         SentenceTranslationKeyPolicy::PassesShiftHeldEnglish(false, false, 'A', 1, false) ||
         SentenceTranslationKeyPolicy::PassesShiftHeldEnglish(true, false, '1', 1, false))
         return 26;
+    using SentenceTranslationKeyPolicy::OwnsBufferedEdit;
+    // Mid-sentence caret navigation and swallow keys when rawLength == 0.
+    for (std::uint32_t navKey : {0x25u, 0x27u, 0x24u, 0x23u, 0x2Eu, 0x26u, 0x28u, 0x21u, 0x22u})
+    {
+        if (!OwnsBufferedEdit(true, true, 0, navKey, 0, false, true))
+            return 27;
+        if (OwnsBufferedEdit(true, true, 1, navKey, 0, false, true))
+            return 28;
+        if (OwnsBufferedEdit(true, false, 0, navKey, 0, false, true))
+            return 29;
+        if (OwnsBufferedEdit(true, true, 0, navKey, 1, false, true))
+            return 30;
+    }
+    if (!OwnsBufferedEdit(true, true, 0, 0x25u, 2, false, true) ||
+        !OwnsBufferedEdit(true, true, 0, 0x27u, 2, false, true) ||
+        OwnsBufferedEdit(true, true, 0, 0x24u, 2, false, true) ||
+        OwnsBufferedEdit(true, true, 0, 0x23u, 2, false, true))
+        return 31;
+    // Legacy server without SentenceCaretEditing keeps only the original buffered keys.
+    if (OwnsBufferedEdit(true, true, 0, 0x25u, 0, false, false) ||
+        OwnsBufferedEdit(true, true, 0, 0x24u, 0, false, false) ||
+        OwnsBufferedEdit(true, true, 0, 0x26u, 0, false, false) ||
+        !OwnsBufferedEdit(true, true, 0, 0x2Eu, 0, false, false))
+        return 32;
     return 0;
 }

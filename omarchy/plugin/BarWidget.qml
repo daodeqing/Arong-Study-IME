@@ -86,11 +86,11 @@ BarWidget {
   function computeLabel(state, compact) {
     const prefix = compact ? "bar.vertical." : "bar.label."
     if (!state || state.ready !== true) return strings.t(prefix + "notReady")
-    if (state.active !== true) return strings.t(prefix + "en")
+    if (state.active !== true || state.output_mode === "en") return strings.t(prefix + "en")
     if (state.translation_state === "offline") return strings.t(prefix + "offline")
     if (state.translation_state === "unconfigured") return strings.t(prefix + "unconfigured")
     if (state.translation_state === "pending") return strings.t(prefix + "pending")
-    if (state.sentence_translation === true && state.output_mode === "en") {
+    if (state.sentence_translation === true) {
       return strings.t(prefix + "enTranslate")
     }
     return strings.t(prefix + "cn")
@@ -108,15 +108,11 @@ BarWidget {
     }
 
     let modeText = strings.t("bar.tooltip.mode.english")
-    if (state.active === true) {
+    if (state.active === true && state.output_mode !== "en") {
       if (state.sentence_translation === true) {
-        if (state.api_configured !== true) {
-          modeText = strings.t("bar.tooltip.mode.unconfigured")
-        } else if (state.output_mode === "cn") {
-          modeText = strings.t("bar.tooltip.mode.sentenceCn")
-        } else {
-          modeText = strings.t("bar.tooltip.mode.sentenceEn")
-        }
+        modeText = state.api_configured !== true
+          ? strings.t("bar.tooltip.mode.unconfigured")
+          : strings.t("bar.tooltip.mode.sentenceEn")
       } else {
         modeText = strings.t("bar.tooltip.mode.pinyin")
       }

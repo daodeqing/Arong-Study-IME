@@ -579,7 +579,8 @@ BOOL CMetasequoiaIME::_IsKeyEaten(         //
                                                                     shortcutModifiers, windowsKey,
                                                                     (GetKeyState(VK_CAPITAL) & 0x0001) != 0) ||
             SentenceTranslationKeyPolicy::OwnsBufferedEdit(sentenceEnabled, !GlobalIme::word_for_creating_word.empty(),
-                                                           sentenceRawLength, *pCodeOut, shortcutModifiers, windowsKey))
+                                                           sentenceRawLength, *pCodeOut, shortcutModifiers, windowsKey,
+                                                           SupportsSentenceCaretEditing()))
         {
             if (pKeyState)
             {
@@ -1345,9 +1346,15 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
     if (*pIsEaten && (KeystrokeState.Function == FUNCTION_COMMIT_RAW_LETTERS ||
                       KeystrokeState.Function == FUNCTION_COMMIT_RAW_UPPERCASE))
     {
-        _InvokeKeyHandler(pContext, code, wch, static_cast<DWORD>(lParam), KeystrokeState, FANY_IME_NO_REQUEST_ID, {},
-                          0, 0, 0, deferredReplayToken);
-        return deferredReplayToken != 0 ? KeyDownDispatchResult::AwaitingCompletion : KeyDownDispatchResult::Complete;
+        const bool mergeIntoSentence = !GlobalIme::word_for_creating_word.empty() &&
+                                       !_serverUnavailableFallbackActive && SupportsCompositionRestore();
+        if (!mergeIntoSentence)
+        {
+            _InvokeKeyHandler(pContext, code, wch, static_cast<DWORD>(lParam), KeystrokeState, FANY_IME_NO_REQUEST_ID,
+                              {}, 0, 0, 0, deferredReplayToken);
+            return deferredReplayToken != 0 ? KeyDownDispatchResult::AwaitingCompletion
+                                            : KeyDownDispatchResult::Complete;
+        }
     }
 
     if (canDefer && *pIsEaten && (KeystrokeState.Category != CATEGORY_NONE || KeystrokeState.Function != FUNCTION_NONE))
@@ -1457,6 +1464,11 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         Global::Keycode = code;
         Global::wch = wch;
         Global::ModifiersDown = capturedModifiers;
+        if (KeystrokeState.Function == FUNCTION_COMMIT_RAW_LETTERS ||
+            KeystrokeState.Function == FUNCTION_COMMIT_RAW_UPPERCASE)
+        {
+            Global::ModifiersDown |= FanyImePipeFlags::SentenceRawMerge;
+        }
         if (KeystrokeState.Function == FUNCTION_MOVE_LEFT_CANDIDATE ||
             KeystrokeState.Function == FUNCTION_MOVE_RIGHT_CANDIDATE)
         {
@@ -1501,7 +1513,8 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         // default point would otherwise read as a real screen position.
         int keyPoint[2] = {0, Global::INVALID_Y};
         const bool includeCaretAnchor =
-            outputLanguageAction ||
+            outputLanguageAction || KeystrokeState.Function == FUNCTION_COMMIT_RAW_LETTERS ||
+            KeystrokeState.Function == FUNCTION_COMMIT_RAW_UPPERCASE ||
             (KeystrokeState.Function == FUNCTION_TOGGLE_CHARACTER_SET && SupportsCaretStateIndicator());
         if (includeCaretAnchor)
         {

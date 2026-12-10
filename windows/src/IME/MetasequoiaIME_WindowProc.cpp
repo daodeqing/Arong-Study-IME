@@ -1091,23 +1091,6 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
     case WM_CancelSentenceTranslationCommit:
         pIME->_CancelSentenceTranslationCommit();
         break;
-    case WM_ToggleSentenceOutput: {
-        if (!IsSentenceTranslationEnabled() || !pIME->_pThreadMgr)
-            break;
-        ITfDocumentMgr *document = nullptr;
-        ITfContext *context = nullptr;
-        if (SUCCEEDED(pIME->_pThreadMgr->GetFocus(&document)) && document)
-        {
-            if (SUCCEEDED(document->GetTop(&context)) && context)
-            {
-                BOOL eaten = FALSE;
-                pIME->_QueueInputHotkey(context, Global::MetasequoiaIMEGuidImeModePreserveKey, &eaten);
-                context->Release();
-            }
-            document->Release();
-        }
-        break;
-    }
     case WM_SyncOutputLanguagePunctuation:
     case WM_ApplySentenceTranslation: {
         // COM compartments are only accessed on the focused TSF owner thread.
@@ -1147,13 +1130,6 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
                                           pIME->_sentencePunctuationEnabled != enabled ||
                                           (enabled && pIME->_sentencePunctuationEnglish != english);
         const bool authoritativeReconciliation = authoritativeOutput && hadPendingOptimisticOutput;
-        if (enabled && !engine->GetIMEMode(pIME->_GetThreadMgr(), pIME->_GetClientId()))
-        {
-            engine->SetIMEMode(pIME->_GetThreadMgr(), pIME->_GetClientId(), TRUE);
-            // Do not echo a rejected compartment write back to Server.
-            if (engine->GetIMEMode(pIME->_GetThreadMgr(), pIME->_GetClientId()))
-                SendCurrentImeStatusSnapshot(pIME);
-        }
         // State echoes must preserve Ctrl+. and must not cancel Enter. Keep
         // this latch per owner, after the focus check: a background snapshot
         // cannot consume the focused owner's first punctuation synchronization.

@@ -1,4 +1,5 @@
 #include "core/config.h"
+#include "core/fcitx_ini.h"
 #include "core/paths.h"
 #include "core/prompt_presets.h"
 
@@ -33,6 +34,66 @@ int main() {
     const std::filesystem::path temp_dir =
         std::filesystem::temp_directory_path() / ("arong-config-test-" + std::to_string(::getpid()));
     std::error_code ec;
+    // Fcitx5 [Hotkey/AltTriggerKeys] Shift_L inspection and atomic removal
+    {
+        const std::filesystem::path fcitx_cfg = temp_dir / "fcitx5" / "config";
+        const FcitxAltTriggerInfo missing = InspectFcitxAltTriggerKeys(fcitx_cfg);
+        EXPECT(!missing.file_exists);
+        EXPECT(!missing.section_exists);
+        EXPECT(!missing.has_shift_l);
+
+        std::string ini_err;
+        const std::string seed = "# Keep top comment\n"
+                                 "[Hotkey/TriggerKeys]\n"
+                                 "0=Control+space\n"
+                                 "\n"
+                                 "[Hotkey/AltTriggerKeys]\n"
+                                 "# Keep alt comment\n"
+                                 "0=Shift_L\n"
+                                 "1=Shift_R\n"
+                                 "2=Super+space\n"
+                                 "\n"
+                                 "[Behavior]\n"
+                                 "ActiveByDefault=False\n";
+        EXPECT(WriteBytesAtomic(fcitx_cfg, seed, 0600U, &ini_err));
+
+        const FcitxAltTriggerInfo before = InspectFcitxAltTriggerKeys(fcitx_cfg);
+        EXPECT(before.file_exists);
+        EXPECT(before.section_exists);
+        EXPECT(before.has_shift_l);
+        EXPECT(before.keys.size() == 3U);
+
+        bool changed = false;
+        EXPECT(RemoveShiftLFromFcitxAltTriggerKeys(fcitx_cfg, &changed, &ini_err));
+        EXPECT(changed);
+
+        const FcitxAltTriggerInfo after = InspectFcitxAltTriggerKeys(fcitx_cfg);
+        EXPECT(after.section_exists);
+        EXPECT(!after.has_shift_l);
+        EXPECT(after.keys.size() == 2U);
+        EXPECT(after.keys[0] == "Shift_R");
+        EXPECT(after.keys[1] == "Super+space");
+        EXPECT(ReadIniValue(fcitx_cfg, "Hotkey/AltTriggerKeys", "0") == std::optional<std::string>("Shift_R"));
+        EXPECT(ReadIniValue(fcitx_cfg, "Hotkey/AltTriggerKeys", "1") == std::optional<std::string>("Super+space"));
+        EXPECT(!ReadIniValue(fcitx_cfg, "Hotkey/AltTriggerKeys", "2").has_value());
+        EXPECT(ReadIniValue(fcitx_cfg, "Hotkey/TriggerKeys", "0") == std::optional<std::string>("Control+space"));
+
+        // Second call is idempotent (no rewrite needed)
+        changed = true;
+        EXPECT(RemoveShiftLFromFcitxAltTriggerKeys(fcitx_cfg, &changed, &ini_err));
+        EXPECT(!changed);
+
+        // Removing sole Shift_L keeps explicit empty [Hotkey/AltTriggerKeys] section
+        const std::filesystem::path sole_cfg = temp_dir / "fcitx5" / "config-sole";
+        EXPECT(WriteBytesAtomic(sole_cfg, "[Hotkey/AltTriggerKeys]\n0=Shift_L\n", 0600U, &ini_err));
+        EXPECT(RemoveShiftLFromFcitxAltTriggerKeys(sole_cfg, &changed, &ini_err));
+        EXPECT(changed);
+        const FcitxAltTriggerInfo sole_after = InspectFcitxAltTriggerKeys(sole_cfg);
+        EXPECT(sole_after.section_exists);
+        EXPECT(!sole_after.has_shift_l);
+        EXPECT(sole_after.keys.empty());
+    }
+
     std::filesystem::remove_all(temp_dir, ec);
 
     {
@@ -49,7 +110,6 @@ int main() {
     original.page_size = 7;
     original.schema = "shuangpin";
     original.shuangpin_schema = "sogou";
-    original.default_output_english = false;
     original.punctuation_lock = "english";
     original.fuzzy_pinyin = true;
     original.provider = "deepseek";
@@ -84,6 +144,8 @@ int main() {
                                  "[general]\n"
                                  "page_size = 99 # out of bounds\n"
                                  "sentence_translation = true\n"
+                                 "[input]\n"
+                                 "default_output_english = false # legacy v1 key ignored\n"
                                  "[ai_assistant]\n"
                                  "prompt_id = \"custom_1\"\n"
                                  "prompt_custom_1 = \"\"\"\n"
@@ -92,6 +154,7 @@ int main() {
                                  "\"\"\"\n"
                                  "debounce_ms = -50\n";
     const Config parsed = ParseConfigToml(raw_toml);
+    EXPECT(SerializeConfigToml(parsed).find("default_output_english") == std::string::npos);
     EXPECT(parsed.page_size == 9);
     EXPECT(parsed.sentence_translation);
     EXPECT(parsed.debounce_ms == 0);
@@ -237,6 +300,66 @@ int main() {
         } else {
             ::unsetenv("XDG_DATA_HOME");
         }
+    }
+
+    // Fcitx5 [Hotkey/AltTriggerKeys] Shift_L inspection and atomic removal
+    {
+        const std::filesystem::path fcitx_cfg = temp_dir / "fcitx5" / "config";
+        const FcitxAltTriggerInfo missing = InspectFcitxAltTriggerKeys(fcitx_cfg);
+        EXPECT(!missing.file_exists);
+        EXPECT(!missing.section_exists);
+        EXPECT(!missing.has_shift_l);
+
+        std::string ini_err;
+        const std::string seed = "# Keep top comment\n"
+                                 "[Hotkey/TriggerKeys]\n"
+                                 "0=Control+space\n"
+                                 "\n"
+                                 "[Hotkey/AltTriggerKeys]\n"
+                                 "# Keep alt comment\n"
+                                 "0=Shift_L\n"
+                                 "1=Shift_R\n"
+                                 "2=Super+space\n"
+                                 "\n"
+                                 "[Behavior]\n"
+                                 "ActiveByDefault=False\n";
+        EXPECT(WriteBytesAtomic(fcitx_cfg, seed, 0600U, &ini_err));
+
+        const FcitxAltTriggerInfo before = InspectFcitxAltTriggerKeys(fcitx_cfg);
+        EXPECT(before.file_exists);
+        EXPECT(before.section_exists);
+        EXPECT(before.has_shift_l);
+        EXPECT(before.keys.size() == 3U);
+
+        bool changed = false;
+        EXPECT(RemoveShiftLFromFcitxAltTriggerKeys(fcitx_cfg, &changed, &ini_err));
+        EXPECT(changed);
+
+        const FcitxAltTriggerInfo after = InspectFcitxAltTriggerKeys(fcitx_cfg);
+        EXPECT(after.section_exists);
+        EXPECT(!after.has_shift_l);
+        EXPECT(after.keys.size() == 2U);
+        EXPECT(after.keys[0] == "Shift_R");
+        EXPECT(after.keys[1] == "Super+space");
+        EXPECT(ReadIniValue(fcitx_cfg, "Hotkey/AltTriggerKeys", "0") == std::optional<std::string>("Shift_R"));
+        EXPECT(ReadIniValue(fcitx_cfg, "Hotkey/AltTriggerKeys", "1") == std::optional<std::string>("Super+space"));
+        EXPECT(!ReadIniValue(fcitx_cfg, "Hotkey/AltTriggerKeys", "2").has_value());
+        EXPECT(ReadIniValue(fcitx_cfg, "Hotkey/TriggerKeys", "0") == std::optional<std::string>("Control+space"));
+
+        // Second call is idempotent (no rewrite needed)
+        changed = true;
+        EXPECT(RemoveShiftLFromFcitxAltTriggerKeys(fcitx_cfg, &changed, &ini_err));
+        EXPECT(!changed);
+
+        // Removing sole Shift_L keeps explicit empty [Hotkey/AltTriggerKeys] section
+        const std::filesystem::path sole_cfg = temp_dir / "fcitx5" / "config-sole";
+        EXPECT(WriteBytesAtomic(sole_cfg, "[Hotkey/AltTriggerKeys]\n0=Shift_L\n", 0600U, &ini_err));
+        EXPECT(RemoveShiftLFromFcitxAltTriggerKeys(sole_cfg, &changed, &ini_err));
+        EXPECT(changed);
+        const FcitxAltTriggerInfo sole_after = InspectFcitxAltTriggerKeys(sole_cfg);
+        EXPECT(sole_after.section_exists);
+        EXPECT(!sole_after.has_shift_l);
+        EXPECT(sole_after.keys.empty());
     }
 
     std::filesystem::remove_all(temp_dir, ec);

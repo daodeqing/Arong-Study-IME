@@ -33,6 +33,17 @@ int main()
     CHECK(!OwnsBufferedEdit(true, true, 0, '1', 2, false));
     CHECK(!OwnsBufferedEdit(true, true, 1, 0x08, 0, false));
     CHECK(!OwnsBufferedEdit(false, true, 0, 0x08, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x25, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x27, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x24, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x23, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x2E, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x26, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x28, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x21, 0, false));
+    CHECK(OwnsBufferedEdit(true, true, 0, 0x22, 0, false));
+    CHECK(!OwnsBufferedEdit(true, true, 0, 0x25, 0, false, false));
+    CHECK(!OwnsBufferedEdit(true, true, 0, 0x24, 0, false, false));
 
     SentenceAutoCommitState state;
     const SentenceAutoCommitState::Session session{11, 22, 33, 44};
