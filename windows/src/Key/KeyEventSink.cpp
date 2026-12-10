@@ -1355,7 +1355,6 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
             return deferredReplayToken != 0 ? KeyDownDispatchResult::AwaitingCompletion
                                             : KeyDownDispatchResult::Complete;
         }
-        capturedModifiers |= FanyImePipeFlags::SentenceRawMerge;
     }
 
     if (canDefer && *pIsEaten && (KeystrokeState.Category != CATEGORY_NONE || KeystrokeState.Function != FUNCTION_NONE))
@@ -1465,6 +1464,11 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         Global::Keycode = code;
         Global::wch = wch;
         Global::ModifiersDown = capturedModifiers;
+        if (KeystrokeState.Function == FUNCTION_COMMIT_RAW_LETTERS ||
+            KeystrokeState.Function == FUNCTION_COMMIT_RAW_UPPERCASE)
+        {
+            Global::ModifiersDown |= FanyImePipeFlags::SentenceRawMerge;
+        }
         if (KeystrokeState.Function == FUNCTION_MOVE_LEFT_CANDIDATE ||
             KeystrokeState.Function == FUNCTION_MOVE_RIGHT_CANDIDATE)
         {

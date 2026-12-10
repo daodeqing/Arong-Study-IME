@@ -1759,14 +1759,23 @@ void ArongStudyEngine::invokeActionImpl(const fcitx::InputMethodEntry & /*entry*
         if (local <= selected_hanzi.size()) {
             new_py_cursor = state->pinyin_ctx.selectedLength();
         } else {
-            // Map byte offset within unselected segmented pinyin back to input-buffer byte index (skipping spaces).
-            std::size_t non_space = 0;
-            for (std::size_t i = selected_hanzi.size(); i < local && i < py_text.size(); ++i) {
-                if (py_text[i] != ' ') {
-                    ++non_space;
+            // Map display offset through libime so expanded shuangpin syllables and multibyte 'ü' resolve accurately.
+            std::size_t best_pos = state->pinyin_ctx.selectedLength();
+            std::size_t best_diff = std::string::npos;
+            const std::size_t max_pos = state->pinyin_ctx.size();
+            for (std::size_t pos = state->pinyin_ctx.selectedLength(); pos <= max_pos; ++pos) {
+                state->pinyin_ctx.setCursor(pos);
+                const std::size_t cur_disp = state->pinyin_ctx.preeditWithCursor().second;
+                const std::size_t diff = cur_disp >= local ? (cur_disp - local) : (local - cur_disp);
+                if (diff < best_diff) {
+                    best_diff = diff;
+                    best_pos = pos;
+                    if (diff == 0) {
+                        break;
+                    }
                 }
             }
-            new_py_cursor = std::min(state->pinyin_ctx.selectedLength() + non_space, state->pinyin_ctx.size());
+            new_py_cursor = best_pos;
         }
         state->pinyin_ctx.setCursor(new_py_cursor);
         event.filter();
