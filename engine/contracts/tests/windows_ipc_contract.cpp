@@ -134,8 +134,12 @@ int main()
     CHECK(FanyImeReplyType::MaxKnown == FanyImeReplyType::CommitExactTextFrame);
     CHECK(FanyImeReplyType::SentenceTranslationPending == 16);
     CHECK((FanyImeProtocol::SentenceAutoCommit & FanyImeProtocol::LongSentenceCommit) == 0);
+    CHECK(FanyImeProtocol::SentenceCaretEditing == (1u << 12));
+    CHECK((FanyImeProtocol::SentenceCaretEditing & FanyImeProtocol::RequiredCapabilities) == 0);
+    CHECK((FanyImeProtocol::SentenceCaretEditing & FanyImeProtocol::LongSentenceCommit) == 0);
     const auto sentenceCapabilities = FanyImeProtocol::Capabilities | FanyImeProtocol::SentenceTranslation |
-                                      FanyImeProtocol::SentenceAutoCommit | FanyImeProtocol::LongSentenceCommit;
+                                      FanyImeProtocol::SentenceAutoCommit | FanyImeProtocol::LongSentenceCommit |
+                                      FanyImeProtocol::SentenceCaretEditing;
     const auto sentenceHello = FanyImeProtocol::Hello(7, 23, sentenceCapabilities);
     const auto oldSentenceServer =
         FanyImeProtocol::Negotiate(sentenceHello, FanyImeProtocol::Capabilities | FanyImeProtocol::SentenceTranslation |
@@ -143,6 +147,12 @@ int main()
     CHECK(oldSentenceServer.accepted);
     CHECK((oldSentenceServer.capabilities & FanyImeProtocol::SentenceAutoCommit) != 0);
     CHECK((oldSentenceServer.capabilities & FanyImeProtocol::LongSentenceCommit) == 0);
+    CHECK((oldSentenceServer.capabilities & FanyImeProtocol::SentenceCaretEditing) == 0);
+    const auto newSentenceServer = FanyImeProtocol::Negotiate(sentenceHello, sentenceCapabilities);
+    CHECK(newSentenceServer.accepted && !newSentenceServer.legacy);
+    CHECK((newSentenceServer.capabilities & FanyImeProtocol::SentenceCaretEditing) != 0);
+    CHECK((FanyImeProtocol::Negotiate(hello, sentenceCapabilities).capabilities &
+           FanyImeProtocol::SentenceCaretEditing) == 0);
     CHECK(FanyImeReplyType::TransportUnavailable > FanyImeReplyType::MaxKnown);
 
     const auto cycleCapabilities = FanyImeProtocol::Capabilities | FanyImeProtocol::TrilingualCycle;

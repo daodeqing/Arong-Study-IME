@@ -579,7 +579,8 @@ BOOL CMetasequoiaIME::_IsKeyEaten(         //
                                                                     shortcutModifiers, windowsKey,
                                                                     (GetKeyState(VK_CAPITAL) & 0x0001) != 0) ||
             SentenceTranslationKeyPolicy::OwnsBufferedEdit(sentenceEnabled, !GlobalIme::word_for_creating_word.empty(),
-                                                           sentenceRawLength, *pCodeOut, shortcutModifiers, windowsKey))
+                                                           sentenceRawLength, *pCodeOut, shortcutModifiers, windowsKey,
+                                                           SupportsSentenceCaretEditing()))
         {
             if (pKeyState)
             {

@@ -727,8 +727,9 @@ void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch)
         const auto segments = quanpin::split_segments(g_inputSession->get_pinyin_segmentation());
         if (segments.size() >= 4 && !ui.items.empty() && OutputLanguagePolicy::ContainsHan(ui.items.front().word))
         {
+            const auto &cw = GlobalIme::composition.creating_word;
             const std::string spec_source =
-                CandidateTextForOutput(GlobalIme::composition.creating_word.word + ui.items.front().word);
+                CandidateTextForOutput(std::string(cw.prefix()) + ui.items.front().word + std::string(cw.suffix()));
             SentenceTranslation::RequestSpeculative(spec_source, 300);
         }
         else

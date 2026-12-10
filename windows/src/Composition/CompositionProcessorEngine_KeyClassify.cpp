@@ -585,14 +585,14 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed( //
                 if (pKeyState)
                 {
                     pKeyState->Category = CATEGORY_COMPOSING;
-                    pKeyState->Function = FUNCTION_MOVE_PAGE_TOP;
+                    pKeyState->Function = FUNCTION_MOVE_HOME;
                 }
                 return TRUE;
             case VK_END:
                 if (pKeyState)
                 {
                     pKeyState->Category = CATEGORY_COMPOSING;
-                    pKeyState->Function = FUNCTION_MOVE_PAGE_BOTTOM;
+                    pKeyState->Function = FUNCTION_MOVE_END;
                 }
                 return TRUE;
 
@@ -714,15 +714,15 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed( //
             case VK_HOME:
                 if (pKeyState)
                 {
-                    pKeyState->Category = CATEGORY_CANDIDATE;
-                    pKeyState->Function = FUNCTION_MOVE_PAGE_TOP;
+                    pKeyState->Category = CATEGORY_COMPOSING;
+                    pKeyState->Function = FUNCTION_MOVE_HOME;
                 }
                 return TRUE;
             case VK_END:
                 if (pKeyState)
                 {
-                    pKeyState->Category = CATEGORY_CANDIDATE;
-                    pKeyState->Function = FUNCTION_MOVE_PAGE_BOTTOM;
+                    pKeyState->Category = CATEGORY_COMPOSING;
+                    pKeyState->Function = FUNCTION_MOVE_END;
                 }
                 return TRUE;
 

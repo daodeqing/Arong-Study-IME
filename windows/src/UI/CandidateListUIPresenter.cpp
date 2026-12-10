@@ -107,8 +107,7 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
         else if (serverMsgType == Global::DataFromServerMsgType::Normal ||
                  serverMsgType == Global::DataFromServerMsgType::CommitExactText)
         {
-            GlobalIme::word_for_creating_word = L"";
-            GlobalIme::pending_create_word_preedit.clear();
+            GlobalIme::ClearCreatingWord();
             candidateString.Set(serverCandidateString.c_str(), serverCandidateString.length());
             hr = _InsertTextToComposition(ec, pContext, &candidateString);
             if (FAILED(hr))
@@ -161,9 +160,8 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalizeForVKReturn(TfEditCookie ec, _I
     // matches the Normal branch of _HandleCandidateFinalize and mirrors the
     // Server, which drops its own creating_word state when the candidate
     // presenter teardown below sends HideCandidateWnd.
-    const std::wstring commitText = GlobalIme::word_for_creating_word + keyStrokebuffer.ToWString();
-    GlobalIme::word_for_creating_word.clear();
-    GlobalIme::pending_create_word_preedit.clear();
+    const std::wstring commitText = GlobalIme::SpliceCreatingWord(keyStrokebuffer.ToWString());
+    GlobalIme::ClearCreatingWord();
 
     DWORD_PTR candidateLen = commitText.length();
     CStringRange candidateString;

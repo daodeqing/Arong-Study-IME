@@ -79,9 +79,11 @@ constexpr bool IsSelfGeneratedSendInputExtraInfo(ULONG_PTR extraInfo)
     return extraInfo == SMART_PUNCTUATION_SENDINPUT_EXTRA_INFO || extraInfo == PAIRED_PUNCTUATION_SENDINPUT_EXTRA_INFO;
 }
 // Payload shared by the NeedToCreateWord and CompositionRestored replies:
-//   remaining_raw \t committed_word \t display_preedit [\t caret]
+//   remaining_raw \t committed_word \t display_preedit [\t caret [\t word_caret]]
 // The caret is an optional decimal offset into remaining_raw; omitting it means
 // "caret at the end", which is what a legacy three-field payload meant.
+// When SentenceCaretEditing is negotiated, an optional 5th decimal field
+// word_caret gives the UTF-16 code unit split point inside committed_word.
 struct CreatingWordPayload
 {
     std::wstring remaining_raw;
@@ -89,10 +91,38 @@ struct CreatingWordPayload
     std::wstring display_preedit;
     bool has_caret = false;
     size_t caret = 0;
+    bool has_word_caret = false;
+    size_t word_caret = 0;
 };
 
 inline bool ParseCreatingWordPayload(const std::wstring &data, CreatingWordPayload &payload)
 {
+    payload = {};
+    const auto parse_offset = [](const std::wstring &text, bool &has_value, size_t &value) {
+        if (text.empty())
+        {
+            return true;
+        }
+        // A raw pinyin or sentence UTF-16 offset fits easily in nine digits;
+        // anything longer is a malformed frame rather than a caret to obey.
+        if (text.size() > 9)
+        {
+            return false;
+        }
+        size_t parsed = 0;
+        for (const wchar_t ch : text)
+        {
+            if (ch < L'0' || ch > L'9')
+            {
+                return false;
+            }
+            parsed = parsed * 10 + static_cast<size_t>(ch - L'0');
+        }
+        has_value = true;
+        value = parsed;
+        return true;
+    };
+
     const size_t separator = data.find(L'\t');
     if (separator == std::wstring::npos)
     {
@@ -115,29 +145,16 @@ inline bool ParseCreatingWordPayload(const std::wstring &data, CreatingWordPaylo
         return true;
     }
     payload.display_preedit = tail.substr(0, third_separator);
-    const std::wstring caret_text = tail.substr(third_separator + 1);
-    if (caret_text.empty())
+    const std::wstring caret_tail = tail.substr(third_separator + 1);
+    const size_t fourth_separator = caret_tail.find(L'\t');
+    if (fourth_separator == std::wstring::npos)
     {
-        return true;
+        return parse_offset(caret_tail, payload.has_caret, payload.caret);
     }
-    // A raw pinyin offset fits easily in nine digits; anything longer is a
-    // malformed frame rather than a caret to obey.
-    if (caret_text.size() > 9)
-    {
-        return false;
-    }
-    size_t caret = 0;
-    for (const wchar_t ch : caret_text)
-    {
-        if (ch < L'0' || ch > L'9')
-        {
-            return false;
-        }
-        caret = caret * 10 + static_cast<size_t>(ch - L'0');
-    }
-    payload.has_caret = true;
-    payload.caret = caret;
-    return true;
+    const std::wstring caret_text = caret_tail.substr(0, fourth_separator);
+    const std::wstring word_caret_text = caret_tail.substr(fourth_separator + 1);
+    return parse_offset(caret_text, payload.has_caret, payload.caret) &&
+           parse_offset(word_caret_text, payload.has_word_caret, payload.word_caret);
 }
 constexpr ULONGLONG SMART_PUNCTUATION_REPEAT_INTERVAL_MS = 2000;
 // The SendInput rewrite is posted from inside the edit session and normally

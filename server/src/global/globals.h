@@ -12,6 +12,7 @@
 #include <vector>
 #include <windows.h>
 #include "engine/core/word_item.h"
+#include "global/sentence_caret_buffer.h"
 #include "ipc/candidate_render_sync.h"
 #include "window/candidate_view_model.h"
 
@@ -54,15 +55,146 @@ struct CreatingWordState
     std::string preedit;
     std::string pinyin;
     std::string word;
+    // UTF-8 byte offset within `word`. `npos` means "at the end of word", so
+    // legacy code that assigns `word` directly without touching `cursor_bytes`
+    // keeps its existing at-end semantics automatically.
+    std::size_t cursor_bytes = std::string::npos;
     bool active = false;
     // 已选的每一段都是第 1 页第 1 位。首词命中率按整次上屏记账，任一段没选首位就不算命中。
     bool all_segments_first = true;
+
+    std::size_t effective_cursor_bytes() const noexcept
+    {
+        if (cursor_bytes == std::string::npos || cursor_bytes >= word.size())
+        {
+            return word.size();
+        }
+        return FanyIme::AlignUtf8Boundary(word, cursor_bytes);
+    }
+
+    bool is_cursor_at_end() const noexcept
+    {
+        return effective_cursor_bytes() >= word.size();
+    }
+
+    std::string_view prefix() const noexcept
+    {
+        return std::string_view(word).substr(0, effective_cursor_bytes());
+    }
+
+    std::string_view suffix() const noexcept
+    {
+        return std::string_view(word).substr(effective_cursor_bytes());
+    }
+
+    std::size_t cursor_utf16_offset() const noexcept
+    {
+        return FanyIme::Utf8BytesToUtf16Units(word, effective_cursor_bytes());
+    }
+
+    bool move_left() noexcept
+    {
+        const std::size_t cur = effective_cursor_bytes();
+        const std::size_t prev = FanyIme::PrevUtf8CodepointStart(word, cur);
+        if (prev == cur)
+        {
+            return false;
+        }
+        cursor_bytes = prev;
+        return true;
+    }
+
+    bool move_right() noexcept
+    {
+        const std::size_t cur = effective_cursor_bytes();
+        const std::size_t next = FanyIme::NextUtf8CodepointEnd(word, cur);
+        if (next == cur)
+        {
+            return false;
+        }
+        cursor_bytes = next >= word.size() ? std::string::npos : next;
+        return true;
+    }
+
+    bool move_home() noexcept
+    {
+        if (effective_cursor_bytes() == 0)
+        {
+            return false;
+        }
+        cursor_bytes = 0;
+        return true;
+    }
+
+    bool move_end() noexcept
+    {
+        if (is_cursor_at_end())
+        {
+            return false;
+        }
+        cursor_bytes = std::string::npos;
+        return true;
+    }
+
+    void insert_at_cursor(std::string_view text)
+    {
+        if (text.empty())
+        {
+            return;
+        }
+        const std::size_t cur = effective_cursor_bytes();
+        const bool at_end = cur >= word.size();
+        word.insert(cur, text);
+        cursor_bytes = at_end ? std::string::npos : (cur + text.size());
+        preedit = word;
+        active = true;
+    }
+
+    bool backspace_at_cursor()
+    {
+        const std::size_t cur = effective_cursor_bytes();
+        if (cur == 0)
+        {
+            return false;
+        }
+        const bool at_end = cur >= word.size();
+        const std::size_t prev = FanyIme::PrevUtf8CodepointStart(word, cur);
+        word.erase(prev, cur - prev);
+        if (word.empty())
+        {
+            clear();
+            return true;
+        }
+        cursor_bytes = at_end ? std::string::npos : prev;
+        preedit = word;
+        return true;
+    }
+
+    bool delete_at_cursor()
+    {
+        const std::size_t cur = effective_cursor_bytes();
+        if (cur >= word.size())
+        {
+            return false;
+        }
+        const std::size_t next = FanyIme::NextUtf8CodepointEnd(word, cur);
+        word.erase(cur, next - cur);
+        if (word.empty())
+        {
+            clear();
+            return true;
+        }
+        cursor_bytes = cur >= word.size() ? std::string::npos : cur;
+        preedit = word;
+        return true;
+    }
 
     void clear()
     {
         preedit.clear();
         pinyin.clear();
         word.clear();
+        cursor_bytes = std::string::npos;
         active = false;
         all_segments_first = true;
     }
@@ -234,6 +366,33 @@ struct CompositionState
         selection_history.pop_back();
         creating_word = std::move(snapshot.previous_creating_word);
         return true;
+    }
+
+    // Reconcile selection_history after a single-codepoint Backspace at the
+    // tail of `creating_word.word`. Snapshots whose pre-selection word is no
+    // longer strictly shorter than the current word have been fully deleted and
+    // are popped; a surviving newest snapshot whose word was partially trimmed
+    // drops its consumed pinyin so Ctrl+Backspace cannot restore stale pinyin
+    // for a partial chunk.
+    void sync_selection_history_after_tail_backspace()
+    {
+        while (!selection_history.empty() &&
+               selection_history.back().previous_creating_word.word.size() >= creating_word.word.size())
+        {
+            selection_history.pop_back();
+        }
+        if (!selection_history.empty())
+        {
+            const std::string &prev = selection_history.back().previous_creating_word.word;
+            if (creating_word.word.size() < prev.size() || creating_word.word.compare(0, prev.size(), prev) != 0)
+            {
+                selection_history.clear();
+            }
+            else
+            {
+                selection_history.back().consumed_raw_input_with_cases.clear();
+            }
+        }
     }
 };
 

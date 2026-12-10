@@ -176,9 +176,40 @@ inline bool isKnownTsfPreeditStyleWide(const wchar_t *style)
 namespace GlobalIme
 {
 inline thread_local std::wstring word_for_creating_word = L"";
+// UTF-16 code unit offset inside word_for_creating_word where raw input is
+// spliced (0..word_for_creating_word.size()). Defaults to end of word.
+inline thread_local size_t word_caret_for_creating_word = 0;
 // One-shot override for TSF inline preedit after NeedToCreateWord (pinyin mode).
 // Consumed by _HandleCompositionInputWorker, then cleared.
 inline thread_local std::wstring pending_create_word_preedit = L"";
+
+inline size_t ClampedCreatingWordCaret()
+{
+    return word_caret_for_creating_word < word_for_creating_word.size() ? word_caret_for_creating_word
+                                                                        : word_for_creating_word.size();
+}
+
+inline std::wstring SpliceCreatingWord(const std::wstring &raw)
+{
+    if (word_for_creating_word.empty())
+    {
+        return raw;
+    }
+    const size_t split = ClampedCreatingWordCaret();
+    std::wstring result;
+    result.reserve(word_for_creating_word.size() + raw.size());
+    result.append(word_for_creating_word, 0, split);
+    result.append(raw);
+    result.append(word_for_creating_word, split, std::wstring::npos);
+    return result;
+}
+
+inline void ClearCreatingWord()
+{
+    word_for_creating_word.clear();
+    word_caret_for_creating_word = 0;
+    pending_create_word_preedit.clear();
+}
 } // namespace GlobalIme
 
 namespace Global

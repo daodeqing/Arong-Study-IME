@@ -65,13 +65,22 @@ inline bool OwnsUppercaseAbbreviation(bool enabled, bool hasSentence, std::uint3
     return chord == 1u || (capsLock && chord == 0u);
 }
 inline bool OwnsBufferedEdit(bool enabled, bool selectedChinese, std::uint32_t rawLength, std::uint32_t key,
-                             std::uint32_t modifiers, bool windowsKeyDown)
+                             std::uint32_t modifiers, bool windowsKeyDown, bool sentenceCaretEditing = true)
 {
     if (!enabled || !selectedChinese || rawLength != 0 || windowsKeyDown)
         return false;
     const auto chord = modifiers & 7u;
-    return ((key == 0x08u || key == 0x2Eu) && (chord == 0u || chord == 2u)) || (key == 0x1Bu && chord == 0u) ||
-           (key >= '0' && key <= '9' && chord == 0u);
+    if (((key == 0x08u || key == 0x2Eu) && (chord == 0u || chord == 2u)) || (key == 0x1Bu && chord == 0u) ||
+        (key >= '0' && key <= '9' && chord == 0u))
+        return true;
+    if (!sentenceCaretEditing)
+        return false;
+    if ((key == 0x25u || key == 0x27u) && (chord == 0u || chord == 2u))
+        return true;
+    // Claim Home/End for sentence caret movement and swallow Up/Down/PageUp/PageDown
+    // so they cannot leak into the host document while editing a sentence buffer.
+    return chord == 0u &&
+           (key == 0x21u || key == 0x22u || key == 0x23u || key == 0x24u || key == 0x26u || key == 0x28u);
 }
 inline bool OwnsCommitKey(bool enabled, bool hasSentence, std::uint32_t key, std::uint32_t modifiers,
                           bool windowsKeyDown)

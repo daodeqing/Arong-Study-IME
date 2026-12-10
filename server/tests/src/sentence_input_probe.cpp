@@ -42,6 +42,10 @@ bool ClientNegotiatedSentenceAutoCommit(uint64_t)
 {
     return true;
 }
+bool ClientNegotiatedSentenceCaretEditing(uint64_t)
+{
+    return true;
+}
 bool ClientNegotiatedCompositionRestore(uint64_t)
 {
     return true;

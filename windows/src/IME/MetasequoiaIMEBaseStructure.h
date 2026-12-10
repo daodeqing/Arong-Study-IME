@@ -100,6 +100,9 @@ enum KEYSTROKE_FUNCTION
     FUNCTION_MOVE_RIGHT_CANDIDATE,
     FUNCTION_COMMIT_RAW_LETTERS,
     FUNCTION_COMMIT_RAW_UPPERCASE,
+    // Home / End inside an active composition: move caret to start / end of raw preedit.
+    FUNCTION_MOVE_HOME,
+    FUNCTION_MOVE_END,
 };
 
 //---------------------------------------------------------------------

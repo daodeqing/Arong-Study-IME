@@ -32,12 +32,25 @@ void SentenceNotice(const wchar_t *text)
 {
     event_listener_detail::PostCaretStateBadge({text}, Global::Point[0], Global::Point[1]);
 }
-void HoldSentence()
+void HoldSentence(uint64_t client_id = 0)
 {
-    const auto raw = string_to_wstring(g_inputSession->get_pinyin_sequence_with_cases());
-    const auto word = string_to_wstring(GlobalIme::composition.creating_word.word);
-    const auto payload =
-        FanyImeIpc::FitCreateWordPipePayload(raw, word, word + raw, FanyImePipeLimits::CandidateTextCapacity - 1);
+    if (client_id == 0)
+        client_id = event_listener_detail::SnapshotCandidateUiOwner().client_id;
+    const auto raw_utf8 = g_inputSession->get_pinyin_sequence_with_cases();
+    const auto raw = string_to_wstring(raw_utf8);
+    const auto &cw = GlobalIme::composition.creating_word;
+    const auto word = string_to_wstring(cw.word);
+    const std::size_t split = (std::min)(cw.cursor_utf16_offset(), word.size());
+    const std::wstring display =
+        cw.is_cursor_at_end() ? (word + raw) : (word.substr(0, split) + raw + word.substr(split));
+    std::wstring caret_suffix;
+    if (client_id != 0 && ClientNegotiatedSentenceCaretEditing(client_id) && !cw.is_cursor_at_end())
+    {
+        const std::size_t raw_caret = (std::min)(GlobalIme::composition.caret_position, raw_utf8.size());
+        caret_suffix = L"\t" + std::to_wstring(raw_caret) + L"\t" + std::to_wstring(split);
+    }
+    const auto payload = FanyImeIpc::FitCreateWordPipePayload(
+        raw, word, display, FanyImePipeLimits::CandidateTextCapacity - 1, caret_suffix);
     Global::MsgTypeToTsf = payload.size() < FanyImePipeLimits::CandidateTextCapacity
                                ? Global::DataFromServerMsgType::NeedToCreateWord
                                : Global::DataFromServerMsgType::NavigationIgnored;
@@ -132,16 +145,16 @@ bool ToggleSentencePreview()
     HoldSentence();
     return true;
 }
-void HoldSentenceComposition()
+void HoldSentenceComposition(uint64_t client_id)
 {
-    HoldSentence();
+    HoldSentence(client_id);
 }
 bool RetainSelectedSentence(uint64_t client_id)
 {
     if (!SentenceModeForClient(client_id) || !HasSentenceText() ||
         !g_inputSession->get_pinyin_sequence_with_cases().empty())
         return false;
-    HoldSentence();
+    HoldSentence(client_id);
     return true;
 }
 bool SentenceModeForClient(uint64_t client_id)
@@ -239,11 +252,16 @@ bool AccumulateSentenceCandidate(const WordItem &item, uint64_t client_id, uint6
     const auto raw = g_inputSession->get_pinyin_sequence_with_cases();
     const auto transition =
         g_inputSession->advance_composition_after_selection(item.pinyin, item.word, item.canonical_pinyin, item.scheme);
-    composition.push_selection_snapshot(transition.continues_composition ? transition.consumed_raw_input_with_cases
-                                                                         : raw);
-    composition.creating_word.active = true;
-    composition.creating_word.word += word;
-    composition.creating_word.preedit = composition.creating_word.word;
+    if (composition.creating_word.is_cursor_at_end())
+    {
+        composition.push_selection_snapshot(transition.continues_composition ? transition.consumed_raw_input_with_cases
+                                                                             : raw);
+    }
+    else
+    {
+        composition.selection_history.clear();
+    }
+    composition.creating_word.insert_at_cursor(word);
     // 整句组合不属于用户造词；不写词库、候选学习或持久化上下文。
     if (!transition.continues_composition)
         g_inputSession->reset_state();
@@ -258,7 +276,7 @@ bool AccumulateSentenceCandidate(const WordItem &item, uint64_t client_id, uint6
         RefreshSentenceTranslationPreview();
     else
         PrepareCandidateList(client_id, activation_epoch);
-    HoldSentence();
+    HoldSentence(client_id);
     return true;
 }
 void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, bool force_chinese, uint64_t request_id)
@@ -267,7 +285,7 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
     if (!SelectRemainingSentence(client_id, activation_epoch) || !HasSentenceText())
     {
         SentenceNotice(L"请先用空格选择中文候选");
-        HoldSentence();
+        HoldSentence(client_id);
         return;
     }
     const auto chinese = CandidateTextForOutput(GlobalIme::composition.creating_word.word);
@@ -301,7 +319,7 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
                        GetTickCount64() + FanyImeSentenceTranslation::WaitMs,
                        chinese};
             RefreshSentenceTranslationPreview();
-            HoldSentence();
+            HoldSentence(client_id);
             Global::MsgTypeToTsf = FanyImeReplyType::SentenceTranslationPending;
             EnqueueSentenceTranslationResultTask();
             return;
@@ -322,7 +340,7 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
         SentenceNotice(snapshot.status == SentenceTranslation::Status::Unconfigured ? L"请先配置模型并测试连接"
                                                                                     : L"整句翻译中，请稍后按回车确认");
     RefreshSentenceTranslationPreview();
-    HoldSentence();
+    HoldSentence(client_id);
     if (pending.request)
         Global::MsgTypeToTsf = FanyImeReplyType::SentenceTranslationPending;
 }
@@ -385,21 +403,22 @@ bool HandleSentencePunctuation(uint64_t client_id, uint64_t activation_epoch, ui
     CancelSentenceConfirmation();
     if (!SelectRemainingSentence(client_id, activation_epoch))
     {
-        HoldSentence();
+        HoldSentence(client_id);
         SendCurrentDataToClient(client_id, activation_epoch, request_id);
         return true;
     }
     if (punctuation != 0 && string_to_wstring(GlobalIme::composition.creating_word.word).size() < kMaxSentenceUnits)
     {
         auto &composition = GlobalIme::composition;
-        composition.selection_history.push_back({"", composition.creating_word, -1, "", false});
-        composition.creating_word.active = true;
-        composition.creating_word.word += wstring_to_string(std::wstring(1, punctuation));
-        composition.creating_word.preedit = composition.creating_word.word;
+        if (composition.creating_word.is_cursor_at_end())
+            composition.selection_history.push_back({"", composition.creating_word, -1, "", false});
+        else
+            composition.selection_history.clear();
+        composition.creating_word.insert_at_cursor(wstring_to_string(std::wstring(1, punctuation)));
         UpdateSentenceTranslationPreview();
     }
     RefreshSentenceTranslationPreview();
-    HoldSentence();
+    HoldSentence(client_id);
     SendCurrentDataToClient(client_id, activation_epoch, request_id);
     return true;
 }

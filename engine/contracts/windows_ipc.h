@@ -345,10 +345,13 @@ constexpr std::uint32_t ProtocolMismatch = 13;
 // unit deletion (Ctrl+Backspace) and the unit caret move (Ctrl+Left /
 // Ctrl+Right), and for a plain Left / Right sent with
 // FanyImePipeFlags::HorizontalArrowSelection that moved the caret. candidate_string =
-//   remaining_raw \t committed_word \t display_preedit [\t caret]
+//   remaining_raw \t committed_word \t display_preedit [\t caret [\t word_caret]]
 // caret is an optional decimal offset into remaining_raw; a 3-field payload
-// means "caret at the end". NeedToCreateWord and CompositionRestored share the
-// payload parser on the TSF side.
+// means "caret at the end". When FanyImeProtocol::SentenceCaretEditing is
+// negotiated, an optional 5th decimal field word_caret gives the UTF-16 code
+// unit split point inside committed_word (0..committed_word.size()) where
+// remaining_raw is spliced; omitting it means "at the end of committed_word".
+// NeedToCreateWord and CompositionRestored share the payload parser on the TSF side.
 constexpr std::uint32_t CompositionRestored = 14;
 // Commit the already selected word prefix and remaining raw input before cycling languages.
 // candidate_string = destination ("0" Chinese, "1" Japanese, "2" English) + \t + exact commit text.

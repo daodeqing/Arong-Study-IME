@@ -552,13 +552,14 @@ bool WritePipeHello(HANDLE hPipeHandle, UINT pipeRole, ULONGLONG budgetDeadline 
     DWORD bytesWritten = 0;
     if (pipeRole == FanyImePipeRole::Main)
     {
-        const auto hello = FanyImeProtocol::Hello(
-            GetPipeClientId(), NextProtocolId(nextRequestId),
-            FanyImeProtocol::Capabilities | FanyImeProtocol::CharacterSetShortcut |
-                FanyImeProtocol::CompositionRestore | FanyImeProtocol::CaretStateIndicator |
-                FanyImeProtocol::TrilingualCycle | FanyImeProtocol::InputStateShortcuts |
-                FanyImeProtocol::TemporaryJapaneseLongVowel | FanyImeProtocol::SentenceTranslation |
-                FanyImeProtocol::SentenceAutoCommit | FanyImeProtocol::LongSentenceCommit);
+        const auto hello =
+            FanyImeProtocol::Hello(GetPipeClientId(), NextProtocolId(nextRequestId),
+                                   FanyImeProtocol::Capabilities | FanyImeProtocol::CharacterSetShortcut |
+                                       FanyImeProtocol::CompositionRestore | FanyImeProtocol::CaretStateIndicator |
+                                       FanyImeProtocol::TrilingualCycle | FanyImeProtocol::InputStateShortcuts |
+                                       FanyImeProtocol::TemporaryJapaneseLongVowel |
+                                       FanyImeProtocol::SentenceTranslation | FanyImeProtocol::SentenceAutoCommit |
+                                       FanyImeProtocol::LongSentenceCommit | FanyImeProtocol::SentenceCaretEditing);
         BOOL ret = WriteFile(hPipeHandle, &hello, sizeof(hello), &bytesWritten, NULL);
         // Never authorize keys from merely writing a hello. An old Server
         // without negotiation times out into the existing raw-input fallback.
@@ -1088,6 +1089,12 @@ bool SupportsSentenceAutoCommit()
 {
     return hPipe && hPipe != INVALID_HANDLE_VALUE &&
            (negotiatedServerCapabilities & FanyImeProtocol::SentenceAutoCommit) != 0;
+}
+
+bool SupportsSentenceCaretEditing()
+{
+    return hPipe && hPipe != INVALID_HANDLE_VALUE &&
+           (negotiatedServerCapabilities & FanyImeProtocol::SentenceCaretEditing) != 0;
 }
 
 bool IsSentenceTranslationEnabled()

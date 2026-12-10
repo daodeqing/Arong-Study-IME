@@ -212,6 +212,13 @@ void ApplyDeferredKeyState(DeferredShadowState &shadow, const _KEYSTROKE_STATE &
             ++shadow.caret;
         }
         break;
+    case FUNCTION_MOVE_HOME:
+        shadow.caret = FanyImeTemporaryJapanese::ClampCaret(shadow.japaneseMode, shadow.temporaryJapanesePolicy,
+                                                            shadow.rawInput.data(), shadow.rawInput.size(), 0);
+        break;
+    case FUNCTION_MOVE_END:
+        shadow.caret = shadow.rawInput.size();
+        break;
     case FUNCTION_COMMIT_RAW_LETTERS:
     case FUNCTION_COMMIT_RAW_UPPERCASE:
     case FUNCTION_FINALIZE_TEXTSTORE:
@@ -503,9 +510,10 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
          SentenceTranslationKeyPolicy::OwnsUppercaseAbbreviation(IsSentenceTranslationEnabled(), sentenceInput,
                                                                  *classifiedCode, capturedModifiers, windowsKey,
                                                                  (GetKeyState(VK_CAPITAL) & 0x0001) != 0) ||
-         SentenceTranslationKeyPolicy::OwnsBufferedEdit(
-             IsSentenceTranslationEnabled(), !GlobalIme::word_for_creating_word.empty(),
-             static_cast<std::uint32_t>(sentenceRawLength), *classifiedCode, capturedModifiers, windowsKey)))
+         SentenceTranslationKeyPolicy::OwnsBufferedEdit(IsSentenceTranslationEnabled(),
+                                                        !GlobalIme::word_for_creating_word.empty(),
+                                                        static_cast<std::uint32_t>(sentenceRawLength), *classifiedCode,
+                                                        capturedModifiers, windowsKey, SupportsSentenceCaretEditing())))
     {
         keyState->Category = CATEGORY_CANDIDATE;
         keyState->Function = FUNCTION_SERVER_CANDIDATE_KEY;
@@ -742,9 +750,11 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
             return setKeyState(CATEGORY_COMPOSING,
                                UsesHorizontalArrowSelection() ? FUNCTION_MOVE_RIGHT_CANDIDATE : FUNCTION_MOVE_RIGHT);
         case VK_HOME:
-            return setKeyState(CATEGORY_CANDIDATE, FUNCTION_MOVE_PAGE_TOP);
+            return candidateKey ? setKeyState(CATEGORY_CANDIDATE, FUNCTION_MOVE_PAGE_TOP)
+                                : setKeyState(CATEGORY_COMPOSING, FUNCTION_MOVE_HOME);
         case VK_END:
-            return setKeyState(CATEGORY_CANDIDATE, FUNCTION_MOVE_PAGE_BOTTOM);
+            return candidateKey ? setKeyState(CATEGORY_CANDIDATE, FUNCTION_MOVE_PAGE_BOTTOM)
+                                : setKeyState(CATEGORY_COMPOSING, FUNCTION_MOVE_END);
         case VK_OEM_MINUS:
         case VK_OEM_PLUS:
             if (japaneseKeyMode)
