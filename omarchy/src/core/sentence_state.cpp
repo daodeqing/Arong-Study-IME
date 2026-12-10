@@ -155,9 +155,7 @@ void TrimUtf8SpacesInPlace(std::string_view &view) noexcept {
 
 } // namespace
 
-SentenceState::SentenceState(bool sentence_mode, bool default_english_output)
-    : sentence_mode_enabled_(sentence_mode),
-      output_mode_(default_english_output ? OutputMode::English : OutputMode::Chinese) {
+SentenceState::SentenceState(bool sentence_mode) : sentence_mode_enabled_(sentence_mode) {
     BumpRevision();
 }
 
@@ -172,11 +170,6 @@ void SentenceState::SetSentenceModeEnabled(bool enabled) {
         return;
     }
     sentence_mode_enabled_ = enabled;
-    ClearPendingFlags();
-}
-
-void SentenceState::SetOutputMode(OutputMode mode) {
-    output_mode_ = mode;
     ClearPendingFlags();
 }
 
@@ -268,7 +261,7 @@ void SentenceState::RefreshAfterBufferEdit(SentenceAction &action) {
     if (buffer_.empty()) {
         action.cancel_translation = true;
         action.clear_composition = true;
-    } else if (output_mode_ == OutputMode::English) {
+    } else if (sentence_mode_enabled_) {
         if (CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
             phase_ = TranslationPhase::Pending;
             translated_source_ = buffer_;
@@ -530,7 +523,7 @@ SentenceAction SentenceState::HandleEnter(bool api_usable) {
         return action;
     }
 
-    if (!sentence_mode_enabled_ || output_mode_ == OutputMode::Chinese) {
+    if (!sentence_mode_enabled_ || !ContainsHan(buffer_)) {
         action.commit_now = true;
         action.commit_text = buffer_;
         action.clear_composition = true;
@@ -596,26 +589,6 @@ SentenceAction SentenceState::HandleCtrlEnter() {
     return action;
 }
 
-SentenceAction SentenceState::ToggleShift() {
-    SentenceAction action;
-    output_mode_ = (output_mode_ == OutputMode::English) ? OutputMode::Chinese : OutputMode::English;
-    if (output_mode_ == OutputMode::Chinese) {
-        return DismissTranslation();
-    }
-    if (sentence_mode_enabled_ && !buffer_.empty() && CountHanCodepoints(buffer_) >= kMinAutoPreviewHanChars) {
-        if (translated_source_ != buffer_ || phase_ == TranslationPhase::Idle || IsTranslationFailure(phase_)) {
-            BumpRevision();
-            ClearPreview();
-            phase_ = TranslationPhase::Pending;
-            translated_source_ = buffer_;
-            action.request_translation = true;
-            action.request_immediate = false;
-            action.translation_source = buffer_;
-        }
-    }
-    return action;
-}
-
 SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
     SentenceAction action;
     if (buffer_.empty()) {
@@ -625,8 +598,7 @@ SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
     ClearPendingFlags();
     BumpRevision();
     ClearPreview();
-    if (!request_refresh || !sentence_mode_enabled_ || output_mode_ != OutputMode::English ||
-        CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
+    if (!request_refresh || !sentence_mode_enabled_ || CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
         action.cancel_translation = request_refresh;
         return action;
     }
@@ -640,8 +612,8 @@ SentenceAction SentenceState::InvalidateTranslation(bool request_refresh) {
 
 SentenceAction SentenceState::ResumeAutoPreview() {
     SentenceAction action;
-    if (!sentence_mode_enabled_ || output_mode_ != OutputMode::English || buffer_.empty() ||
-        phase_ != TranslationPhase::Idle || CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
+    if (!sentence_mode_enabled_ || buffer_.empty() || phase_ != TranslationPhase::Idle ||
+        CountHanCodepoints(buffer_) < kMinAutoPreviewHanChars) {
         return action;
     }
     BumpRevision();
@@ -743,8 +715,8 @@ SentenceAction SentenceState::OnWatchdogTimeout(std::uint64_t request_id) {
 }
 
 std::string SentenceState::StatusLine(bool api_usable) const {
-    if (!sentence_mode_enabled_ || output_mode_ == OutputMode::Chinese) {
-        return "中文输出：Enter 或 Ctrl+Enter 提交；Shift 切换英文";
+    if (!sentence_mode_enabled_) {
+        return "Enter 或 Ctrl+Enter 提交中文";
     }
     if (!api_usable) {
         return "请在设置应用（arong-study-app）中配置接口与模型；Ctrl+Enter 可提交中文";
@@ -756,7 +728,7 @@ std::string SentenceState::StatusLine(bool api_usable) const {
     case TranslationPhase::Pending:
         return "正在预览整句；空格继续选词，Enter 确认英文";
     case TranslationPhase::Ready:
-        return translation_text_.size() <= kMaxTranslationBytes ? "Enter 确认英文；Ctrl+Enter 提交中文；Shift 切换输出"
+        return translation_text_.size() <= kMaxTranslationBytes ? "Enter 确认英文；Ctrl+Enter 提交中文"
                                                                 : "英文译文过长，请分句输入；Ctrl+Enter 可提交中文";
     case TranslationPhase::Failed:
         return "翻译失败：Enter 重试，Ctrl+Enter 提交中文";
@@ -780,10 +752,7 @@ std::string SentenceState::BarLabel(bool im_active) const {
         return "en";
     }
     if (!sentence_mode_enabled_) {
-        return output_mode_ == OutputMode::Chinese ? "cn" : "en";
-    }
-    if (output_mode_ == OutputMode::Chinese) {
-        return "cn";
+        return "中";
     }
     if (pending_auto_commit_ || phase_ == TranslationPhase::Pending) {
         return "译…";

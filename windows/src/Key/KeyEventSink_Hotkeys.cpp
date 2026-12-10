@@ -383,14 +383,16 @@ bool CMetasequoiaIME::_QueueRawLetterCommit(_In_ ITfContext *pContext, bool uppe
 {
     if (!pContext || !_pCompositionProcessorEngine || _IsKeyboardDisabled())
         return false;
+    const bool imeOpen = _deferredKeyProjectionValid
+                             ? _deferredProjectedImeOpen
+                             : (_pCompositionProcessorEngine->GetIMEMode(_pThreadMgr, _tfClientId) != FALSE);
     const auto buffer = _pCompositionProcessorEngine->GetKeystrokeBuffer();
     const std::wstring raw =
         _deferredKeyProjectionValid ? _deferredProjectedRawInput : std::wstring(buffer.Get(), buffer.GetLength());
     const bool japanese = _deferredKeyProjectionValid
                               ? _deferredProjectedJapaneseMode
                               : Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed);
-    if (!SentenceTranslationKeyPolicy::CanCommitRawLetters(IsSentenceTranslationEnabled(), raw,
-                                                           !GlobalIme::word_for_creating_word.empty(), japanese))
+    if (!SentenceTranslationKeyPolicy::CanCommitRawLetters(IsSentenceTranslationEnabled() && imeOpen, raw, japanese))
         return false;
     _KEYSTROKE_STATE state{};
     state.Category = CATEGORY_COMPOSING;
@@ -418,27 +420,25 @@ bool CMetasequoiaIME::_QueueInputHotkey(_In_ ITfContext *pContext, REFGUID hotke
             *pIsEaten = TRUE;
             return true;
         }
-        // Sentence translation always needs the Chinese pinyin lane, even if
-        // the taskbar's ordinary English button closed it earlier.
-        if (_pCompositionProcessorEngine)
+        const bool projectedImeOpen =
+            _deferredKeyProjectionValid ? _deferredProjectedImeOpen
+                                        : (_pCompositionProcessorEngine &&
+                                           _pCompositionProcessorEngine->GetIMEMode(_pThreadMgr, _tfClientId) != FALSE);
+        // Protect an unfinished sentence buffer when no pure-lowercase raw pinyin
+        // is present (User must enter letters+Shift to insert English mid-sentence,
+        // or Enter/Esc to end the sentence before toggling to EN).
+        if (projectedImeOpen && !GlobalIme::word_for_creating_word.empty())
         {
-            _pCompositionProcessorEngine->SetIMEMode(_pThreadMgr, _tfClientId, TRUE);
-            if (_deferredKeyProjectionValid)
-            {
-                _deferredProjectedImeOpen = true;
-                _deferredProjectedPunctuationOpen =
-                    Global::ResolveFollowedPunctuationOpen(TRUE, _deferredProjectedOutputLanguageEnglish) != FALSE;
-            }
+            *pIsEaten = TRUE;
+            return true;
         }
-        _KEYSTROKE_STATE state = {};
-        state.Category = CATEGORY_COMPOSING;
-        state.Function = FUNCTION_TOGGLE_OUTPUT_LANGUAGE;
-        *pIsEaten = _QueueDeferredKeyDown(pContext, VK_SHIFT, 0, L'\0', 0, state) ? TRUE : FALSE;
+        // When idle (no sentence and no raw pinyin), fall through to ToggleImeMode
+        // or trilingual cycle so EN译 <-> EN toggles uniformly.
     }
-    else if (_pCompositionProcessorEngine != nullptr &&
-             _pCompositionProcessorEngine->GetPreservedKeyAction(hotkeyGuid) ==
-                 CCompositionProcessorEngine::PreservedKeyAction::ToggleImeMode &&
-             !_serverUnavailableFallbackActive && IsTrilingualCycleEnabled())
+    if (_pCompositionProcessorEngine != nullptr &&
+        _pCompositionProcessorEngine->GetPreservedKeyAction(hotkeyGuid) ==
+            CCompositionProcessorEngine::PreservedKeyAction::ToggleImeMode &&
+        !_serverUnavailableFallbackActive && IsTrilingualCycleEnabled())
     {
         // Keep the existing configured language-hotkey detection (bare Shift
         // by default), but replace its binary toggle with the Server-owned

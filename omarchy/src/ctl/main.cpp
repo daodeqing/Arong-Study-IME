@@ -676,9 +676,9 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
         configured = ProfileHasArongStudy(fcitx_profile);
     }
 
-    const std::string output_mode =
-        have_arong_dbus ? engine_json.value("output_mode", std::string(cfg.default_output_english ? "en" : "cn"))
-                        : std::string(cfg.default_output_english ? "en" : "cn");
+    const std::string output_mode = have_arong_dbus
+                                        ? engine_json.value("output_mode", std::string(active ? "cn" : "en"))
+                                        : std::string(active ? "cn" : "en");
     const bool sentence_translation = have_arong_dbus
                                           ? engine_json.value("sentence_translation", cfg.sentence_translation)
                                           : cfg.sentence_translation;
@@ -724,7 +724,7 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
 
     std::string label = "--";
     if (ready) {
-        if (!active) {
+        if (!active || output_mode == "en") {
             label = "en";
         } else if (translation_state == "pending") {
             label = "译…";
@@ -732,7 +732,7 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
             label = "离线";
         } else if (translation_state == "unconfigured") {
             label = "未配置";
-        } else if (sentence_translation && output_mode == "en") {
+        } else if (sentence_translation) {
             label = "EN译";
         } else {
             label = "cn";
@@ -742,13 +742,13 @@ nlohmann::json BuildStatusJson(const Options &opts, sd_bus *bus, const nlohmann:
     std::string tooltip;
     if (!ready) {
         tooltip = "Arong Study IME: " + message;
-    } else if (!active) {
+    } else if (!active || output_mode == "en") {
         tooltip = "Arong Study IME: English | Preset: " + prompt_preset;
     } else if (sentence_translation && !api_configured) {
         tooltip = "Arong Study IME: API unconfigured (Chinese pinyin fallback)";
     } else if (sentence_translation) {
-        tooltip = std::string("Arong Study IME: ") + (output_mode == "en" ? "EN translation" : "CN output") +
-                  " | Preset: " + prompt_preset + " | CET-4/6: " + (cet_gloss ? "ON" : "OFF");
+        tooltip =
+            "Arong Study IME: EN translation | Preset: " + prompt_preset + " | CET-4/6: " + (cet_gloss ? "ON" : "OFF");
     } else {
         tooltip = "Arong Study IME: Chinese | CET-4/6: " + std::string(cet_gloss ? "ON" : "OFF");
     }
@@ -791,7 +791,7 @@ nlohmann::json FormatWaybarJson(const nlohmann::json &status) {
 
     std::string css_class = "arong-not-ready";
     if (ready) {
-        if (!active) {
+        if (!active || output_mode == "en") {
             css_class = "arong-en";
         } else if (trans_state == "pending") {
             css_class = "arong-pending";
@@ -801,7 +801,7 @@ nlohmann::json FormatWaybarJson(const nlohmann::json &status) {
             css_class = "arong-unconfigured";
         } else if (trans_state == "failed" || trans_state == "timeout") {
             css_class = "arong-failed";
-        } else if (sentence && output_mode == "en") {
+        } else if (sentence) {
             css_class = "arong-translate";
         } else {
             css_class = "arong-cn";
@@ -1546,30 +1546,16 @@ bool LoadConfigForMutation(const std::filesystem::path &path, arong_study::Confi
 }
 
 int RunToggleOutputCommand(const Options &opts) {
-    const auto cfg_path = arong_study::DefaultConfigPath(opts.config_root);
     if (opts.dry_run) {
-        std::cout << "[dry-run] Would toggle output mode (default_output_english) for " << cfg_path << '\n';
+        std::cout << "[dry-run] Would toggle EN passthrough / CN (EN译) mode via D-Bus.\n";
         return 0;
     }
     BusPtr bus = opts.config_root.empty() ? OpenUserBus() : nullptr;
     if (bus && CallArongStudyVoid(bus.get(), "ToggleOutputMode")) {
         return 0;
     }
-    arong_study::Config cfg;
-    std::string err;
-    if (!LoadConfigForMutation(cfg_path, &cfg, &err)) {
-        std::cerr << "arong-studyctl: refusing to overwrite unreadable config: " << err << '\n';
-        return 1;
-    }
-    cfg.default_output_english = !cfg.default_output_english;
-    if (!arong_study::SaveConfigAtomic(cfg_path, cfg, &err)) {
-        std::cerr << "arong-studyctl: failed updating config: " << err << '\n';
-        return 1;
-    }
-    if (bus) {
-        CallArongStudyVoid(bus.get(), "ReloadConfig");
-    }
-    return 0;
+    std::cerr << "arong-studyctl: Fcitx5 D-Bus session is unavailable to toggle EN/CN mode.\n";
+    return 1;
 }
 
 int RunToggleSentenceCommand(const Options &opts) {
@@ -2615,7 +2601,7 @@ void PrintUsage() {
               << "  --rollback, rollback         Atomically restore latest Fcitx5 backup\n"
               << "  --status, status             Print current status as JSON\n"
               << "  --toggle, toggle             Toggle Arong Study IME active/inactive\n"
-              << "  --toggle-output              Toggle EN translation / CN output language\n"
+              << "  --toggle-output              Toggle EN passthrough / CN (EN译 or 中文) mode\n"
               << "  --toggle-sentence            Toggle sentence translation mode\n"
               << "  --set-mode <en|cn>           Explicitly set English or Chinese input mode\n"
               << "  --set-startup <en|cn>        Set Fcitx5 ActiveByDefault startup language\n"

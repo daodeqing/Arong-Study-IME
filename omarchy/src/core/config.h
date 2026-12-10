@@ -16,7 +16,6 @@ struct Config {
     std::string schema = "quanpin"; // "quanpin" | "shuangpin"
     std::string shuangpin_schema =
         "xiaohe"; // "xiaohe"|"ziranma"|"microsoft"|"sogou"|"ziguang"|"zhinengabc"|"zhongwenzhixing"|"guobiao"|"pinyinjiajia"
-    bool default_output_english = true;      // Initial output mode in sentence translation mode
     std::string punctuation_lock = "follow"; // "follow" | "chinese" | "english"
     bool fuzzy_pinyin = false;
 

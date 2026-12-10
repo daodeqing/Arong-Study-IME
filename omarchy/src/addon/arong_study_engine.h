@@ -37,7 +37,6 @@ struct ArongStudyState : public fcitx::InputContextProperty {
     struct ClearedSentenceSnapshot {
         std::string buffer;
         std::size_t cursor_bytes = 0;
-        OutputMode output_mode = OutputMode::English;
         std::uint64_t expires_at_us = 0;
     };
 
@@ -46,6 +45,8 @@ struct ArongStudyState : public fcitx::InputContextProperty {
     libime::PinyinContext pinyin_ctx;
     SentenceState sentence;
     bool english_passthrough = false;
+    bool caps_lock_on = false;
+    bool caps_lock_known = false;
     bool shift_pressed_clean = false;
     std::uint64_t shift_press_time_us = 0;
     fcitx::KeySym shift_pressed_sym = FcitxKey_None;
@@ -160,6 +161,8 @@ private:
                                   TranslationResult result);
     void UpdateUi(fcitx::InputContext *ic, ArongStudyState *state, bool keep_candidates = false);
     void ResetAll(fcitx::InputContext *ic, ArongStudyState *state);
+    bool HandleRawLettersOnSwitch(fcitx::InputContext *ic, ArongStudyState *state, bool uppercase);
+    void TogglePassthroughMode(fcitx::InputContext *ic, ArongStudyState *state, bool show_osd);
     bool ShouldUseChinesePunctuation(const ArongStudyState *state) const noexcept;
     void RefreshStartupLanguageCache(bool force = false);
     StatusSnapshot CollectStatusSnapshot();

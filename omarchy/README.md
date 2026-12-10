@@ -2,7 +2,7 @@
 
 面向 **Arch Linux / Omarchy 4（Quattro）与 Hyprland Wayland** 的原生 C++20 Fcitx5 输入法引擎、零轮询控制工具 `arong-studyctl` 以及 Omarchy 状态栏插件。
 
-完整保留 Windows 端核心体验：**拼音输入（全拼 / 双拼）→ 整句积累 → `Enter` 自动等待英文译文上屏 / `Ctrl+Enter` 上屏中文 → `Shift` 切换输出语言与标点 → 本地 CET-4/6 词汇释义**，同时做到极致轻量化与零后台轮询。
+完整保留 Windows 端核心体验：**拼音输入（全拼 / 双拼）→ 整句积累 → `Enter` 自动等待英文译文上屏 / `Ctrl+Enter` 上屏中文 → `Shift` 空闲切换 `EN译 / 中 ↔ EN` 或把未选纯小写拼音上屏/并入句中 → 本地 CET-4/6 词汇释义**，同时做到极致轻量化与零后台轮询。
 
 ---
 
@@ -61,7 +61,8 @@ arong-studyctl --enable --plugin-dir "$plugin_dir"
 
 | 按键 | 行为 |
 |---|---|
-| `Shift`（空闲单击） | 切换英文翻译输出 / 中文输出模式（`EN译` ↔ `CN`），并同步中英文标点 |
+| `Shift`（空闲单击） | 在 `EN译 ↔ EN`（或普通模式下 `中 ↔ EN`）之间切换直通状态，并同步中英文标点；待选纯小写拼音时直接上屏或并入句中（句中未选拼音为空时保护整句不被意外清退） |
+| `CapsLock`（从关切开） | 若当前有未选纯小写拼音，直接将对应全大写英文上屏或并入句中，同时正常开启系统大写锁定 |
 | `Space` / `1`–`9` | 选择中文候选并积累到整句缓冲区（上限 80 个 UTF-8 字符），不在选词中途提前上屏 |
 | `Enter` | 自动补选剩余拼音；若英文译文已就绪则立即上屏，否则进入异步等待并在译文到达后自动上屏 |
 | `Ctrl+Enter` | 立即上屏当前积累的中文原句 |
@@ -72,7 +73,7 @@ arong-studyctl --enable --plugin-dir "$plugin_dir"
 ### 状态栏插件手势（Omarchy 4）
 
 - **左键**：打开 / 关闭快捷面板（支持 `j`/`k`/方向键/数字键与完整多语言）
-- **右键**：输入法已激活时快捷切换 EN 译文 / 中文输出；未激活时一键激活输入法
+- **右键**：输入法处于中文 / `EN译` 时快捷切到 `EN` 直通；处于 `EN` 时一键切回
 - **中键**：快速开关整句英文翻译
 - **内置键盘指示器共存**：启用 `arongstudy` 后，Omarchy 内置的 `omarchy.keyboard-layout` 会默认与本插件共存；如需隐藏重复指示器，可按需运行 `omarchy plugin disable omarchy.keyboard-layout`（本包不会擅自修改 Omarchy 内置插件配置）。
 
@@ -103,7 +104,7 @@ arong-studyctl --enable --plugin-dir "$plugin_dir"
 | `arong-studyctl --doctor` | 全面诊断 `omarchy-fcitx5.service`、Fcitx5 D-Bus、`arongstudy` 注册状态、`libime` 词库、`cet.bin` 完整性、Wayland/XWayland 环境变量、Chromium/Electron 参数与配置权限 |
 | `arong-studyctl --status` | 输出当前状态 JSON |
 | `arong-studyctl --toggle` | 切换 Fcitx5 输入法激活状态 |
-| `arong-studyctl --toggle-output` | 切换中英文输出模式 |
+| `arong-studyctl --toggle-output` | 在 `EN译 / 中` 与 `EN` 直通模式间切换 |
 | `arong-studyctl --toggle-sentence` | 开关整句英文翻译 |
 | `arong-studyctl --set-mode en\|cn` | 显式设置输出语言 |
 | `arong-studyctl --set-startup en\|cn` | 设置启动默认输出语言 |

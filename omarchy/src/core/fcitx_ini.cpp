@@ -220,6 +220,14 @@ bool RemoveShiftLFromFcitxAltTriggerKeys(const std::filesystem::path &fcitx_conf
 
     std::string existing;
     const bool existed = ReadFileToString(fcitx_config_path, &existing);
+    std::error_code exist_ec;
+    const bool file_present = std::filesystem::exists(fcitx_config_path, exist_ec);
+    if (exist_ec || (file_present && !existed)) {
+        if (error_out != nullptr) {
+            *error_out = exist_ec ? exist_ec.message() : "Refusing to overwrite unreadable or oversized Fcitx5 config";
+        }
+        return false;
+    }
     unsigned int mode = 0600U;
 #ifndef _WIN32
     if (existed) {

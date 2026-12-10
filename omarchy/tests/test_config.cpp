@@ -110,7 +110,6 @@ int main() {
     original.page_size = 7;
     original.schema = "shuangpin";
     original.shuangpin_schema = "sogou";
-    original.default_output_english = false;
     original.punctuation_lock = "english";
     original.fuzzy_pinyin = true;
     original.provider = "deepseek";
@@ -145,6 +144,8 @@ int main() {
                                  "[general]\n"
                                  "page_size = 99 # out of bounds\n"
                                  "sentence_translation = true\n"
+                                 "[input]\n"
+                                 "default_output_english = false # legacy v1 key ignored\n"
                                  "[ai_assistant]\n"
                                  "prompt_id = \"custom_1\"\n"
                                  "prompt_custom_1 = \"\"\"\n"
@@ -153,6 +154,7 @@ int main() {
                                  "\"\"\"\n"
                                  "debounce_ms = -50\n";
     const Config parsed = ParseConfigToml(raw_toml);
+    EXPECT(SerializeConfigToml(parsed).find("default_output_english") == std::string::npos);
     EXPECT(parsed.page_size == 9);
     EXPECT(parsed.sentence_translation);
     EXPECT(parsed.debounce_ms == 0);

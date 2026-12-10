@@ -246,9 +246,10 @@ bool ApplyCompositionEditKey(UINT keycode, WCHAR wch, UINT modifiers_down, bool 
         const bool segment_backspace = FanyImeIpc::IsSegmentBackspaceKey(keycode, modifiers_down);
         const bool segment_supported =
             segment_backspace && client_supports_restore && !IsUiLessMode() && !g_english_input_mode;
-        if (segment_supported && FanyImeIpc::ShouldDropCreatingWordSegment(
-                                     composition.creating_word.active, IsUiLessMode(), client_supports_restore,
-                                     composition.caret_position, composition.selection_history.size()))
+        if (segment_supported && (!sentence_mode || composition.creating_word.is_cursor_at_end()) &&
+            FanyImeIpc::ShouldDropCreatingWordSegment(composition.creating_word.active, IsUiLessMode(),
+                                                      client_supports_restore, composition.caret_position,
+                                                      composition.selection_history.size()))
         {
             // R3: nothing is left before the caret, so the key removes the last
             // selected segment itself. Its spelling is discarded -- unlike the
@@ -726,27 +727,30 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     // 是否生效以标记为准而不是再查配置：配置刚改、TSF 还没收到新状态时，两边仍按同一个约定走。
     const bool horizontal_arrow_request = (Global::ModifiersDown & FanyImePipeFlags::HorizontalArrowSelection) != 0;
     Global::ModifiersDown &= ~FanyImePipeFlags::HorizontalArrowSelection;
+    const bool raw_merge_request = (Global::ModifiersDown & FanyImePipeFlags::SentenceRawMerge) != 0;
+    Global::ModifiersDown &= ~FanyImePipeFlags::SentenceRawMerge;
+
+    if (raw_merge_request)
+    {
+        HandleSentenceRawMerge(client_id, activation_epoch, request_id, Global::Keycode == VK_CAPITAL);
+        return;
+    }
 
     // MainPipeClientThread only enqueues this from a negotiated client with a known action.
     if (namedpipeData.event_type == FanyImePipeEventType::InputStateAction)
     {
         if (namedpipeData.keycode == static_cast<unsigned>(FanyImeInputStateShortcuts::Action::OutputLanguage))
         {
-            if (GetConfiguredSentenceTranslationEnabled() && !g_english_input_mode)
-                SetEnglishInputMode(false);
-            ToggleOutputLanguage(client_id, activation_epoch, namedpipeData.point[0], namedpipeData.point[1]);
-            if (SentenceModeForClient(client_id))
+            if (g_english_input_mode)
             {
-                UpdateSentenceTranslationPreview();
-                if (!RefreshSentenceTranslationPreview() &&
-                    (!GlobalIme::composition.creating_word.word.empty() || !Global::candidate_ui.items.empty()))
-                {
+                ToggleOutputLanguage(client_id, activation_epoch, namedpipeData.point[0], namedpipeData.point[1]);
+                if (g_inputSession && !g_inputSession->get_pinyin_sequence_with_cases().empty())
                     RefreshCandidatePageUi(true);
-                }
             }
-            else if (g_english_input_mode && g_inputSession &&
-                     !g_inputSession->get_pinyin_sequence_with_cases().empty())
-                RefreshCandidatePageUi(true);
+            else if (!SentenceModeForClient(client_id))
+            {
+                ToggleOutputLanguage(client_id, activation_epoch, namedpipeData.point[0], namedpipeData.point[1]);
+            }
         }
         else
         {

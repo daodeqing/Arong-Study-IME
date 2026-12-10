@@ -239,6 +239,7 @@ void PrepareSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, 
 void HandleSentenceConfirmation(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id,
                                 bool force_chinese = false);
 bool HandleSentencePunctuation(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id, WCHAR punctuation);
+void HandleSentenceRawMerge(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id, bool uppercase);
 bool ResolveCandidateItem(int one_based_index, WordItem &item);
 bool SendCurrentDataToClient(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id);
 } // namespace FanyNamedPipe

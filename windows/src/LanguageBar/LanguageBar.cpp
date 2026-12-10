@@ -525,8 +525,8 @@ STDAPI CLangBarItemButton::GetTooltipString(_Out_ BSTR *pbstrToolTip)
         _pCompartment->_GetGUID(&compartment);
     const bool sentence =
         IsSentenceTranslationEnabled() && IsEqualGUID(compartment, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    *pbstrToolTip =
-        SysAllocString(sentence ? L"拼音整句翻译：点击切换中英文输出，Ctrl+Enter 确认，Enter 中文" : _pTooltipText);
+    *pbstrToolTip = SysAllocString(sentence ? L"拼音整句翻译：左键切换 EN译 / 英文(EN)，Ctrl+Enter 中文，Enter 英文"
+                                            : _pTooltipText);
 
     return (*pbstrToolTip == nullptr) ? E_OUTOFMEMORY : S_OK;
 }
@@ -547,16 +547,6 @@ STDAPI CLangBarItemButton::OnClick(TfLBIClick click, POINT /*pt*/, _In_ const RE
 
     if (click == TF_LBI_CLK_LEFT && _pCompartment)
     {
-        GUID compartment = {};
-        _pCompartment->_GetGUID(&compartment);
-        if (IsSentenceTranslationEnabled() && IsEqualGUID(compartment, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE))
-        {
-            _pCompartment->_SetCompartmentBOOL(TRUE);
-            const HWND owner = Global::msgWndHandle;
-            if (owner && IsWindow(owner))
-                PostMessage(owner, WM_ToggleSentenceOutput, 0, 0);
-            return S_OK;
-        }
         BOOL isOn = FALSE;
 
         _pCompartment->_GetCompartmentBOOL(isOn);
@@ -687,10 +677,6 @@ STDAPI CLangBarItemButton::GetIcon(_Out_ HICON *phIcon)
     {
         lightIconIndex = static_cast<DWORD>(IME_MODE_ON_JP_ICON_INDEX);
     }
-    if (IsSentenceTranslationEnabled() && !(status & TF_LBI_STATUS_DISABLED) &&
-        _onIconIndex == static_cast<DWORD>(IME_MODE_ON_ICON_INDEX) &&
-        !Global::CapsLockEnabled.load(std::memory_order_relaxed))
-        lightIconIndex = Global::OutputLanguageEnglish.load(std::memory_order_relaxed) ? _offIconIndex : _onIconIndex;
     const DWORD iconIndex = ResolveThemeIconIndex(lightIconIndex);
 
     if (Global::dllInstanceHandle)
@@ -715,9 +701,16 @@ STDAPI CLangBarItemButton::GetText(_Out_ BSTR *pbstrText)
         _pCompartment->_GetGUID(&compartment);
     const bool sentence =
         IsSentenceTranslationEnabled() && IsEqualGUID(compartment, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-    *pbstrText = SysAllocString(
-        sentence ? (Global::OutputLanguageEnglish.load(std::memory_order_relaxed) ? L"英文翻译" : L"中文输出")
-                 : _tfLangBarItemInfo.szDescription);
+    if (sentence)
+    {
+        BOOL isOn = FALSE;
+        _pCompartment->_GetCompartmentBOOL(isOn);
+        *pbstrText = SysAllocString(isOn ? L"英文翻译" : L"英");
+    }
+    else
+    {
+        *pbstrText = SysAllocString(_tfLangBarItemInfo.szDescription);
+    }
 
     return (*pbstrText == nullptr) ? E_OUTOFMEMORY : S_OK;
 }

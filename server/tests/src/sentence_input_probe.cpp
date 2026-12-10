@@ -118,6 +118,10 @@ std::wstring BuildCreateWordPipePayload(const std::string &raw, const std::strin
 {
     return string_to_wstring(raw + "\t" + word + "\t" + word + raw) + caret_suffix;
 }
+std::wstring BuildSentenceCaretSuffix(uint64_t, std::size_t)
+{
+    return {};
+}
 void RefreshCandidatePageUi(bool)
 {
     auto &ui = Global::candidate_ui;

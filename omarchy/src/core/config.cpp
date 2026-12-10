@@ -310,7 +310,8 @@ Config ParseConfigToml(std::string_view content) {
                     cfg.shuangpin_schema = ClampField(ToLower(value), 64U);
                 }
             } else if (key == "default_output_english") {
-                cfg.default_output_english = ParseBool(val_raw, cfg.default_output_english);
+                // Legacy option removed: sentence mode has only EN译 <-> EN passthrough.
+                (void)val_raw;
             } else if (key == "punctuation_lock") {
                 const std::string lower = ToLower(value);
                 if (lower == "follow" || lower == "chinese" || lower == "english") {
@@ -374,7 +375,6 @@ std::string SerializeConfigToml(const Config &config) {
     out << "[input]\n";
     out << "schema = " << EscapeTomlString(config.schema) << "\n";
     out << "shuangpin_schema = " << EscapeTomlString(config.shuangpin_schema) << "\n";
-    out << "default_output_english = " << (config.default_output_english ? "true" : "false") << "\n";
     out << "punctuation_lock = " << EscapeTomlString(config.punctuation_lock) << "\n";
     out << "fuzzy_pinyin = " << (config.fuzzy_pinyin ? "true" : "false") << "\n\n";
 

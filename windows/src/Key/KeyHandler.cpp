@@ -279,19 +279,43 @@ HRESULT CMetasequoiaIME::_HandleToogleIMEMode(TfEditCookie ec, _In_ ITfContext *
     return S_OK;
 }
 
-HRESULT CMetasequoiaIME::_HandleCommitRawLetters(TfEditCookie ec, _In_ ITfContext *pContext, bool uppercase)
+HRESULT CMetasequoiaIME::_HandleCommitRawLetters(TfEditCookie ec, _In_ ITfContext *pContext, bool uppercase,
+                                                 uint64_t requestId)
 {
     if (!_pCompositionProcessorEngine)
         return S_OK;
     const auto buffer = _pCompositionProcessorEngine->GetKeystrokeBuffer();
     std::wstring raw(buffer.Get(), buffer.GetLength());
     if (!SentenceTranslationKeyPolicy::CanCommitRawLetters(
-            IsSentenceTranslationEnabled(), raw, !GlobalIme::word_for_creating_word.empty(),
-            Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed)))
+            IsSentenceTranslationEnabled(), raw, Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed)))
         return S_OK;
     if (uppercase)
         for (wchar_t &ch : raw)
             ch = ch - L'a' + L'A';
+    if (!GlobalIme::word_for_creating_word.empty())
+    {
+        if (SupportsCompositionRestore() && requestId != FANY_IME_NO_REQUEST_ID)
+        {
+            struct FanyImeNamedpipeDataToTsf *receivedData =
+                TryReadDataFromServerPipeWithTimeout(requestId, /*abortTransportOnTimeout=*/false);
+            if (receivedData->msg_type == Global::DataFromServerMsgType::CompositionRestored)
+            {
+                CreatingWordPayload payload;
+                if (ParseCreatingWordPayload(receivedData->candidate_string, payload))
+                {
+                    return _ApplyCreatingWordPayload(ec, pContext, payload);
+                }
+            }
+        }
+        const std::wstring merged = GlobalIme::SpliceCreatingWord(raw);
+        const size_t newWordCaret = GlobalIme::ClampedCreatingWordCaret() + raw.size();
+        CreatingWordPayload fallbackPayload;
+        fallbackPayload.word = merged;
+        fallbackPayload.display_preedit = merged;
+        fallbackPayload.has_word_caret = true;
+        fallbackPayload.word_caret = min(newWordCaret, merged.size());
+        return _ApplyCreatingWordPayload(ec, pContext, fallbackPayload);
+    }
     return _HandleInsertText(ec, pContext, raw);
 }
 

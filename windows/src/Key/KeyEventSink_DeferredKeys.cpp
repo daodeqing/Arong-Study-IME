@@ -750,11 +750,9 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
             return setKeyState(CATEGORY_COMPOSING,
                                UsesHorizontalArrowSelection() ? FUNCTION_MOVE_RIGHT_CANDIDATE : FUNCTION_MOVE_RIGHT);
         case VK_HOME:
-            return candidateKey ? setKeyState(CATEGORY_CANDIDATE, FUNCTION_MOVE_PAGE_TOP)
-                                : setKeyState(CATEGORY_COMPOSING, FUNCTION_MOVE_HOME);
+            return setKeyState(CATEGORY_COMPOSING, FUNCTION_MOVE_HOME);
         case VK_END:
-            return candidateKey ? setKeyState(CATEGORY_CANDIDATE, FUNCTION_MOVE_PAGE_BOTTOM)
-                                : setKeyState(CATEGORY_COMPOSING, FUNCTION_MOVE_END);
+            return setKeyState(CATEGORY_COMPOSING, FUNCTION_MOVE_END);
         case VK_OEM_MINUS:
         case VK_OEM_PLUS:
             if (japaneseKeyMode)

@@ -57,7 +57,6 @@ const DWORD WM_SyncCapsLockPunctuation = WM_USER + 30;
 const DWORD WM_ApplyUiLessCandidates = WM_USER + 31;
 const DWORD WM_ApplyCapsLockEdge = WM_USER + 32;
 const DWORD WM_ApplySentenceTranslation = WM_USER + 33;
-const DWORD WM_ToggleSentenceOutput = WM_USER + 34;
 const DWORD WM_SentenceTranslationResult = WM_USER + 35;
 const DWORD WM_TrySentenceTranslationCommit = WM_USER + 36;
 const DWORD WM_CancelSentenceTranslationCommit = WM_USER + 37;
@@ -318,7 +317,8 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     HRESULT _HandleEscapeCancel(TfEditCookie ec, _In_ ITfContext *pContext, uint64_t requestId);
     HRESULT _HandleToogleIMEMode(TfEditCookie ec, _In_ ITfContext *pContext);
     void _ClearCreatingWordState();
-    HRESULT _HandleCommitRawLetters(TfEditCookie ec, _In_ ITfContext *pContext, bool uppercase);
+    HRESULT _HandleCommitRawLetters(TfEditCookie ec, _In_ ITfContext *pContext, bool uppercase,
+                                    uint64_t requestId = FANY_IME_NO_REQUEST_ID);
     HRESULT _HandleInsertText(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text);
     HRESULT _HandleCycleInputMode(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &payload);
     HRESULT _HandleCommitCandidateAndContinue(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &payload);

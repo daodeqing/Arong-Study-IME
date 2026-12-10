@@ -1346,9 +1346,16 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
     if (*pIsEaten && (KeystrokeState.Function == FUNCTION_COMMIT_RAW_LETTERS ||
                       KeystrokeState.Function == FUNCTION_COMMIT_RAW_UPPERCASE))
     {
-        _InvokeKeyHandler(pContext, code, wch, static_cast<DWORD>(lParam), KeystrokeState, FANY_IME_NO_REQUEST_ID, {},
-                          0, 0, 0, deferredReplayToken);
-        return deferredReplayToken != 0 ? KeyDownDispatchResult::AwaitingCompletion : KeyDownDispatchResult::Complete;
+        const bool mergeIntoSentence = !GlobalIme::word_for_creating_word.empty() &&
+                                       !_serverUnavailableFallbackActive && SupportsCompositionRestore();
+        if (!mergeIntoSentence)
+        {
+            _InvokeKeyHandler(pContext, code, wch, static_cast<DWORD>(lParam), KeystrokeState, FANY_IME_NO_REQUEST_ID,
+                              {}, 0, 0, 0, deferredReplayToken);
+            return deferredReplayToken != 0 ? KeyDownDispatchResult::AwaitingCompletion
+                                            : KeyDownDispatchResult::Complete;
+        }
+        capturedModifiers |= FanyImePipeFlags::SentenceRawMerge;
     }
 
     if (canDefer && *pIsEaten && (KeystrokeState.Category != CATEGORY_NONE || KeystrokeState.Function != FUNCTION_NONE))
@@ -1502,7 +1509,8 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         // default point would otherwise read as a real screen position.
         int keyPoint[2] = {0, Global::INVALID_Y};
         const bool includeCaretAnchor =
-            outputLanguageAction ||
+            outputLanguageAction || KeystrokeState.Function == FUNCTION_COMMIT_RAW_LETTERS ||
+            KeystrokeState.Function == FUNCTION_COMMIT_RAW_UPPERCASE ||
             (KeystrokeState.Function == FUNCTION_TOGGLE_CHARACTER_SET && SupportsCaretStateIndicator());
         if (includeCaretAnchor)
         {

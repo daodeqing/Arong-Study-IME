@@ -24,7 +24,7 @@ int main() {
 
     // 1. Plain pinyin mode (sentence translation disabled): Space commits immediately
     {
-        SentenceState st(false, true);
+        SentenceState st(false);
         const auto act = st.AddSelection("你好");
         EXPECT(act.commit_now);
         EXPECT(act.commit_text == "你好");
@@ -33,7 +33,7 @@ int main() {
 
     // 2. Sentence mode accumulation, punctuation, Backspace chunk undo, Enter wait-and-auto-commit
     {
-        SentenceState st(true, true);
+        SentenceState st(true);
         EXPECT(st.BarLabel(true) == "EN译");
 
         const auto a1 = st.AddSelection("今天");
@@ -82,9 +82,9 @@ int main() {
         EXPECT(!st.IsPendingAutoCommit());
     }
 
-    // 3. Edit / Shift / Watchdog cancels pending auto-commit without losing Chinese buffer
+    // 3. Edit / Watchdog cancels pending auto-commit without losing Chinese buffer
     {
-        SentenceState st(true, true);
+        SentenceState st(true);
         st.AddSelection("测试");
         const auto e1 = st.HandleEnter(true);
         EXPECT(e1.arm_watchdog);
@@ -107,8 +107,8 @@ int main() {
 
     // Two input contexts sharing a worker must never share a revision.
     {
-        SentenceState first(true, true);
-        SentenceState second(true, true);
+        SentenceState first(true);
+        SentenceState second(true);
         first.AddSelection("你好", "nihao");
         second.AddSelection("你好", "nihao");
         const auto old_revision = first.Revision();
@@ -133,25 +133,34 @@ int main() {
         EXPECT(second.HandleEnter(true).request_retry);
     }
 
-    // 4. Shift toggles output mode while preserving Chinese buffer
+    // 4. Unified labels, direct Enter for pure non-Han buffers, and mixed Han+English translation
     {
-        SentenceState st(true, true);
-        st.AddSelection("你好");
-        EXPECT(st.IsEnglishOutput());
-        const auto sh = st.ToggleShift();
-        EXPECT(!st.IsEnglishOutput());
-        EXPECT(st.BarLabel(true) == "cn");
-        (void)sh;
+        SentenceState st_cn(false);
+        EXPECT(st_cn.BarLabel(true) == "中");
+        EXPECT(st_cn.BarLabel(false) == "en");
 
-        // Enter in CN output mode commits Chinese directly
-        const auto enter_cn = st.HandleEnter(true);
-        EXPECT(enter_cn.commit_now);
-        EXPECT(enter_cn.commit_text == "你好");
+        SentenceState st(true);
+        EXPECT(st.BarLabel(true) == "EN译");
+        EXPECT(st.BarLabel(false) == "en");
+
+        // Pure non-Han residual buffer commits directly on Enter without requiring translation
+        st.InsertAtCursor("git 123");
+        const auto enter_plain = st.HandleEnter(true);
+        EXPECT(enter_plain.commit_now);
+        EXPECT(enter_plain.commit_text == "git 123");
+        EXPECT(!st.HasSentence());
+
+        // Mixed Han + English buffer translates via API on Enter and commits raw text on Ctrl+Enter
+        st.InsertAtCursor("我在用git");
+        EXPECT(st.Phase() == TranslationPhase::Pending);
+        const auto ctrl_enter = st.HandleCtrlEnter();
+        EXPECT(ctrl_enter.commit_now);
+        EXPECT(ctrl_enter.commit_text == "我在用git");
     }
 
     // 5. Max sentence codepoint cap (80 Han chars)
     {
-        SentenceState st(true, true);
+        SentenceState st(true);
         std::string chunk;
         for (int i = 0; i < 40; ++i) {
             chunk += "中";
@@ -167,7 +176,7 @@ int main() {
 
     // 5b. InvalidateTranslation bumps revision, clears stale preview, and re-requests
     {
-        SentenceState st(true, true);
+        SentenceState st(true);
         st.AddSelection("测试句子");
         const std::uint64_t rev1 = st.Revision();
         st.OnTranslationResult(rev1, "测试句子", TranslationPhase::Ready, "Test sentence.", {});
@@ -210,7 +219,7 @@ int main() {
         EXPECT(SentenceState::NormalizeCacheKey("\xE3\x80\x80今天天气真好 .\xE3\x80\x82") == "今天天气真好");
         EXPECT(SentenceState::NormalizeCacheKey("今天天气真好？") == "今天天气真好？");
 
-        SentenceState st(true, true);
+        SentenceState st(true);
         const auto single = st.AddSelection("你");
         EXPECT(!single.commit_now);
         EXPECT(!single.request_translation);
@@ -257,7 +266,7 @@ int main() {
 
     // 8. UTF-8 codepoint-aligned cursor navigation (ASCII + 3-byte Han + 4-byte CJK Ext-B & Emoji)
     {
-        SentenceState st(true, true);
+        SentenceState st(true);
         // "A" (1) + "你" (3) + "𠀀" (4: F0 A0 80 80) + "😀" (4: F0 9F 98 80) + "好" (3) = 15 bytes, 5 codepoints
         const std::string mixed = "A你\xF0\xA0\x80\x80\xF0\x9F\x98\x80好";
         st.InsertAtCursor(mixed, "mixed");
@@ -316,7 +325,7 @@ int main() {
 
     // 9. Pure cursor movement causes 0 API calls, preserves Ready preview, and cancels pending_auto_commit_
     {
-        SentenceState st(true, true);
+        SentenceState st(true);
         st.InsertAtCursor("今天天气真好", "jintiantianqizhenhao");
         const std::uint64_t rev = st.Revision();
         st.OnTranslationResult(rev, "今天天气真好", TranslationPhase::Ready, "The weather is great today.", {});
@@ -352,7 +361,7 @@ int main() {
 
     // 10. Mid-sentence InsertAtCursor, uniform 1-char BackspaceAtCursor, DeleteAtCursor, and Ctrl+Backspace chunk undo
     {
-        SentenceState st(true, true);
+        SentenceState st(true);
         st.InsertAtCursor("今天", "jintian");
         st.InsertAtCursor("天气", "tianqi");
         EXPECT(st.Buffer() == "今天天气");
@@ -456,7 +465,7 @@ int main() {
 
     // 11. Clause navigation (Ctrl+Left / Ctrl+Right) across Chinese & ASCII punctuation
     {
-        SentenceState st(true, true);
+        SentenceState st(true);
         st.InsertAtCursor("今天天气，真好！hello");
         const std::uint64_t rev = st.Revision();
 

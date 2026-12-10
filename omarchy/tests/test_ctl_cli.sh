@@ -408,20 +408,19 @@ assert_file_contains "${cfg_root}/fcitx5/config" 'ActiveByDefault=False' "--dry-
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'prompt_id = "daily"' "--dry-run --set-prompt mutated config.toml"
 pass "arong-studyctl --dry-run prevents mutations across set-startup/set-prompt/set-cet/toggle commands"
 
-# Config mutation commands (including hermetic --toggle-output and --toggle-sentence with --config-root)
+# Config mutation commands (including hermetic --toggle-sentence with --config-root)
 "$CTL_BIN" --set-prompt academic --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --set-cet off --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --set-startup cn --config-root "$cfg_root" --state-root "$state_root"
-"$CTL_BIN" --toggle-output --config-root "$cfg_root" --state-root "$state_root"
 "$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'prompt_id = "academic"' "--set-prompt failed"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_vocabulary = false' "--set-cet off failed"
-assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'default_output_english = false' "--toggle-output failed"
+assert_file_not_contains "${cfg_root}/arong-study-ime/config.toml" 'default_output_english' "removed default_output_english leaked into config.toml"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = true' "--toggle-sentence first toggle failed"
 "$CTL_BIN" --toggle-sentence --config-root "$cfg_root" --state-root "$state_root"
 assert_file_contains "${cfg_root}/arong-study-ime/config.toml" 'sentence_translation = false' "--toggle-sentence second toggle failed"
 assert_file_contains "${cfg_root}/fcitx5/config" 'ActiveByDefault=True' "--set-startup cn failed"
-pass "arong-studyctl --set-prompt, --set-cet, --set-startup, --toggle-output, and --toggle-sentence persist cleanly"
+pass "arong-studyctl --set-prompt, --set-cet, --set-startup, and --toggle-sentence persist cleanly"
 
 # Disable preserves config & backups while removing arongstudy
 "$CTL_BIN" --disable --no-plugin --config-root "$cfg_root" --state-root "$state_root" >/dev/null

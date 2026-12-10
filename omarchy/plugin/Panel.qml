@@ -152,14 +152,13 @@ Panel {
         : strings.t("panel.status.notConfigured")
       return msg
     }
-    const activeStr = root.isActive
-      ? strings.t("panel.status.active")
-      : strings.t("panel.status.inactive")
+    if (!root.isActive || root.outputMode === "en") {
+      return root.isActive ? strings.t("panel.status.outEnPassthrough") : strings.t("panel.status.inactive")
+    }
+    const activeStr = strings.t("panel.status.active")
     let outStr = strings.t("panel.status.outPinyin")
     if (root.sentenceTranslation) {
-      if (!root.apiConfigured) outStr = strings.t("panel.status.outUnconfigured")
-      else if (root.outputMode === "en") outStr = strings.t("panel.status.outEn")
-      else outStr = strings.t("panel.status.outCn")
+      outStr = root.apiConfigured ? strings.t("panel.status.outEn") : strings.t("panel.status.outUnconfigured")
     }
     let transStr = ""
     if (root.status.translation_state === "pending") transStr = " · " + strings.t("panel.status.pending")
@@ -512,10 +511,12 @@ Panel {
         Button {
           visible: root.isReady
           width: content.width
-          text: root.outputMode === "en" ? strings.t("panel.output.toCn") : strings.t("panel.output.toEn")
+          text: (!root.isActive || root.outputMode === "en")
+            ? strings.t("panel.output.toCn")
+            : strings.t("panel.output.toEn")
           iconText: "\u{F05CA}"
           leftAlign: true
-          selected: root.outputMode === "en"
+          selected: root.isActive && root.outputMode !== "en"
           hasCursor: root.focusId === "outputMode"
           enabled: !root.commandBusy && root.isReady
           foreground: root.foreground

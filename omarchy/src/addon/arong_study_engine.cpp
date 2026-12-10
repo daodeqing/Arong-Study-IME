@@ -65,6 +65,23 @@ void DisarmShiftTap(ArongStudyState *state) noexcept {
     }
 }
 
+bool IsPureLowerAsciiLetters(std::string_view text) noexcept {
+    if (text.empty()) {
+        return false;
+    }
+    return std::all_of(text.begin(), text.end(), [](unsigned char c) { return c >= 'a' && c <= 'z'; });
+}
+
+std::string ToUpperAscii(std::string_view text) {
+    std::string out(text);
+    for (char &ch : out) {
+        if (ch >= 'a' && ch <= 'z') {
+            ch = static_cast<char>(ch - 'a' + 'A');
+        }
+    }
+    return out;
+}
+
 std::string InsertCaretIntoUtf8(std::string_view text, std::size_t byte_pos) {
     std::size_t clamped = std::min(byte_pos, text.size());
     while (clamped > 0 && clamped < text.size() && (static_cast<unsigned char>(text[clamped]) & 0xC0U) == 0x80U) {
@@ -227,8 +244,7 @@ std::string PreviewLine(std::string_view text, std::size_t max_codepoints) {
 } // namespace
 
 ArongStudyState::ArongStudyState(ArongStudyEngine *engine)
-    : pinyin_ctx(engine->PinyinIme()),
-      sentence(engine->IsSentenceModeActive(), engine->CurrentConfig().default_output_english) {
+    : pinyin_ctx(engine->PinyinIme()), sentence(engine->IsSentenceModeActive()) {
     pinyin_ctx.setMaxSentenceLength(35);
     pinyin_ctx.setUseShuangpin(engine->CurrentConfig().schema == "shuangpin");
 }
@@ -382,10 +398,10 @@ ArongStudyEngine::ArongStudyEngine(fcitx::Instance *instance)
             if (auto *ic = ic_event.inputContext()) {
                 last_known_im_ = instance_->inputMethod(ic);
                 last_known_active_ = (last_known_im_ == dbus_contract::kInputMethodName);
-                if (last_known_active_ && IsSentenceModeActive()) {
-                    if (auto *state = ic->propertyFor(&factory_); state != nullptr && state->sentence.HasSentence() &&
-                                                                  state->sentence.IsEnglishOutput() &&
-                                                                  state->sentence.Phase() == TranslationPhase::Idle) {
+                if (auto *state = ic->propertyFor(&factory_)) {
+                    state->caps_lock_known = false;
+                    if (last_known_active_ && IsSentenceModeActive() && !state->english_passthrough &&
+                        state->sentence.HasSentence() && state->sentence.Phase() == TranslationPhase::Idle) {
                         const auto act = state->sentence.InvalidateTranslation(true);
                         ApplySentenceAction(ic, state, act);
                     }
@@ -622,11 +638,9 @@ void ArongStudyEngine::ApplyConfigToIme() {
     }
 
     const bool active_sentence = IsSentenceModeActive();
-    const OutputMode configured_output = config_.default_output_english ? OutputMode::English : OutputMode::Chinese;
-    instance_->inputContextManager().foreach ([this, active_sentence, configured_output](fcitx::InputContext *ic) {
+    instance_->inputContextManager().foreach ([this, active_sentence](fcitx::InputContext *ic) {
         if (auto *state = ic->propertyFor(&factory_)) {
             state->pinyin_ctx.setUseShuangpin(config_.schema == "shuangpin");
-            const bool idle_ic = !state->sentence.HasSentence() && state->pinyin_ctx.empty();
             const bool disabling_sentence = state->sentence.SentenceModeEnabled() && !active_sentence;
             if (disabling_sentence && state->sentence.HasSentence()) {
                 const std::string pending_cn = state->sentence.Buffer();
@@ -638,14 +652,10 @@ void ArongStudyEngine::ApplyConfigToIme() {
                     }
                 }
                 state->sentence.SetSentenceModeEnabled(false);
-                state->sentence.SetOutputMode(configured_output);
                 ic->commitString(pending_cn);
                 UpdateUi(ic, state);
             } else {
                 state->sentence.SetSentenceModeEnabled(active_sentence);
-                if (idle_ic) {
-                    state->sentence.SetOutputMode(configured_output);
-                }
             }
         }
         return true;
@@ -772,10 +782,6 @@ bool ArongStudyEngine::ShouldUseChinesePunctuation(const ArongStudyState *state)
     }
     if (state == nullptr) {
         return true;
-    }
-    if (IsSentenceModeActive()) {
-        // In sentence translation mode, Shift toggles English/Chinese output AND punctuation.
-        return !state->sentence.IsEnglishOutput();
     }
     return !state->english_passthrough;
 }
@@ -962,7 +968,11 @@ void ArongStudyEngine::FlushPinyinAndCommitPlain(fcitx::InputContext *ic, ArongS
     }
     std::string out = BuildSafeCommitText(state, /*prefer_pinyin_candidate=*/false);
     out.append(trailing);
+    const bool keep_double_quote = state->double_quote_open;
+    const bool keep_single_quote = state->single_quote_open;
     ResetAll(ic, state);
+    state->double_quote_open = keep_double_quote;
+    state->single_quote_open = keep_single_quote;
     if (!out.empty()) {
         ic->commitString(out);
     }
@@ -1136,8 +1146,6 @@ void ArongStudyEngine::UpdateUi(fcitx::InputContext *ic, ArongStudyState *state,
         std::string aux_up;
         if (!active_sentence) {
             aux_up = "[编辑] " + edit_line;
-        } else if (!state->sentence.IsEnglishOutput()) {
-            aux_up = "[中文] " + (mid_sentence ? edit_line : state->sentence.Buffer());
         } else if (state->sentence.Phase() == TranslationPhase::Ready && !state->sentence.Translation().empty()) {
             const auto &translation = state->sentence.Translation();
             const std::string preview = state->expanded_preview_revision == state->sentence.Revision()
@@ -1234,6 +1242,11 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
     const auto states = key.states();
     const bool active_sentence = IsSentenceModeActive();
 
+    if (!keyEvent.isRelease() && sym != FcitxKey_Caps_Lock) {
+        state->caps_lock_known = true;
+        state->caps_lock_on = keyEvent.rawKey().states().test(fcitx::KeyState::CapsLock);
+    }
+
     // 1. Clean Shift-tap detection (never triggers on Shift+Letter combos or long holds!)
     if (IsShiftKey(sym)) {
         if (keyEvent.isRelease()) {
@@ -1242,24 +1255,7 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
             DisarmShiftTap(state);
             if (armed && instance_->globalConfig().checkModifierOnlyKeyTimeout(press_time)) {
                 keyEvent.filterAndAccept();
-                if (active_sentence) {
-                    const auto act = state->sentence.ToggleShift();
-                    ApplySentenceAction(ic, state, act);
-                    instance_->showCustomInputMethodInformation(
-                        ic, state->sentence.IsEnglishOutput() ? "EN译 · 英文输出" : "中 · 中文输出");
-                } else {
-                    if (!state->pinyin_ctx.empty() || state->sentence.HasSentence()) {
-                        const std::string raw = BuildSafeCommitText(state, /*prefer_pinyin_candidate=*/false);
-                        ResetAll(ic, state);
-                        if (!raw.empty()) {
-                            ic->commitString(raw);
-                        }
-                    }
-                    state->english_passthrough = !state->english_passthrough;
-                    instance_->showCustomInputMethodInformation(ic, state->english_passthrough ? "EN" : "中");
-                }
-                ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
-                EmitStatusIfChanged();
+                TogglePassthroughMode(ic, state, /*show_osd=*/true);
             }
         } else {
             const bool other_mods =
@@ -1283,9 +1279,29 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
 
     if (!keyEvent.isRelease()) {
         DisarmShiftTap(state);
+        if (!key.isModifier()) {
+            state->transient_notice.clear();
+        }
     }
 
     if (keyEvent.isRelease()) {
+        return;
+    }
+
+    // 1b. CapsLock off->on edge converts unselected pure lowercase raw pinyin into uppercase English
+    //     without absorbing the CapsLock key itself (so OS CapsLock state toggles normally).
+    if (sym == FcitxKey_Caps_Lock) {
+        const bool raw_caps = keyEvent.rawKey().states().test(fcitx::KeyState::CapsLock);
+        const bool was_on = state->caps_lock_known ? state->caps_lock_on : raw_caps;
+        state->caps_lock_known = true;
+        state->caps_lock_on = !was_on;
+        const bool turning_on = !was_on;
+        if (turning_on && active_sentence && !state->english_passthrough && !state->pinyin_ctx.empty()) {
+            if (HandleRawLettersOnSwitch(ic, state, /*uppercase=*/true)) {
+                ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+                EmitStatusIfChanged();
+            }
+        }
         return;
     }
 
@@ -1301,8 +1317,8 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
         return;
     }
 
-    // 2. Plain English passthrough when sentence translation is off or unconfigured
-    if (!active_sentence && state->english_passthrough) {
+    // 2. Plain English passthrough (EN mode)
+    if (state->english_passthrough) {
         if (!key.isModifier()) {
             state->last_cleared_sentence.reset();
         }
@@ -1316,7 +1332,6 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
             keyEvent.filterAndAccept();
             auto snap = std::move(*state->last_cleared_sentence);
             state->last_cleared_sentence.reset();
-            state->sentence.SetOutputMode(snap.output_mode);
             const auto act = state->sentence.InsertAtCursor(snap.buffer);
             (void)state->sentence.SetCursorBytes(snap.cursor_bytes);
             ApplySentenceAction(ic, state, act);
@@ -1392,7 +1407,7 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
                 state->pinyin_ctx.clear();
             }
             if (state->pinyin_ctx.empty() && active_sentence && state->sentence.HasSentence() &&
-                state->sentence.IsEnglishOutput() && state->sentence.Phase() == TranslationPhase::Idle) {
+                state->sentence.Phase() == TranslationPhase::Idle) {
                 ApplySentenceAction(ic, state, state->sentence.ResumeAutoPreview());
             } else {
                 UpdateUi(ic, state);
@@ -1420,8 +1435,7 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
             if (state->sentence.IsPendingAutoCommit()) {
                 ApplySentenceAction(ic, state, state->sentence.CancelPending());
             }
-            if (active_sentence && state->sentence.HasSentence() && state->sentence.IsEnglishOutput() &&
-                state->sentence.Phase() == TranslationPhase::Idle) {
+            if (active_sentence && state->sentence.HasSentence() && state->sentence.Phase() == TranslationPhase::Idle) {
                 ApplySentenceAction(ic, state, state->sentence.ResumeAutoPreview());
             } else {
                 UpdateUi(ic, state);
@@ -1432,7 +1446,6 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
             ArongStudyState::ClearedSentenceSnapshot snap;
             snap.buffer = state->sentence.Buffer();
             snap.cursor_bytes = state->sentence.CursorBytes();
-            snap.output_mode = state->sentence.GetOutputMode();
             snap.expires_at_us = fcitx::now(CLOCK_MONOTONIC) + kClearedSentenceUndoWindowUs;
             ResetAll(ic, state);
             if (!snap.buffer.empty()) {
@@ -1451,7 +1464,7 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
         if (has_pinyin) {
             state->pinyin_ctx.backspace();
             if (state->pinyin_ctx.empty() && active_sentence && state->sentence.HasSentence() &&
-                state->sentence.IsEnglishOutput() && state->sentence.Phase() == TranslationPhase::Idle) {
+                state->sentence.Phase() == TranslationPhase::Idle) {
                 ApplySentenceAction(ic, state, state->sentence.ResumeAutoPreview());
             } else {
                 UpdateUi(ic, state);
@@ -1472,7 +1485,7 @@ void ArongStudyEngine::keyEvent(const fcitx::InputMethodEntry & /*entry*/, fcitx
         if (has_pinyin) {
             state->pinyin_ctx.del();
             if (state->pinyin_ctx.empty() && active_sentence && state->sentence.HasSentence() &&
-                state->sentence.IsEnglishOutput() && state->sentence.Phase() == TranslationPhase::Idle) {
+                state->sentence.Phase() == TranslationPhase::Idle) {
                 ApplySentenceAction(ic, state, state->sentence.ResumeAutoPreview());
             } else {
                 UpdateUi(ic, state);
@@ -1781,18 +1794,96 @@ void ArongStudyEngine::invokeActionImpl(const fcitx::InputMethodEntry & /*entry*
     }
 }
 
+bool ArongStudyEngine::HandleRawLettersOnSwitch(fcitx::InputContext *ic, ArongStudyState *state, bool uppercase) {
+    if (ic == nullptr || state == nullptr || state->pinyin_ctx.empty()) {
+        return false;
+    }
+    const std::string selected = state->pinyin_ctx.selectedSentence();
+    const std::string &raw_input = state->pinyin_ctx.userInput();
+    const std::size_t sel_len = std::min(state->pinyin_ctx.selectedLength(), raw_input.size());
+    const std::string_view remaining_raw = std::string_view(raw_input).substr(sel_len);
+    if (!IsPureLowerAsciiLetters(remaining_raw)) {
+        return false;
+    }
+    const std::string english_part = uppercase ? ToUpperAscii(remaining_raw) : std::string(remaining_raw);
+    if (!state->sentence.HasSentence() && sel_len == 0) {
+        ResetAll(ic, state);
+        ic->commitString(english_part);
+        return true;
+    }
+    if (state->sentence.IsPendingAutoCommit()) {
+        ApplySentenceAction(ic, state, state->sentence.CancelPending());
+    }
+    const std::string merged = selected + english_part;
+    const auto act = state->sentence.InsertAtCursor(merged);
+    if (!act.rejected) {
+        state->pinyin_ctx.clear();
+        state->last_cleared_sentence.reset();
+    }
+    ApplySentenceAction(ic, state, act);
+    return true;
+}
+
+void ArongStudyEngine::TogglePassthroughMode(fcitx::InputContext *ic, ArongStudyState *state, bool show_osd) {
+    if (ic == nullptr || state == nullptr) {
+        return;
+    }
+    const bool active_sentence = IsSentenceModeActive();
+    const bool has_pinyin = !state->pinyin_ctx.empty();
+    const bool has_sentence = state->sentence.HasSentence();
+
+    if (active_sentence) {
+        if (has_pinyin) {
+            if (!HandleRawLettersOnSwitch(ic, state, /*uppercase=*/false)) {
+                state->transient_notice = "当前拼音含分隔或暂无法转英文；请用空格选词或 Esc 清除后再切换";
+                UpdateUi(ic, state, true);
+                return;
+            }
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+            EmitStatusIfChanged();
+            return;
+        }
+        if (has_sentence) {
+            state->transient_notice = "直接敲字母+Shift 句中插英文；Enter/Esc 结束本句后可切 EN";
+            UpdateUi(ic, state, true);
+            if (show_osd) {
+                instance_->showCustomInputMethodInformation(ic, "句中不可切 EN");
+            }
+            return;
+        }
+        state->english_passthrough = !state->english_passthrough;
+        if (show_osd) {
+            instance_->showCustomInputMethodInformation(ic, state->english_passthrough ? "EN" : "EN译");
+        }
+        ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        EmitStatusIfChanged();
+        return;
+    }
+
+    if (has_pinyin || has_sentence) {
+        const std::string raw = BuildSafeCommitText(state, /*prefer_pinyin_candidate=*/false);
+        ResetAll(ic, state);
+        if (!raw.empty()) {
+            ic->commitString(raw);
+        }
+    }
+    state->english_passthrough = !state->english_passthrough;
+    if (show_osd) {
+        instance_->showCustomInputMethodInformation(ic, state->english_passthrough ? "EN" : "中");
+    }
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+    EmitStatusIfChanged();
+}
+
 std::string ArongStudyEngine::subModeLabelImpl(const fcitx::InputMethodEntry & /*entry*/, fcitx::InputContext &ic) {
     const auto *state = ic.propertyFor(&factory_);
-    if (state == nullptr) {
-        return (config_.sentence_translation && !IsUsableApiConfig(config_)) ? "未配置" : "中";
+    if (state != nullptr && state->english_passthrough) {
+        return "EN";
     }
     if (!IsSentenceModeActive()) {
-        if (state->english_passthrough) {
-            return "EN";
-        }
         return config_.sentence_translation ? "未配置" : "中";
     }
-    return state->sentence.BarLabel(true);
+    return state != nullptr ? state->sentence.BarLabel(true) : "EN译";
 }
 
 std::string ArongStudyEngine::subModeIconImpl(const fcitx::InputMethodEntry & /*entry*/, fcitx::InputContext & /*ic*/) {
@@ -1842,21 +1933,16 @@ ArongStudyEngine::StatusSnapshot ArongStudyEngine::CollectStatusSnapshot() {
     const ArongStudyState *state = ic != nullptr ? ic->propertyFor(&factory_) : nullptr;
     const bool api_ok = IsUsableApiConfig(config_);
     const bool active_sentence = config_.sentence_translation && api_ok;
-    std::string output_mode = config_.default_output_english ? "en" : "cn";
+    std::string output_mode = "en";
     std::string translation_state = "idle";
 
     if (active) {
-        if (active_sentence) {
-            const bool is_en = state != nullptr ? state->sentence.IsEnglishOutput() : config_.default_output_english;
-            output_mode = is_en ? "en" : "cn";
-            translation_state = state != nullptr ? state->sentence.TranslationStateString() : "idle";
-        } else if (config_.sentence_translation && !api_ok) {
-            const bool en_pass = state != nullptr && state->english_passthrough;
-            output_mode = en_pass ? "en" : "cn";
+        const bool en_pass = state != nullptr && state->english_passthrough;
+        output_mode = en_pass ? "en" : "cn";
+        if (config_.sentence_translation && !api_ok) {
             translation_state = "unconfigured";
-        } else {
-            const bool en_pass = state != nullptr && state->english_passthrough;
-            output_mode = en_pass ? "en" : "cn";
+        } else if (active_sentence) {
+            translation_state = state != nullptr ? state->sentence.TranslationStateString() : "idle";
         }
     }
 
@@ -1959,23 +2045,24 @@ void ArongStudyEngine::DbusToggleInput() {
 
 void ArongStudyEngine::DbusToggleOutputMode() {
     if (auto *ic = ResolveTargetInputContext()) {
-        if (auto *state = ic->propertyFor(&factory_)) {
-            if (IsSentenceModeActive()) {
-                const auto act = state->sentence.ToggleShift();
-                ApplySentenceAction(ic, state, act);
-            } else {
-                state->english_passthrough = !state->english_passthrough;
+        const std::string cur = instance_->inputMethod(ic);
+        if (cur != dbus_contract::kInputMethodName) {
+            instance_->setCurrentInputMethod(ic, dbus_contract::kInputMethodName, false);
+            last_known_im_ = dbus_contract::kInputMethodName;
+            last_known_active_ = true;
+            if (auto *state = ic->propertyFor(&factory_)) {
+                state->english_passthrough = false;
             }
             ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
             EmitStatusIfChanged(true);
             return;
         }
+        if (auto *state = ic->propertyFor(&factory_)) {
+            TogglePassthroughMode(ic, state, /*show_osd=*/false);
+            EmitStatusIfChanged(true);
+            return;
+        }
     }
-    // No active input context: flip persistent default so the user sees immediate feedback.
-    config_.default_output_english = !config_.default_output_english;
-    SaveConfigAtomic(DefaultConfigPath(), config_);
-    ApplyConfigToIme();
-    EmitStatusIfChanged(true);
 }
 
 void ArongStudyEngine::DbusToggleSentenceTranslation() {

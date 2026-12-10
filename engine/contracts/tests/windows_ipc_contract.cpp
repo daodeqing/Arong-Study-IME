@@ -299,6 +299,12 @@ int main()
            (FanyImePipeFlags::UiLess | FanyImePipeFlags::ImeSwitchCapsSnapshotPresent |
             FanyImePipeFlags::ImeSwitchCapsSnapshotEnabled | FanyImeTrilingualInput::CycleRequestMask |
             FanyImePipeFlags::SensitiveField)) == 0);
+    // Same for SentenceRawMerge, disjoint from modifier bits and all other pipe flags.
+    CHECK((FanyImePipeFlags::SentenceRawMerge & 7u) == 0);
+    CHECK((FanyImePipeFlags::SentenceRawMerge &
+           (FanyImePipeFlags::UiLess | FanyImePipeFlags::ImeSwitchCapsSnapshotPresent |
+            FanyImePipeFlags::ImeSwitchCapsSnapshotEnabled | FanyImeTrilingualInput::CycleRequestMask |
+            FanyImePipeFlags::SensitiveField | FanyImePipeFlags::HorizontalArrowSelection)) == 0);
     // V 模式的形状规则，TSF（WCHAR）与 Server（char）共用。
     {
         using FanyImeVModeInput::Trigger;

@@ -165,6 +165,12 @@ constexpr std::uint32_t SensitiveField = 0x02000000u;
 // and a caret move with CompositionRestored carrying the caret. The DLL only sets it after the Server turned the
 // feature on and CompositionRestore was negotiated; the Server strips it before any key-modifier policy runs.
 constexpr std::uint32_t HorizontalArrowSelection = 0x01000000u;
+// KeyEvent only: while composing in sentence translation mode with an active
+// creating-word buffer, merge remaining pure-lowercase raw pinyin directly into
+// creating_word (keycode == VK_CAPITAL uppercases; VK_SHIFT keeps lowercase) and
+// reply with CompositionRestored. Server strips this flag cleanly alongside
+// SensitiveField and HorizontalArrowSelection before modifier policies run.
+constexpr std::uint32_t SentenceRawMerge = 0x00800000u;
 
 constexpr std::uint32_t EncodeImeSwitchCapsLockSnapshot(bool enabled)
 {

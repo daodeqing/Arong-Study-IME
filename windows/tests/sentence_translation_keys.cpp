@@ -27,11 +27,11 @@ int main()
     if (SentenceTranslationKeyPolicy::KeepsComposition(10))
         return 12;
     using SentenceTranslationKeyPolicy::CanCommitRawLetters;
-    if (!CanCommitRawLetters(true, L"cpu", false, false))
+    if (!CanCommitRawLetters(true, L"cpu", false) || !CanCommitRawLetters(true, L"git", false))
         return 13;
-    if (CanCommitRawLetters(true, L"", false, false) || CanCommitRawLetters(true, L"cpu", true, false) ||
-        CanCommitRawLetters(true, L"cpu", false, true) || CanCommitRawLetters(false, L"cpu", false, false) ||
-        CanCommitRawLetters(true, L"Uzi", false, false) || CanCommitRawLetters(true, L"ni'hao", false, false))
+    if (CanCommitRawLetters(true, L"", false) || CanCommitRawLetters(true, L"cpu", true) ||
+        CanCommitRawLetters(false, L"cpu", false) || CanCommitRawLetters(true, L"Uzi", false) ||
+        CanCommitRawLetters(true, L"ni'hao", false))
         return 14;
     if (SentenceTranslationKeyPolicy::KeepsPinyinChannel(true, true, 'A', 0, false, true))
         return 15;

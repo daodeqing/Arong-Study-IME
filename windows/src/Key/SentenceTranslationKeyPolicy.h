@@ -30,11 +30,13 @@ inline bool HasLiveComposition(std::uint32_t rawLength, bool selectedChinese, bo
 {
     return rawLength != 0 || selectedChinese || candidates;
 }
-// Raw shortcuts only claim ordinary unselected spelling. Uppercase mode
-// prefixes, separators, selected Chinese and Japanese retain their own actions.
-inline bool CanCommitRawLetters(bool enabled, const std::wstring &raw, bool selectedChinese, bool japanese)
+// Raw shortcuts claim ordinary unselected lowercase spelling in sentence translation
+// mode (direct English commit when creating-word is empty, or merge into creating-word
+// when a sentence buffer or partial selection is active). Uppercase prefixes,
+// separators and Japanese retain their own actions.
+inline bool CanCommitRawLetters(bool enabled, const std::wstring &raw, bool japanese)
 {
-    if (!enabled || selectedChinese || japanese || raw.empty())
+    if (!enabled || japanese || raw.empty())
         return false;
     for (wchar_t ch : raw)
         if (ch < L'a' || ch > L'z')

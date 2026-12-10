@@ -21,15 +21,15 @@ int main()
         }
     }
 
-    // Shift changes output language without closing the pinyin channel in
-    // sentence translation. Cover both directions with and without Caps Lock.
+    // Followed punctuation always follows IME open state (!CapsLock): EN译 keeps Chinese punctuation,
+    // while EN passthrough and Caps Lock select English punctuation.
     for (unsigned state = 0; state < 16; ++state)
     {
         const bool imeOpen = (state & 8) != 0;
         const bool capsLock = (state & 4) != 0;
         const bool sentenceTranslation = (state & 2) != 0;
         const bool englishOutput = (state & 1) != 0;
-        const bool expected = imeOpen && !capsLock && (!sentenceTranslation || !englishOutput);
+        const bool expected = imeOpen && !capsLock;
         if (FollowedPunctuationOpen(imeOpen, capsLock, sentenceTranslation, englishOutput) != expected)
         {
             std::fprintf(stderr, "FAIL output-language punctuation state=%u\n", state);

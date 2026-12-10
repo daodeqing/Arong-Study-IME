@@ -10,11 +10,6 @@
 
 namespace arong_study {
 
-enum class OutputMode {
-    English,
-    Chinese,
-};
-
 enum class TranslationPhase {
     Idle,
     Pending,
@@ -49,19 +44,11 @@ public:
     static constexpr std::uint64_t kAutoCommitWaitMs = 5000;
     static constexpr std::size_t kMinAutoPreviewHanChars = 2;
 
-    explicit SentenceState(bool sentence_mode = false, bool default_english_output = true);
+    explicit SentenceState(bool sentence_mode = false);
 
     void SetSentenceModeEnabled(bool enabled);
     bool SentenceModeEnabled() const noexcept {
         return sentence_mode_enabled_;
-    }
-
-    void SetOutputMode(OutputMode mode);
-    OutputMode GetOutputMode() const noexcept {
-        return output_mode_;
-    }
-    bool IsEnglishOutput() const noexcept {
-        return output_mode_ == OutputMode::English;
     }
 
     bool HasSentence() const noexcept {
@@ -118,7 +105,6 @@ public:
     SentenceAction BackspaceUndo();
     SentenceAction HandleEnter(bool api_usable);
     SentenceAction HandleCtrlEnter();
-    SentenceAction ToggleShift();
     SentenceAction InvalidateTranslation(bool request_refresh = true);
     SentenceAction ResumeAutoPreview();
     SentenceAction CancelPending();
@@ -146,7 +132,6 @@ private:
     void RefreshAfterBufferEdit(SentenceAction &action);
 
     bool sentence_mode_enabled_ = false;
-    OutputMode output_mode_ = OutputMode::English;
     std::string buffer_;
     std::size_t cursor_bytes_ = 0;
     struct Chunk {
