@@ -70,6 +70,18 @@ public:
     const std::string &Buffer() const noexcept {
         return buffer_;
     }
+    std::size_t CursorBytes() const noexcept {
+        return cursor_bytes_;
+    }
+    std::string_view Prefix() const noexcept {
+        return std::string_view(buffer_).substr(0, cursor_bytes_);
+    }
+    std::string_view Suffix() const noexcept {
+        return std::string_view(buffer_).substr(cursor_bytes_);
+    }
+    bool IsCursorAtEnd() const noexcept {
+        return cursor_bytes_ == buffer_.size();
+    }
     std::size_t CodepointLength() const noexcept;
 
     TranslationPhase Phase() const noexcept {
@@ -87,6 +99,19 @@ public:
     std::uint64_t Revision() const noexcept {
         return revision_;
     }
+
+    SentenceAction SetCursorBytes(std::size_t byte_pos);
+    SentenceAction MoveLeft();
+    SentenceAction MoveRight();
+    SentenceAction MoveLeftClause();
+    SentenceAction MoveRightClause();
+    SentenceAction MoveHome();
+    SentenceAction MoveEnd();
+
+    SentenceAction InsertAtCursor(std::string_view text, std::string_view original_pinyin = {});
+    SentenceAction BackspaceAtCursor();
+    SentenceAction DeleteAtCursor();
+    SentenceAction BackspaceChunkUndo();
 
     SentenceAction AddSelection(std::string_view text, std::string_view original_pinyin = {});
     SentenceAction AppendPunctuation(std::string_view punctuation);
@@ -118,11 +143,14 @@ private:
     void ClearPendingFlags() noexcept;
     void ClearPreview() noexcept;
     void BumpRevision() noexcept;
+    void RefreshAfterBufferEdit(SentenceAction &action);
 
     bool sentence_mode_enabled_ = false;
     OutputMode output_mode_ = OutputMode::English;
     std::string buffer_;
+    std::size_t cursor_bytes_ = 0;
     struct Chunk {
+        std::size_t start_bytes;
         std::size_t bytes;
         std::string original_pinyin;
     };

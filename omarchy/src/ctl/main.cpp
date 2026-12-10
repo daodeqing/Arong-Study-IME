@@ -1661,6 +1661,54 @@ int RunSetStartupCommand(const Options &opts) {
     return 0;
 }
 
+int RunFixShiftHotkeyCommand(const Options &opts) {
+    const auto fcitx_dir = ResolveFcitxDir(opts);
+    const auto fcitx_cfg = ResolveFcitxConfigPath(opts);
+    const auto state_dir = arong_study::DefaultStateDir(opts.state_root);
+    const auto alt_info = arong_study::InspectFcitxAltTriggerKeys(fcitx_cfg);
+
+    if (alt_info.section_exists && !alt_info.has_shift_l) {
+        std::cout << "Shift_L is already absent from [Hotkey/AltTriggerKeys] in " << fcitx_cfg
+                  << "; no changes needed.\n";
+        return 0;
+    }
+
+    if (opts.dry_run) {
+        std::cout << "[dry-run] Would back up Fcitx5 config into " << (state_dir / "backups") << " and "
+                  << (alt_info.has_shift_l ? "remove Shift_L from [Hotkey/AltTriggerKeys]"
+                                           : "write an empty [Hotkey/AltTriggerKeys] section")
+                  << " in " << fcitx_cfg << '\n';
+        return 0;
+    }
+
+    std::string err;
+    std::filesystem::path backup_dir;
+    if (!CreateFcitxBackup(fcitx_dir, state_dir, &backup_dir, &err)) {
+        std::cerr << "arong-studyctl: backup failed: " << err << '\n';
+        return 1;
+    }
+    bool changed = false;
+    if (!arong_study::RemoveShiftLFromFcitxAltTriggerKeys(fcitx_cfg, &changed, &err)) {
+        std::cerr << "arong-studyctl: failed updating [Hotkey/AltTriggerKeys]: " << err << '\n';
+        return 1;
+    }
+    if (changed) {
+        std::cout << "Backed up Fcitx5 configuration to " << backup_dir << '\n';
+        if (alt_info.has_shift_l) {
+            std::cout << "Removed Shift_L from [Hotkey/AltTriggerKeys] in " << fcitx_cfg
+                      << " (other AltTriggerKeys preserved).\n";
+        } else {
+            std::cout << "Wrote explicit empty [Hotkey/AltTriggerKeys] in " << fcitx_cfg
+                      << " so Shift_L toggles EN译/CN inside Arong Study IME.\n";
+        }
+    }
+    BusPtr bus = OpenUserBus();
+    if (bus && opts.config_root.empty()) {
+        CallControllerVoid(bus.get(), "ReloadConfig");
+    }
+    return 0;
+}
+
 int RunSetPromptCommand(const Options &opts) {
     const std::string preset = ToLower(opts.arg);
     if (!arong_study::prompts::IsValidPromptId(preset)) {
@@ -2429,7 +2477,24 @@ int RunDoctorCommand(const Options &opts) {
         warn("Config file", arong_cfg_path.string() + " not found (run 'arong-studyctl --enable')");
     }
 
-    // 8b. Fcitx5 ClassicUI theme & HiDPI scaling
+    // 8b. Fcitx5 [Hotkey/AltTriggerKeys] Shift_L conflict check
+    const auto fcitx_cfg_path = ResolveFcitxConfigPath(opts);
+    const auto alt_trigger = arong_study::InspectFcitxAltTriggerKeys(fcitx_cfg_path);
+    if (alt_trigger.has_shift_l) {
+        warn("Shift_L hotkey",
+             "[Hotkey/AltTriggerKeys] in " + fcitx_cfg_path.string() +
+                 " binds Shift_L: tapping Left Shift switches Fcitx5 IM instead of toggling EN译/CN inside Arong "
+                 "Study (unsubmitted text is still safely committed on switch; run 'arong-studyctl "
+                 "--fix-shift-hotkey' to remove Shift_L from AltTriggerKeys)");
+    } else if (alt_trigger.section_exists) {
+        ok("Shift_L hotkey", "Shift_L is not bound in [Hotkey/AltTriggerKeys] (" + fcitx_cfg_path.string() + ")");
+    } else {
+        ok("Shift_L hotkey", "[Hotkey/AltTriggerKeys] not set in " + fcitx_cfg_path.string() +
+                                 " (if Left Shift switches Fcitx5 IM instead of toggling EN译/CN, run 'arong-studyctl "
+                                 "--fix-shift-hotkey')");
+    }
+
+    // 8c. Fcitx5 ClassicUI theme & HiDPI scaling
     const auto classicui_path = ResolveFcitxDir(opts) / "conf" / "classicui.conf";
     const ClassicUiInfo classicui = InspectClassicUiTheme(classicui_path);
     const bool has_theme_sync = CommandExistsOnPath("omarchy-theme-set-fcitx5");
@@ -2559,6 +2624,7 @@ void PrintUsage() {
               << "  --set-schema <scheme>        Set input scheme (quanpin | shuangpin | shuangpin:<layout>)\n"
               << "  --set-fuzzy <on|off>         Enable or disable fuzzy pinyin\n"
               << "  --sync-theme                 Sync Omarchy color theme into Fcitx5 classicui\n"
+              << "  --fix-shift-hotkey           Remove Shift_L from Fcitx5 [Hotkey/AltTriggerKeys] atomically\n"
               << "  --app, app                   Launch the native Qt6 desktop settings application\n"
               << "  --config, config             Interactive terminal setup wizard (0600 atomic save)\n"
               << "  --list-models, list-models   Fetch available models from /models endpoint\n"
@@ -2652,11 +2718,13 @@ bool ParseArgs(int argc, char **argv, Options *opts, std::string *error_out) {
             opts->json_output = true;
         } else if (opts->command.empty()) {
             const std::string cmd = NormalizeCommand(tok);
-            static constexpr std::array<std::string_view, 22> kValid = {
-                "watch",         "enable",          "disable",    "rollback",    "status",     "toggle",
-                "toggle-output", "toggle-sentence", "set-mode",   "set-startup", "set-prompt", "set-cet",
-                "set-schema",    "set-fuzzy",       "sync-theme", "app",         "config",     "list-models",
-                "test-api",      "doctor",          "help",       "version",
+            static constexpr std::array<std::string_view, 23> kValid = {
+                "watch",      "enable",      "disable",       "rollback",
+                "status",     "toggle",      "toggle-output", "toggle-sentence",
+                "set-mode",   "set-startup", "set-prompt",    "set-cet",
+                "set-schema", "set-fuzzy",   "sync-theme",    "fix-shift-hotkey",
+                "app",        "config",      "list-models",   "test-api",
+                "doctor",     "help",        "version",
             };
             const bool valid = std::any_of(kValid.begin(), kValid.end(), [&](std::string_view v) { return v == cmd; });
             if (!valid) {
@@ -2740,6 +2808,8 @@ int main(int argc, char **argv) {
         rc = RunSetFuzzyCommand(opts);
     } else if (opts.command == "sync-theme") {
         rc = RunSyncThemeCommand(opts);
+    } else if (opts.command == "fix-shift-hotkey") {
+        rc = RunFixShiftHotkeyCommand(opts);
     } else if (opts.command == "app") {
         rc = RunAppCommand(opts);
     } else if (opts.command == "config") {

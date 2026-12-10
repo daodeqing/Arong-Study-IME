@@ -173,4 +173,117 @@ bool SetFcitxActiveByDefault(const std::filesystem::path &fcitx_config_path, boo
                              error_out);
 }
 
+FcitxAltTriggerInfo InspectFcitxAltTriggerKeys(const std::filesystem::path &fcitx_config_path) {
+    FcitxAltTriggerInfo info;
+    std::string content;
+    if (!ReadFileToString(fcitx_config_path, &content)) {
+        return info;
+    }
+    info.file_exists = true;
+    bool in_section = false;
+    for (const std::string &line : SplitLines(content)) {
+        if (const auto section = ParseSectionHeader(line); section.has_value()) {
+            in_section = (*section == "Hotkey/AltTriggerKeys");
+            if (in_section) {
+                info.section_exists = true;
+            }
+            continue;
+        }
+        if (!in_section) {
+            continue;
+        }
+        const std::string trimmed = Trim(line);
+        if (trimmed.empty() || trimmed.front() == '#') {
+            continue;
+        }
+        const std::size_t eq = trimmed.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        const std::string val = Trim(std::string_view(trimmed).substr(eq + 1));
+        if (val.empty()) {
+            continue;
+        }
+        info.keys.push_back(val);
+        if (ToLower(val) == "shift_l") {
+            info.has_shift_l = true;
+        }
+    }
+    return info;
+}
+
+bool RemoveShiftLFromFcitxAltTriggerKeys(const std::filesystem::path &fcitx_config_path, bool *changed_out,
+                                         std::string *error_out) {
+    if (changed_out != nullptr) {
+        *changed_out = false;
+    }
+
+    std::string existing;
+    const bool existed = ReadFileToString(fcitx_config_path, &existing);
+    unsigned int mode = 0600U;
+#ifndef _WIN32
+    if (existed) {
+        struct stat st {};
+        if (::stat(fcitx_config_path.c_str(), &st) == 0) {
+            mode = static_cast<unsigned int>(st.st_mode & 0777);
+        }
+    }
+#endif
+
+    if (existed) {
+        const FcitxAltTriggerInfo info = InspectFcitxAltTriggerKeys(fcitx_config_path);
+        if (info.section_exists && !info.has_shift_l) {
+            return true;
+        }
+    }
+
+    const std::vector<std::string> lines = existed ? SplitLines(existing) : std::vector<std::string>{};
+    std::ostringstream out;
+    bool in_section = false;
+    bool found_section = false;
+    std::size_t next_index = 0;
+
+    for (const std::string &line : lines) {
+        if (const auto section = ParseSectionHeader(line); section.has_value()) {
+            in_section = (*section == "Hotkey/AltTriggerKeys");
+            if (in_section) {
+                found_section = true;
+                next_index = 0;
+            }
+            out << line << '\n';
+            continue;
+        }
+        if (in_section) {
+            const std::string trimmed = Trim(line);
+            const std::size_t eq = trimmed.find('=');
+            if (!trimmed.empty() && trimmed.front() != '#' && eq != std::string::npos) {
+                const std::string val = Trim(std::string_view(trimmed).substr(eq + 1));
+                if (ToLower(val) == "shift_l") {
+                    continue;
+                }
+                if (!val.empty()) {
+                    out << next_index++ << '=' << val << '\n';
+                }
+                continue;
+            }
+        }
+        out << line << '\n';
+    }
+
+    if (!found_section) {
+        if (!lines.empty()) {
+            out << '\n';
+        }
+        out << "[Hotkey/AltTriggerKeys]\n";
+    }
+
+    if (!WriteBytesAtomic(fcitx_config_path, out.str(), mode, error_out)) {
+        return false;
+    }
+    if (changed_out != nullptr) {
+        *changed_out = true;
+    }
+    return true;
+}
+
 } // namespace arong_study
